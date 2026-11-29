@@ -174,6 +174,34 @@ test("⑨ 選手ページは非公開大会の通常勝敗・不戦勝・年度�
   });
 });
 
+test("⑩ 非公開大会でも確認済みの履歴試合だけを選手戦績に公開し、取り消せる", () => {
+  const tournament = db.createTournament({ name: "履歴照合戦", date: "2026-08-02" });
+  const imported = db.importBracket(tournament.id, { format: "tabletennis-bracket-v1", event: EV, bracket_size: 4, matches: [
+    m(0, "本人 太郎", "検証中学校", "相手 一郎", "検証中学校", res("本人 太郎", "相手 一郎")),
+    m(1, "本人 太郎", "検証中学校", "不明 三郎", "", res("本人 太郎", "不明 三郎")),
+  ] });
+  assert.ok(!imported.error, imported.error);
+  const match = db.getTournament(tournament.id).matches.find(x => x.winner_name === "本人 太郎" && x.loser_name === "相手 一郎");
+  assert.ok(match);
+  const sqlite = new (require("better-sqlite3"))(process.env.DB_PATH);
+  const pid = pp.pidOf(A.id);
+  const rows = () => pp.playerPage(pid).tournaments.filter(x => x.label.includes("履歴照合戦")).flatMap(x => x.rows);
+  try {
+    assert.equal(rows().length, 0, "既定では非公開");
+    sqlite.prepare("UPDATE matches SET public_player_history=1 WHERE id=?").run(match.id);
+    assert.equal(rows().length, 0, "原本確認の印がなければ公開しない");
+    sqlite.prepare("UPDATE matches SET result_source='historical_pdf' WHERE id=?").run(match.id);
+    assert.equal(rows().length, 1, "確認済みの1試合だけ表示");
+    assert.equal(rows()[0].opp_name, "相手 一郎");
+    assert.equal(pp.playerPage(pid).years[0].wins, 2, "年度集計にも反映");
+    assert.equal(pp.listTournaments(t => Number(t.public_view_enabled) === 1).items.some(x => x.label.includes("履歴照合戦")), false, "大会一覧は非公開のまま");
+    sqlite.prepare("UPDATE matches SET public_player_history=0 WHERE id=?").run(match.id);
+    assert.equal(rows().length, 0, "個別公開の取り消しは即時反映");
+  } finally {
+    sqlite.close();
+  }
+});
+
 test("⑦ 「個人」「○○個人」は所属なしの人。クラブとして一覧に出さず、同じ学校の選手にも並べない", () => {
   const mk = (name, team) => db.createPlayer({ name, furigana: SECRET_KANA, team, branch: "釧路", gender: "male", category: "general", note: SECRET_NOTE });
   mk("個人 甲", "個人"); mk("個人 乙", "個人"); mk("個人 丙", "苫小牧個人");

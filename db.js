@@ -167,6 +167,7 @@ sqlite.exec(`
     loser_name TEXT DEFAULT '',
     winner_team TEXT DEFAULT '',
     loser_team TEXT DEFAULT '',
+    public_player_history INTEGER DEFAULT 0,
     sets_json TEXT DEFAULT '[]',
     winner_sets INTEGER DEFAULT 0,
     loser_sets INTEGER DEFAULT 0,
@@ -782,6 +783,7 @@ try {
   addMCol("review_note", "TEXT DEFAULT ''");
   addMCol("review_by", "TEXT DEFAULT ''");
   addMCol("review_at", "TEXT DEFAULT ''");
+  addMCol("public_player_history", "INTEGER DEFAULT 0");
   // finish 時に適用したElo差分を保存し、訂正/undo/編集で厳密に逆算する (#3/#4/#6/#10/#12/#22)。
   addMCol("winner_rating_delta", "INTEGER DEFAULT 0");
   addMCol("loser_rating_delta", "INTEGER DEFAULT 0");
