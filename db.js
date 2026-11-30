@@ -1142,8 +1142,13 @@ function reapplyEloForMatch(m) {
 // ── プリペアドステートメント ───────────────────────────
 // 戦績の勝敗カウント (BYE・不戦勝は除外)。下記3つのプリペアド文で共用 (DRY)。
 const MATCH_WL_SUBQ =
-  `(SELECT COUNT(*) FROM matches m WHERE m.winner_id=p.id AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_wins,
-      (SELECT COUNT(*) FROM matches m WHERE m.loser_id=p.id AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_losses`;
+  `(SELECT COUNT(*) FROM matches m LEFT JOIN entrants we ON we.id=m.winner_entrant_id
+      WHERE (m.winner_id=p.id OR we.partner_player_id=p.id) AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_wins,
+      (SELECT COUNT(*) FROM matches m
+       LEFT JOIN entrants e1 ON e1.id=m.player1_entrant_id LEFT JOIN entrants e2 ON e2.id=m.player2_entrant_id
+       WHERE (m.loser_id=p.id OR (m.winner_entrant_id=m.player1_entrant_id AND e2.partner_player_id=p.id)
+         OR (m.winner_entrant_id=m.player2_entrant_id AND e1.partner_player_id=p.id))
+         AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_losses`;
 const stmts = {
   // 戦績/入賞は相関サブクエリ(p1件ごとにmatches/achievementsを走査)だと O(選手数×試合数) になり
   // 選手・試合が増えるほど重化。集約を GROUP BY で1パス化し LEFT JOIN で O(選手数+試合数) へ。出力は不変。
@@ -1165,14 +1170,22 @@ const stmts = {
       FROM achievements GROUP BY player_id
     ) ac ON ac.player_id = p.id
     LEFT JOIN (
-      SELECT winner_id AS pid, COUNT(*) AS match_wins FROM matches
-      WHERE loser_name!='BYE' AND winner_name!='BYE' AND COALESCE(is_walkover,0)=0
-      GROUP BY winner_id
+      SELECT pid, COUNT(*) AS match_wins FROM (
+        SELECT winner_id AS pid FROM matches WHERE winner_id IS NOT NULL AND loser_name!='BYE' AND winner_name!='BYE' AND COALESCE(is_walkover,0)=0
+        UNION ALL
+        SELECT e.partner_player_id AS pid FROM matches m JOIN entrants e ON e.id=m.winner_entrant_id
+        WHERE e.partner_player_id IS NOT NULL AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0
+      ) GROUP BY pid
     ) mw ON mw.pid = p.id
     LEFT JOIN (
-      SELECT loser_id AS pid, COUNT(*) AS match_losses FROM matches
-      WHERE loser_name!='BYE' AND winner_name!='BYE' AND COALESCE(is_walkover,0)=0
-      GROUP BY loser_id
+      SELECT pid, COUNT(*) AS match_losses FROM (
+        SELECT loser_id AS pid FROM matches WHERE loser_id IS NOT NULL AND loser_name!='BYE' AND winner_name!='BYE' AND COALESCE(is_walkover,0)=0
+        UNION ALL
+        SELECT e.partner_player_id AS pid FROM matches m JOIN entrants e
+          ON e.id=CASE WHEN m.winner_entrant_id=m.player1_entrant_id THEN m.player2_entrant_id
+            WHEN m.winner_entrant_id=m.player2_entrant_id THEN m.player1_entrant_id END
+        WHERE e.partner_player_id IS NOT NULL AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0
+      ) GROUP BY pid
     ) ml ON ml.pid = p.id
     WHERE p.merged_into IS NULL
   `),
@@ -1243,14 +1256,16 @@ const stmts = {
   getMatch: sqlite.prepare(`SELECT * FROM matches WHERE id = ?`),
   getMatchesByPlayer: sqlite.prepare(`
     SELECT m.*, t.name AS tournament_name, t.date AS tournament_date,
-           pe1.partner_player_id AS player1_partner_id, pe1.partner_name AS player1_partner_name, pe1.name AS player1_main_name,
-           pe2.partner_player_id AS player2_partner_id, pe2.partner_name AS player2_partner_name, pe2.name AS player2_main_name,
+           pe1.player_id AS player1_main_id, pe1.partner_player_id AS player1_partner_id,
+           pe1.partner_name AS player1_partner_name, pe1.name AS player1_main_name,
+           pe2.player_id AS player2_main_id, pe2.partner_player_id AS player2_partner_id,
+           pe2.partner_name AS player2_partner_name, pe2.name AS player2_main_name,
            pe1.seed AS player1_seed, pe2.seed AS player2_seed
     FROM matches m
       LEFT JOIN tournaments t ON m.tournament_id = t.id
       LEFT JOIN entrants pe1 ON pe1.id = m.player1_entrant_id
       LEFT JOIN entrants pe2 ON pe2.id = m.player2_entrant_id
-    WHERE (m.winner_id = ? OR m.loser_id = ?)
+    WHERE (m.winner_id = @id OR m.loser_id = @id OR pe1.partner_player_id = @id OR pe2.partner_player_id = @id)
       AND m.loser_name != 'BYE' AND m.winner_name != 'BYE' AND COALESCE(m.is_walkover,0) = 0
       AND COALESCE(t.level,'district') NOT IN ('hokkaido','national')
     ORDER BY t.date DESC, m.round_order ASC, m.match_no ASC
@@ -1347,12 +1362,18 @@ const _appearanceCountStmt = sqlite.prepare(`
     SELECT winner_id AS pid, tournament_id FROM matches WHERE winner_id IS NOT NULL AND winner_name != 'BYE' AND loser_name != 'BYE'
     UNION ALL
     SELECT loser_id AS pid, tournament_id FROM matches WHERE loser_id IS NOT NULL AND winner_name != 'BYE' AND loser_name != 'BYE'
+    UNION ALL
+    SELECT e.partner_player_id AS pid, m.tournament_id FROM matches m JOIN entrants e
+      ON e.id=m.player1_entrant_id OR e.id=m.player2_entrant_id
+    WHERE e.partner_player_id IS NOT NULL AND m.winner_name!='BYE' AND m.loser_name!='BYE'
   ) GROUP BY pid`);
 // 出場の数え方は一覧と詳細で同じ: 実選手どうしの試合(不戦勝=棄権も含む)がある大会。BYE(相手が実選手でない)は数えない。
 // 勝敗・Elo・戦績は従来どおり不戦勝を除く(別の集計)。
 const _appearanceOneStmt = sqlite.prepare(`
-  SELECT COUNT(DISTINCT tournament_id) AS n FROM matches
-  WHERE (winner_id = ? OR loser_id = ?) AND winner_name != 'BYE' AND loser_name != 'BYE' AND tournament_id IS NOT NULL`);
+  SELECT COUNT(DISTINCT m.tournament_id) AS n FROM matches m
+  WHERE (m.winner_id = @id OR m.loser_id = @id OR EXISTS (
+    SELECT 1 FROM entrants e WHERE (e.id=m.player1_entrant_id OR e.id=m.player2_entrant_id) AND e.partner_player_id=@id
+  )) AND m.winner_name != 'BYE' AND m.loser_name != 'BYE' AND m.tournament_id IS NOT NULL`);
 function _appearanceMap() {
   const m = new Map();
   for (const r of _appearanceCountStmt.all()) if (r.pid) m.set(r.pid, r.n);
@@ -1417,8 +1438,8 @@ function tournamentLabel(name, date) {
 
 // 対戦相手の所属。試合に書かれた所属が空なら、その大会の日付時点の所属履歴(affiliationAt)で補う。
 // それでも分からなければ空文字(表示側が「所属不明」と出す)。
-function _oppTeamOf(m, playerId) {
-  const won = m.winner_id === playerId;
+function _oppTeamOf(m, playerId, winnerSide) {
+  const won = winnerSide === undefined ? m.winner_id === playerId : winnerSide;
   const own = String((won ? m.loser_team : m.winner_team) || "").trim();
   if (own) return own;
   const oppId = won ? m.loser_id : m.winner_id;
@@ -1439,9 +1460,29 @@ function getPlayer(id) {
   }
   if (!player) return null;
   player.achievements = stmts.getAchievements.all(player.id);
-  player.matches = stmts.getMatchesByPlayer.all(player.id, player.id).map(m => ({
-    ...m, sets: JSON.parse(m.sets_json || "[]"), opp_team: _oppTeamOf(m, player.id), tournament_label: tournamentLabel(m.tournament_name, m.tournament_date)
-  }));
+  player.matches = stmts.getMatchesByPlayer.all({ id: player.id }).map(m => {
+    const winnerIsP1 = m.winner_entrant_id
+      ? m.winner_entrant_id === m.player1_entrant_id
+      : !!(m.winner_id && m.winner_id === m.player1_main_id);
+    const winnerIsP2 = m.winner_entrant_id
+      ? m.winner_entrant_id === m.player2_entrant_id
+      : !!(m.winner_id && m.winner_id === m.player2_main_id);
+    const winnerSide = winnerIsP1 ? 1 : winnerIsP2 ? 2 : 0;
+    const winnerPartner = winnerSide === 1 ? m.player1_partner_id : winnerSide === 2 ? m.player2_partner_id : null;
+    const loserPartner = winnerSide === 1 ? m.player2_partner_id : winnerSide === 2 ? m.player1_partner_id : null;
+    const onWinnerSide = m.winner_id === player.id || winnerPartner === player.id;
+    const winnerMainName = winnerSide === 1 ? m.player1_main_name : winnerSide === 2 ? m.player2_main_name : m.winner_name;
+    const loserMainName = winnerSide === 1 ? m.player2_main_name : winnerSide === 2 ? m.player1_main_name : m.loser_name;
+    return {
+      ...m, sets: JSON.parse(m.sets_json || "[]"), opp_team: _oppTeamOf(m, player.id, onWinnerSide),
+      tournament_label: tournamentLabel(m.tournament_name, m.tournament_date),
+      winner_partner_id: winnerPartner || null, loser_partner_id: loserPartner || null,
+      winner_main_name: winnerMainName || m.winner_name, loser_main_name: loserMainName || m.loser_name,
+      winner_partner_name: winnerSide === 1 ? m.player1_partner_name : winnerSide === 2 ? m.player2_partner_name : "",
+      loser_partner_name: winnerSide === 1 ? m.player2_partner_name : winnerSide === 2 ? m.player1_partner_name : "",
+    };
+  }).filter(m => m.winner_id === player.id || m.loser_id === player.id ||
+    m.winner_partner_id === player.id || m.loser_partner_id === player.id);
   // 棄権・不戦勝は勝敗履歴にだけ載せる別の並び。勝敗数・Elo・セット数の元(player.matches)には混ぜない
   player.walkovers = stmts.getWalkoversByPlayer.all(player.id, player.id).map(m => ({
     ...m, sets: [], opp_team: _oppTeamOf(m, player.id), withdrew: m.loser_id === player.id, tournament_label: tournamentLabel(m.tournament_name, m.tournament_date)
@@ -1449,7 +1490,7 @@ function getPlayer(id) {
   // 出場回数は試合データ由来の自動集計に一本化(オーナー決定 2026-07-18・手動appearances列は表示に使わない)。
   // = その選手が対戦した(winner/loser)大会の異なり数。閲覧・詳細の「出場大会」と同義になり、カードの
   //   「出場N回」と食い違わない。統合(merged_into)後はmatchesがsurvivorへ張り替わるので統合先で合算される。
-  player.appearances = _appearanceOneStmt.get(player.id, player.id).n;   // 一覧(_appearanceMap)と同じ数え方。棄権の大会も出場に入る
+  player.appearances = _appearanceOneStmt.get({ id: player.id }).n;   // 一覧(_appearanceMap)と同じ数え方。棄権の大会も出場に入る
   // 大会レベル別の勝敗内訳 (全道/全国の戦績を別記録)
   player.level_stats = getPlayerLevelStats(player.id);
   player.affiliations = listAffiliations(player.id);   // 所属履歴 (#298)
@@ -1473,16 +1514,19 @@ function getPlayer(id) {
 function getPlayerLevelStats(playerId) {
   const rows = sqlite.prepare(`
     SELECT COALESCE(t.level,'district') AS level,
-      SUM(CASE WHEN m.winner_id = ? THEN 1 ELSE 0 END) AS wins,
-      SUM(CASE WHEN m.loser_id = ? THEN 1 ELSE 0 END) AS losses
+      SUM(CASE WHEN m.winner_id = @id OR we.partner_player_id = @id THEN 1 ELSE 0 END) AS wins,
+      SUM(CASE WHEN m.loser_id = @id OR le.partner_player_id = @id THEN 1 ELSE 0 END) AS losses
     FROM matches m
     JOIN tournaments t ON t.id = m.tournament_id
-    WHERE (m.winner_id = ? OR m.loser_id = ?)
+    LEFT JOIN entrants we ON we.id=m.winner_entrant_id
+    LEFT JOIN entrants le ON le.id=CASE WHEN m.winner_entrant_id=m.player1_entrant_id THEN m.player2_entrant_id
+      WHEN m.winner_entrant_id=m.player2_entrant_id THEN m.player1_entrant_id END
+    WHERE (m.winner_id = @id OR m.loser_id = @id OR we.partner_player_id = @id OR le.partner_player_id = @id)
       AND m.status='completed'
       AND m.winner_name != 'BYE' AND m.loser_name != 'BYE' AND COALESCE(m.is_walkover,0) = 0
       AND COALESCE(t.level,'district') NOT IN ('hokkaido','national')
     GROUP BY COALESCE(t.level,'district')
-  `).all(playerId, playerId, playerId, playerId);
+  `).all({ id: playerId });
   const out = {};
   rows.forEach(r => { out[r.level] = { wins: r.wins || 0, losses: r.losses || 0 }; });
   return out;
@@ -2864,7 +2908,9 @@ function getPlayerMatchesForEdit(playerId) {
     opp_team: _oppTeamOf(m, playerId), withdrew: !!m.is_walkover && m.loser_id === playerId,
     tournament_label: tournamentLabel(m.tournament_name, m.tournament_date),
   });
-  const real = stmts.getMatchesByPlayer.all(playerId, playerId).map(mk);
+  const real = (getPlayer(playerId)?.matches || []).map(m => ({
+    ...m, is_manual: m.tournament_id === MANUAL_TID, withdrew: false,
+  }));
   const wo = stmts.getWalkoversByPlayer.all(playerId, playerId).map(mk);
   // 日付の新しい順に、棄権・不戦勝も並べる(同じ大会の中は回戦順)
   return real.concat(wo).sort((a, b) => String(b.tournament_date || "").localeCompare(String(a.tournament_date || ""))

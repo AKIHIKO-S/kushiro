@@ -241,7 +241,9 @@ h1{font-size:28px;margin:30px 0 14px;line-height:1.4}
           t.rows.map(function (r) {
             var rs = RES[r.result] || ["", ""];
             return el("div", { class: "hr" }, el("div", { class: "hr-res " + rs[1], text: rs[0] }),
-              el("div", { class: "hr-opp" }, el("b", {}, r.opp_pid ? el("a", { href: "#/p/" + r.opp_pid, text: r.opp_name }) : r.opp_name), el("span", { text: "(" + r.opp_team + ")・" + r.round })),
+              el("div", { class: "hr-opp" }, el("b", {}, r.opp_pid && !r.opp_name.includes("・") ? el("a", { href: "#/p/" + r.opp_pid, text: r.opp_name }) : r.opp_name),
+                el("span", { text: "(" + r.opp_team + ")・" + r.round }),
+                r.partner_name ? el("span", {}, "ペア: ", r.partner_pid ? el("a", { href: "#/p/" + r.partner_pid, text: r.partner_name }) : r.partner_name) : null),
               r.score ? el("div", { class: "hr-sc num" }, r.score, el("small", { text: (r.sets || []).join("  ") })) : null);
           })));
       });

@@ -2336,9 +2336,14 @@ const V = {
 
  // 対戦相手サイドのメンバー配列 (#265: ダブルスは相手ペア2名を別々にリンク)。各 {id, name}。
  _oppMembers(m, playerId) {
- const won = m.winner_id === playerId;
+ const won = m.winner_id === playerId || m.winner_partner_id === playerId;
  const oppMainId = won ? m.loser_id : m.winner_id;
- const oppMainName = won ? (m.loser_name || "?") : (m.winner_name || "?");
+ const oppMainName = won ? (m.loser_main_name || m.loser_name || "?") : (m.winner_main_name || m.winner_name || "?");
+ const oppPartnerId = won ? m.loser_partner_id : m.winner_partner_id;
+ const oppPartnerName = won ? m.loser_partner_name : m.winner_partner_name;
+ if (oppPartnerId || oppPartnerName) {
+   return [{ id: oppMainId || null, name: oppMainName }, { id: oppPartnerId || null, name: oppPartnerName || "ペア" }];
+ }
  // 相手サイドが player1 / player2 のどちらかを判定 (partner情報の対応付け)
  let side = null;
  if (m.player1_id && oppMainId && oppMainId === m.player1_id) side = 1;
@@ -2379,7 +2384,7 @@ const V = {
 
  // 選手視点の試合行 (○勝ち / ×負け を色とラベルで明快に)
  renderPlayerMatchRow(m, playerId) {
- const won = m.winner_id === playerId;
+ const won = m.winner_id === playerId || m.winner_partner_id === playerId;
  // 棄権・不戦勝(is_walkover): 勝敗数・セット数には入れず、履歴にだけ「棄権」「不戦勝」で載せる
  const wo = !!m.is_walkover;
  const withdrew = wo && !won;
@@ -2396,6 +2401,9 @@ const V = {
    : "";
  // 対戦相手の各メンバーを別々にリンク (#265: ダブルスは2名とも個人ページへ)
  const oppList = V._oppMembers(m, playerId);
+ const mateName = won
+   ? (m.winner_id === playerId ? m.winner_partner_name : m.winner_main_name)
+   : (m.loser_id === playerId ? m.loser_partner_name : m.loser_main_name);
  const oppNameEl = h("span", {}, ...oppList.map((mem, i) => {
    const linkEl = mem.id
      ? h("a", { href: "#player/" + mem.id,
@@ -2411,6 +2419,7 @@ const V = {
      h("span", { className: "pm-opp-team" }, " (" + oppTeam + ")")),
    (m.event || m.round) ? h("div", { className: "pm-opp-ev" },
      [m.event, m.round].filter(Boolean).join(" ")) : null,
+   mateName ? h("div", { className: "pm-opp-ev" }, "ペア: " + mateName) : null,
  ),
  hasScore ? h("div", { className: "pm-score" }, myScore + " - " + oppScore,
    setsStr ? h("span", { className: "pm-score-sets" }, setsStr) : null) : null,
