@@ -174,6 +174,35 @@ test("inferPlayerBranches: 入力済みの選手から所属→支部の多数�
   assert.strictEqual(db.getPlayer(a.id).branch, "釧路");
 });
 
+test("setBranchesByTeam: チームごとの未設定支部だけを確認後に一括登録する", () => {
+  const a = db.createPlayer({ name: "支部試験 一", team: "支部試験甲", _allowAnyName: true });
+  const b = db.createPlayer({ name: "支部試験 二", team: "支部試験甲", _allowAnyName: true });
+  const c = db.createPlayer({ name: "支部試験 三", team: "支部試験甲", branch: "帯広", _allowAnyName: true });
+  const d = db.createPlayer({ name: "支部試験 四", team: "支部試験乙", _allowAnyName: true });
+  const before = db.teamsMissingBranches().teams.find(t => t.team === "支部試験甲");
+  assert.strictEqual(before.missing, 2);
+  assert.deepStrictEqual(before.existing_branches, ["帯広"]);
+  const changes = [
+    { team: "支部試験甲", branch: "釧路市", expected_missing: 2 },
+    { team: "支部試験乙", branch: "根室支部", expected_missing: 1 },
+  ];
+  const dry = db.setBranchesByTeam(changes, { dry_run: true });
+  assert.strictEqual(dry.affected, 3);
+  assert.strictEqual(dry.updated, 0);
+  assert.strictEqual(db.getPlayer(a.id).branch, "");
+  assert.ok(db.setBranchesByTeam([{ team: "支部試験甲", branch: "釧路", expected_missing: 1 }]).error, "人数のずれは拒否");
+  assert.ok(db.setBranchesByTeam([changes[0], changes[0]]).error, "重複チームは拒否");
+  assert.ok(db.setBranchesByTeam([{ team: "支部試験甲", branch: "" }]).error, "空の支部は拒否");
+  const result = db.setBranchesByTeam(changes);
+  assert.strictEqual(result.updated, 3);
+  assert.strictEqual(db.getPlayer(a.id).branch, "釧路");
+  assert.strictEqual(db.getPlayer(b.id).branch, "釧路");
+  assert.strictEqual(db.getPlayer(c.id).branch, "帯広", "入力済みの支部は上書きしない");
+  assert.strictEqual(db.getPlayer(d.id).branch, "根室");
+  assert.ok(!db.teamsMissingBranches().teams.some(t => t.team === "支部試験甲" || t.team === "支部試験乙"));
+  assert.ok(db.setBranchesByTeam(changes).error, "同じ内容の再実行は対象が無く拒否");
+});
+
 test("inferPlayerFurigana: 空欄のふりがなを名字辞書の姓読みで補完・既存は上書きしない", () => {
   // createPlayer は作成時に lookupFurigana で自動補完するため、既存の空欄状態を生SQLで用意する。
   const p1 = db.createPlayer({ name: "山田 太郎", _allowAnyName: true });   // FDに「山田」→やまだ

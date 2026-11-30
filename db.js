@@ -1709,6 +1709,66 @@ function inferPlayerBranches(opts) {
   return { updated: changes.length, total: all.length, changes, teams_with_branch: teamBranch.size };
 }
 
+function teamsMissingBranches() {
+  const rows = sqlite.prepare(`
+    SELECT team, TRIM(COALESCE(branch,'')) AS branch, COUNT(*) AS count
+    FROM players
+    WHERE merged_into IS NULL AND TRIM(COALESCE(team,''))!=''
+    GROUP BY team, TRIM(COALESCE(branch,''))
+  `).all();
+  const teams = new Map();
+  const known = new Set();
+  for (const row of rows) {
+    if (!teams.has(row.team)) teams.set(row.team, { team: row.team, total: 0, missing: 0, existing_branches: [] });
+    const item = teams.get(row.team);
+    item.total += row.count;
+    if (row.branch) { item.existing_branches.push(row.branch); known.add(row.branch); }
+    else item.missing += row.count;
+  }
+  return {
+    teams: [...teams.values()].filter(t => t.missing > 0)
+      .sort((a, b) => b.missing - a.missing || a.team.localeCompare(b.team, "ja")),
+    branch_options: [...known].sort((a, b) => a.localeCompare(b, "ja")),
+  };
+}
+
+function setBranchesByTeam(input, opts) {
+  const changes = Array.isArray(input) ? input : [];
+  if (!changes.length || changes.length > 200) return { error: "1〜200チームを指定してください" };
+  const seen = new Set();
+  const current = new Map(teamsMissingBranches().teams.map(t => [t.team, t]));
+  const preview = [];
+  for (const item of changes) {
+    const team = String(item?.team ?? "");
+    const raw = String(item?.branch ?? "").trim();
+    const branch = normalizeShibuName(raw);
+    if (!team.trim() || team.length > 200 || !raw || raw.length > 40 || !branch || branch.length > 40 || /[\x00-\x1f\x7f]/.test(branch)) {
+      return { error: "チーム名または支部名を確認してください" };
+    }
+    if (seen.has(team)) return { error: "同じチームが重複しています" };
+    seen.add(team);
+    const entry = current.get(team);
+    if (!entry) return { error: `支部未設定の選手がいないチームです: ${team}` };
+    if (item?.expected_missing != null && Number(item.expected_missing) !== entry.missing) {
+      return { error: `対象人数が変わりました。再確認してください: ${team}` };
+    }
+    preview.push({ team, branch, affected: entry.missing, existing_branches: entry.existing_branches });
+  }
+  const result = { teams: preview, updated: 0, affected: preview.reduce((n, p) => n + p.affected, 0) };
+  if (opts?.dry_run) return result;
+  const update = sqlite.prepare(`UPDATE players SET branch=?, updated_at=datetime('now','localtime')
+    WHERE merged_into IS NULL AND team=? AND TRIM(COALESCE(branch,''))=''`);
+  let updated;
+  try {
+    updated = sqlite.transaction(() => {
+      const count = preview.reduce((n, p) => n + update.run(p.branch, p.team).changes, 0);
+      if (count !== result.affected) throw new Error("対象人数が変わりました。再確認してください");
+      return count;
+    })();
+  } catch (e) { return { error: e.message }; }
+  return { ...result, updated };
+}
+
 // ふりがなが空欄の選手に、【一般的な日本の名字の読み(辞書FD)】から姓の読みを推測して補完する
 // (オーナー要望 2026-07-17)。lookupFurigana は完全一致→2〜4字prefixで姓を引く(単字姓の誤マッチは回避済)。
 // 既にふりがながある選手は上書きしない。名(下の名前)の読みは推測できないため姓の読みのみ入る
@@ -15832,7 +15892,7 @@ try {
 } catch (e) { console.error("bracket_sheets migration error:", e.message); }
 
 module.exports = {
-  bulkRenameTeams, tournamentLabel, setTournamentPlayersBranch,
+  bulkRenameTeams, tournamentLabel, setTournamentPlayersBranch, teamsMissingBranches, setBranchesByTeam,
   // 審判結果入力 (テスト環境付き)
   setRefereeToken, setRefereeInputEnabled, getRefereeConfig,
   getTournamentByRefereeToken, getRefereeView, markResultSource,

@@ -1644,6 +1644,9 @@ app.get("/api/players", requireAdmin, (req, res) => {
   const { search, gender, category, team, sort } = req.query;
   res.json(db.getPlayers({ search, gender, category, team, sort }));
 });
+app.get("/api/players/teams-without-branch", requireAdmin, (req, res) => {
+  res.json(db.teamsMissingBranches());
+});
 app.get("/api/players/:id", requireAdmin, (req, res) => {
   const player = db.getPlayer(req.params.id);
   if (!player) return res.status(404).json({ error: "選手が見つかりません" });
@@ -1766,6 +1769,12 @@ app.post("/api/tournaments/:id/players-branch", requireOwner, backupBeforeBulk, 
 // 空欄の支部を入力済みの選手(所属→支部の多数決)から推測補完。dry_run でプレビュー。
 app.post("/api/players/infer-branches", requireAdmin, (req, res) => {
   res.json(db.inferPlayerBranches({ dry_run: !!(req.body && req.body.dry_run) }));
+});
+app.post("/api/players/branches-by-team", requireAdmin, backupBeforeBulk, (req, res) => {
+  const b = req.body || {};
+  const r = db.setBranchesByTeam(b.changes, { dry_run: !!b.dry_run });
+  if (r.error) return res.status(400).json(r);
+  res.json(withBackup(req, r));
 });
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
 app.post("/api/players/infer-furigana", requireAdmin, (req, res) => {

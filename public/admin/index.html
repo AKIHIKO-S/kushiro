@@ -1514,6 +1514,7 @@ html body .toast { z-index: 100001; }
  <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openTidyDialog()" title="所属(学校名)からカテゴリを判定し、支部名を正規化。変更内容をプレビューで確認してから一括適用します">支部・カテゴリを整える</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openInferDialog()" title="空欄の支部を同じ所属の選手から、空欄のふりがなを名字辞書から推測して補完(プレビュー確認あり)">空欄を推測で補完</button>
+ <button class="btn btn-sm btn-ghost" onclick="A.openTeamBranchDialog()">チームごとに支部を登録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openRenameTeamDialog()" title="所属名の表記ゆれを一括で統一(例: 鳥取中学 → 鳥取中学校)。対象件数を確認してから適用します">所属名を統一</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openBulkRenameTeamsDialog()" title="変更前・変更後の一覧(CSV/Excel)を読み込み、所属名をまとめて統一します(オーナーのみ)。内容を確認してから適用します">所属名を一覧で一括統一</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openMergeDialog()" title="氏名・ふりがなが近い重複選手を検出して1人に結合(戦績も統合)">重複の結合</button>
@@ -8494,6 +8495,98 @@ const A = {
      h("div", { className: "flex gap-2", style: { alignItems: "center" } }, applyBtn,
        h("button", { className: "btn btn-ghost", style: { marginLeft: "auto" },
          onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる")));
+ },
+
+ async openTeamBranchDialog() {
+   let data;
+   try { data = await api.get("/api/players/teams-without-branch"); }
+   catch (e) { return toast("未設定チームを取得できません: " + e.message, "err"); }
+   if (data.error || !Array.isArray(data.teams)) return toast(data.error || "未設定チームを取得できません", "err");
+   const teams = data.teams || [];
+   const body = h("div", {});
+   body.appendChild(h("p", { className: "text-sm text-sub mb-3" },
+     `支部が空欄の選手がいるチーム ${teams.length}件。支部を入力したチームだけ登録します。登録済みの支部は変更しません。`));
+   if (!teams.length) return openModal("チームごとに支部を登録", body, null, { trapFocus: true });
+   const search = h("input", { className: "input", type: "search", placeholder: "チーム名で絞り込む",
+     "aria-label": "チーム名で絞り込む", style: { width: "100%", marginBottom: "10px" } });
+   const common = h("input", { className: "input", type: "text", placeholder: "選んだチームの支部名",
+     "aria-label": "選んだチームに入力する支部名", list: "teamBranchNames", style: { flex: "1", minWidth: "150px" } });
+   const options = h("datalist", { id: "teamBranchNames" },
+     (data.branch_options || []).map(name => h("option", { value: name })));
+   const list = h("div", { style: { maxHeight: "48vh", overflowY: "auto", borderTop: "1px solid var(--border)",
+     borderBottom: "1px solid var(--border)", background: "#fff" } });
+   const previewNote = h("div", { role: "status", "aria-live": "polite", className: "text-sm text-sub",
+     style: { marginTop: "10px", lineHeight: "1.6" } }, "支部名を入力し、変更内容を確認してください。");
+   const previewList = h("div", { "aria-label": "登録する支部名の確認", style: { display: "none", maxHeight: "150px",
+     overflowY: "auto", marginTop: "8px", padding: "8px", background: "var(--surface, #f5f6f7)", fontSize: "13px" } });
+   let preview = null, previewInput = "";
+   const save = h("button", { className: "btn", disabled: "" }, "一括登録");
+   const invalidate = () => { preview = null; previewInput = ""; save.disabled = true; previewList.style.display = "none";
+     previewNote.textContent = "入力内容を変更しました。もう一度確認してください。"; };
+   const entries = teams.map(t => {
+     const check = h("input", { type: "checkbox", "aria-label": `${t.team}を一括入力の対象にする` });
+     const branch = h("input", { className: "input input-sm", type: "text", list: "teamBranchNames",
+       "aria-label": `${t.team}の支部名`, placeholder: "支部名", style: { width: "min(100%, 170px)" }, onInput: invalidate });
+     const row = h("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center",
+       padding: "9px 4px", borderBottom: "1px solid var(--border)" } },
+       h("label", { style: { display: "flex", gap: "8px", alignItems: "center", flex: "1 1 180px", minWidth: "0" } },
+         check, h("span", { style: { overflowWrap: "anywhere" } }, t.team,
+           h("small", { className: "text-sub", style: { marginLeft: "6px" } }, `${t.missing}人`))),
+       branch);
+     if (t.existing_branches.length) row.appendChild(h("small", { className: "text-sub", style: { width: "100%", paddingLeft: "28px" } },
+       "登録済み: " + t.existing_branches.join("・")));
+     list.appendChild(row);
+     return { team: t.team, missing: t.missing, row, check, branch };
+   });
+   search.addEventListener("input", () => {
+     const q = search.value.trim().toLowerCase();
+     entries.forEach(e => { e.row.style.display = q && !e.team.toLowerCase().includes(q) ? "none" : "flex"; });
+   });
+   const selectVisible = h("button", { className: "btn btn-sm btn-ghost", type: "button", onClick: () => {
+     entries.filter(e => e.row.style.display !== "none").forEach(e => { e.check.checked = true; });
+   } }, "表示中を選択");
+   const applyCommon = h("button", { className: "btn btn-sm btn-ghost", type: "button", onClick: () => {
+     if (!common.value.trim()) return toast("支部名を入力してください", "err");
+     const selected = entries.filter(e => e.check.checked);
+     if (!selected.length) return toast("チームを選択してください", "err");
+     selected.forEach(e => { e.branch.value = common.value.trim(); });
+     invalidate();
+   } }, "選択チームへ入力");
+   const collect = () => entries.filter(e => e.branch.value.trim())
+     .map(e => ({ team: e.team, branch: e.branch.value.trim(), expected_missing: e.missing }));
+   const check = h("button", { className: "btn btn-ghost", type: "button", onClick: async () => {
+     const changes = collect();
+     if (!changes.length) return toast("支部名を入力したチームがありません", "err");
+     check.disabled = true;
+     try {
+       const result = await api.post("/api/players/branches-by-team", { dry_run: true, changes });
+       if (result.error) throw new Error(result.error);
+       preview = result;
+       previewInput = JSON.stringify(changes);
+       previewNote.textContent = `${result.teams.length}チーム・${result.affected}人の空欄に支部を登録します。入力済みの支部は保持します。`;
+       previewList.replaceChildren(...result.teams.map(t => h("div", {}, `${t.team}: ${t.branch}（${t.affected}人）`)));
+       previewList.style.display = "block";
+       save.disabled = false;
+     } catch (e) { toast("確認できません: " + e.message, "err"); }
+     finally { check.disabled = false; }
+   } }, "変更内容を確認");
+   save.addEventListener("click", async () => {
+     const changes = collect();
+     if (!preview || previewInput !== JSON.stringify(changes)) return invalidate();
+     save.disabled = true;
+     try {
+       const result = await api.post("/api/players/branches-by-team", { changes });
+       if (result.error) throw new Error(result.error);
+       bg.remove();
+       await A.reload();
+       A.showBulkResult({ title: "支部を登録しました", summary: `${result.teams.length}チーム・${result.updated}人を更新しました。`,
+         check: "選手一覧の支部表示を確認してください。", backup: result.backup });
+     } catch (e) { toast("登録できません: " + e.message, "err"); invalidate(); }
+   });
+   body.append(search, h("div", { className: "flex gap-2 mb-3", style: { flexWrap: "wrap", alignItems: "center" } },
+     selectVisible, common, applyCommon), options, list, previewNote, previewList);
+   const foot = h("div", { className: "flex gap-2", style: { flexWrap: "wrap" } }, check, save);
+   const bg = openModal("チームごとに支部を登録", body, foot, { size: "lg", trapFocus: true });
  },
 
  newPlayer() { A.editPlayer(null); },
