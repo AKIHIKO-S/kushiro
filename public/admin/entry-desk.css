@@ -370,7 +370,7 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
 .is-cancelled-row .ed-row__team, .is-cancelled-row td:first-child { color: var(--st-mute); }
 .ed-table tr[aria-selected="true"] td { background: var(--st-sky); }
 .ed-bulk { margin: 0 var(--gut) 10px; padding: 10px 12px; border: 1px solid var(--st-navy); background: var(--st-sky); }
-.ed-bulk--idle { border: 0; background: none; padding: 0 0 6px; text-align: right; }
+.ed-bulk--idle { border: 0; background: none; padding: 0 0 6px; text-align: right; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ed-bulk__n { font-size: 16px; color: var(--st-navy); }
 .ed-bulk .ed-btns { margin-top: 8px; }
 .ed-bulk__note { margin: 8px 0 0; }

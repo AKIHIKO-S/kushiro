@@ -678,8 +678,11 @@
     const toCancel = chosen.filter(r => !isCancelledRow(r));
     const toDelete = chosen.filter(isCancelledRow);
     if (!chosen.length) {
+      // 「全て選択」は「まとめて選ぶ」と同じ対象(いま表示中の申込)。左に置く
+      const pickAll = () => { rows.forEach(r => S.sel.add(r.submission_id)); renderList(); };
       return rows.length ? h("div", { class: "ed-bulk ed-bulk--idle" },
-        h("button", { class: "ed-link", type: "button", onclick: () => { rows.forEach(r => S.sel.add(r.submission_id)); renderList(); } }, "表示中の申込をまとめて選ぶ")) : h("span", {});
+        h("button", { class: "ed-btn", type: "button", onclick: pickAll }, "全て選択"),
+        h("button", { class: "ed-link", type: "button", onclick: pickAll }, "表示中の申込をまとめて選ぶ")) : h("span", {});
     }
     return h("div", { class: "ed-bulk", role: "region", "aria-label": "選んだ申込をまとめて操作" },
       h("b", { class: "ed-bulk__n" }, chosen.length + "件を選択中"),
