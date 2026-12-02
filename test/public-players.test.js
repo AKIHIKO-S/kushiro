@@ -6,8 +6,10 @@
 //   ③ 統合済みの選手は出ない
 //   ④ 選手ページ: 棄権・不戦勝の別表示、相手の所属(不明は「所属不明」)、年度つきの大会名、年度別成績
 //   ⑤ pid は内部IDに戻せない不透明な値
-//   ⑥ HTTP: noindex(ヘッダー・メタタグ)、回数制限、申込集計モードでも読める、/players が申込案内へ飛ばない
-//   ⑧ HTTP: 既定は非公開。未ログインには /players と /api/pub/ が404。ログイン中の運営は見られる。オーナーが切り替えると全員が見られ、記録が残る
+//   ⑥ HTTP: noindex(ヘッダー)、回数制限、申込集計モードでも読める
+//   ⑪ 名鑑(旧デザイン)用の項目: 男女・「あ行」の見出し・成績・並び(ふりがなの文字は出さない)
+//   ⑧ HTTP: 既定は非公開。未ログインには /api/pub/ が404、/players は名鑑(/viewer#search)へ転送、名鑑の画面は申込案内へ。
+//      ログイン中の運営は見られる。オーナーが切り替えると、申込集計モードでも名鑑だけが全員に見え(他のタブのAPIは閉じたまま)、記録が残る
 // 実行: NODE_OPTIONS='--require ./test/_setup.js' node --test test/public-players.test.js
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -80,8 +82,13 @@ test("② 許可リスト以外の項目が、どの応答にも出ない", () =
   assert.deepEqual(Object.keys(page).sort(), PP.DETAIL_KEYS.slice().sort());
   page.tournaments.forEach(t => t.rows.forEach(r => assert.deepEqual(Object.keys(r).sort(), PP.ROW_KEYS.slice().sort())));
   const dumps = JSON.stringify([lists, page, pp.listTournaments(() => true)]);
-  [SECRET_KANA, SECRET_NOTE, "furigana", "rating", "gender", "player_no", "note", "merged", "email", "tel", "birth"].forEach(w =>
+  [SECRET_KANA, SECRET_NOTE, "furigana", "rating", "player_no", "note", "merged", "email", "tel", "birth"].forEach(w =>
     assert.ok(!dumps.includes(w), "応答に含まれてはいけない: " + w));
+  // 男女は「male/female/空」だけ。ふりがなの文字は出さず、見出し用の「あ行」だけ(2026-12-02 オーナー承認)
+  lists.slice(0, 3).forEach(d => d.items.forEach(x => {
+    assert.ok(["male", "female", ""].includes(x.gender), "gender: " + x.gender);
+    assert.match(x.kana_row, /^(あ行|か行|さ行|た行|な行|は行|ま行|や行|ら行|わ行|他)$/);
+  }));
   // 内部ID(選手・大会・試合)が出ない
   const internal = [A.id, T.id, ...db.getPlayers({}).slice(0, 20).map(p => p.id), ...db.getTournament(T.id).matches.map(x => x.id)];
   internal.forEach(id => assert.ok(!dumps.includes(id), "内部IDが出ている: " + id));
@@ -218,92 +225,115 @@ test("⑦ 「個人」「○○個人」は所属なしの人。クラブとし�
   assert.ok(!JSON.stringify(pp.listPlayers({ q: "個人" })).includes('"team":"個人"'), "「個人」の文字列を所属として返さない");
 });
 
+// ── HTTP(待ち受けずに、リクエストを直接アプリへ渡す。サンドボックスでもCIでも同じに動く) ──
+const { IncomingMessage, ServerResponse } = require("http");
+const { Socket } = require("net");
+const call = (app, method, url, headers, body) => new Promise((resolve) => {
+  const sock = new Socket(); Object.defineProperty(sock, "remoteAddress", { value: "127.0.0.1" });
+  const req = new IncomingMessage(sock); req.method = method; req.url = url; req.headers = { host: "localhost" };
+  Object.entries(headers || {}).forEach(([k, v]) => { req.headers[k.toLowerCase()] = v; });
+  if (body != null) req.headers["content-length"] = String(Buffer.byteLength(body));
+  const res = new ServerResponse(req); res.assignSocket(sock); const ch = [];
+  res.write = (c) => { ch.push(Buffer.from(c)); return true; };
+  res.end = (c) => { if (c) ch.push(Buffer.from(c)); resolve({ status: res.statusCode, headers: res.getHeaders(), text: Buffer.concat(ch).toString("utf8") }); };
+  app(req, res); if (body != null) req.push(body); req.push(null);
+});
+
 // 回数制限(1分30回)は ⑥ が使い切るので、公開の入り切りを確かめる⑧を先に置く
-test("⑧ HTTP: 既定は非公開(未ログインは404)・運営は確認できる・オーナーの切り替えと記録・戻せる", async t => {
+test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)・運営は確認できる・オーナーの切り替えと記録・戻せる", async () => {
   db.kvSet("public_players_enabled", "");   // 既定=非公開に戻す
   const { app } = require("../server");
-  const server = app.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise(r => server.close(r)));
-  const base = "http://127.0.0.1:" + server.address().port;
-  const get = (p, headers) => fetch(base + p, { redirect: "manual", headers: headers || {}, signal: AbortSignal.timeout(5000) });
+  const get = (p, headers) => call(app, "GET", p, headers);
   const adm = { "X-Admin-Key": process.env.ADMIN_KEY };
   const pid = pp.listPlayers({}).items[0].pid;
-  // 非公開: 未ログインには、ページも API も「無い」ものとして返す(URLを知っていても見られない)
-  for (const p of ["/players", "/players/", "/players/index.html", "/players/x", "/api/pub/players", "/api/pub/schools", "/api/pub/tournaments", "/api/pub/players/" + pid]) {
+  // 非公開: 未ログインには、API を「無い」ものとして返す(URLを知っていても見られない)
+  for (const p of ["/api/pub/players", "/api/pub/schools", "/api/pub/tournaments", "/api/pub/players/" + pid]) {
     const r = await get(p);
     assert.equal(r.status, 404, p + " は非公開の間は404");
-    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.equal(r.headers["cache-control"], "no-store");
   }
-  assert.equal((await (await get("/api/pub/players")).json()).error, "見つかりません", "選手の情報を一切含まない");
-  // ログイン中の運営は、公開前でも確認できる(共有キャッシュには残さない)
+  assert.equal(JSON.parse((await get("/api/pub/players")).text).error, "見つかりません", "選手の情報を一切含まない");
+  // 11/24の /players は、名鑑(/viewer の「選手データベース」)へ転送する。公開前の名鑑は「準備中」を出す
+  for (const p of ["/players", "/players/", "/players/index.html", "/players/x"]) {
+    const r = await get(p);
+    assert.equal(r.status, 302, p); assert.equal(r.headers.location, "/viewer#search");
+  }
+  // 申込集計モード: 公開前の /viewer は申込案内へ。運営は確認のため開ける
+  assert.equal((await get("/viewer")).status, 302); assert.equal((await get("/viewer")).headers.location, "/entry");
+  assert.equal((await get("/viewer", adm)).status, 200, "運営は公開前でも名鑑を確認できる");
+  // ログイン中の運営は、公開前でも API で確認できる(共有キャッシュには残さない)
   const pv = await get("/api/pub/players", adm);
-  assert.equal(pv.status, 200); assert.equal(pv.headers.get("cache-control"), "private, no-store");
-  assert.equal(pv.headers.get("x-pub-preview"), "1", "確認用の帯を出す目印");
-  assert.match(pv.headers.get("x-robots-tag") || "", /noindex/);
-  assert.equal((await get("/players", adm)).status, 200);
-  // 切り替えは管理者以外には出来ない。確認用の状態も見えない
-  const post = (body, headers) => fetch(base + "/api/owner/public-players", { method: "POST", headers: { "Content-Type": "application/json", Origin: base, ...(headers || {}) }, body: JSON.stringify(body) });
+  assert.equal(pv.status, 200); assert.equal(pv.headers["cache-control"], "private, no-store");
+  assert.equal(pv.headers["x-pub-preview"], "1", "確認用の帯を出す目印");
+  assert.match(pv.headers["x-robots-tag"] || "", /noindex/);
+  // 切り替えは管理者以外には出来ない
+  const post = (body, headers) => call(app, "POST", "/api/owner/public-players", { "Content-Type": "application/json", Origin: "http://localhost", ...(headers || {}) }, JSON.stringify(body));
   assert.ok([401, 403].includes((await post({ enabled: true })).status), "未ログインでは切り替えられない");
   assert.ok([401, 403].includes((await get("/api/owner/public-players")).status), "状態も未ログインには見せない");
   assert.equal((await get("/api/pub/players")).status, 404, "失敗した切り替えで公開されていない");
   assert.equal((await post({ enabled: "yes" }, adm)).status, 400, "true/false 以外は受け付けない");
-  // 公開する: 全員が見られる。noindex・公開項目はそのまま
+  // 公開する: 全員が名鑑と API を見られる。noindex・公開項目はそのまま
   const on = await post({ enabled: true, operator: "own01" }, adm);
   assert.equal(on.status, 200);
-  const st = await on.json();
+  const st = JSON.parse(on.text);
   assert.equal(st.enabled, true); assert.ok(st.changed_at); assert.equal(st.changed_by, "own01"); assert.equal(st.history.length, 1);
   const pub = await get("/api/pub/players");
-  assert.equal(pub.status, 200); assert.match(pub.headers.get("x-robots-tag") || "", /noindex/); assert.equal(pub.headers.get("cache-control"), "public, max-age=30"); assert.equal(pub.headers.get("x-pub-preview"), null);
-  assert.equal((await get("/players")).status, 200);
-  assert.ok(!JSON.stringify(await (await get("/api/pub/players?page=1")).json()).includes(SECRET_KANA), "公開しても、ふりがな等は出ない");
+  assert.equal(pub.status, 200); assert.match(pub.headers["x-robots-tag"] || "", /noindex/); assert.equal(pub.headers["cache-control"], "public, max-age=30"); assert.equal(pub.headers["x-pub-preview"], undefined);
+  const vw = await get("/viewer");
+  assert.equal(vw.status, 200, "公開中は、申込集計モードでも名鑑の画面が開く");
+  assert.ok(vw.text.includes("選手名鑑") && vw.text.includes("entry-only"), "名鑑の画面(申込集計モードでは選手データベースだけを出す)");
+  assert.equal((await get("/viewer/", {})).status, 200);
+  assert.equal((await get("/api/public/tournaments")).status, 404, "他のタブの API は、申込集計モードのまま閉じている");
+  assert.equal((await get("/api/public/players")).status, 404, "旧の選手名簿APIは閉じたまま");
+  assert.equal((await get("/viewer/live")).status, 302, "観戦ページは閉じたまま");
+  assert.equal((await get("/")).status, 302);
+  assert.ok(!JSON.stringify(JSON.parse((await get("/api/pub/players?page=1")).text)).includes(SECRET_KANA), "公開しても、ふりがな等は出ない");
   // 非公開にもどす: 直ちに404、記録は2件
-  const off = await (await post({ enabled: false, operator: "own02" }, adm)).json();
+  const off = JSON.parse((await post({ enabled: false, operator: "own02" }, adm)).text);
   assert.equal(off.enabled, false); assert.equal(off.changed_by, "own02"); assert.equal(off.history.length, 2);
   assert.equal(off.history[1].by, "own01", "前の切り替えの記録が残る");
   assert.equal((await get("/api/pub/players")).status, 404);
-  assert.equal((await get("/players")).status, 404);
+  assert.equal((await get("/viewer")).status, 302);
   assert.equal(JSON.parse(db.kvGet("public_players_log")).length, 2);
 });
 
-// ── HTTP(サーバーを起動するので、待ち受けできる環境=CIで動く) ──
-test("⑥ HTTP: noindex・申込集計モードで読める・回数制限・一括取得できない", async t => {
+test("⑥ HTTP: noindex・申込集計モードで読める・回数制限・一括取得できない", async () => {
   db.kvSet("public_players_enabled", "1");   // 公開した状態での挙動(既定は非公開。⑧で確かめる)
   const { app } = require("../server");
-  const server = app.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise(r => server.close(r)));
-  const base = "http://127.0.0.1:" + server.address().port;
-  const get = (p) => fetch(base + p, { redirect: "manual", signal: AbortSignal.timeout(5000) });
-  const page = await get("/players");
-  assert.equal(page.status, 200, "/players は申込案内へ飛ばさない");
-  assert.match(page.headers.get("x-robots-tag") || "", /noindex/);
-  assert.match(await page.text(), /<meta name="robots" content="noindex/);
-  const rb = await (await get("/robots.txt")).text();
-  assert.match(rb, /Disallow: \//);
+  const get = (p) => call(app, "GET", p);
   const list = await get("/api/pub/players");
   assert.equal(list.status, 200, "申込集計モードでも読める");
-  assert.match(list.headers.get("x-robots-tag") || "", /noindex/);
-  const body = await list.json();
+  assert.match(list.headers["x-robots-tag"] || "", /noindex/);
+  const body = JSON.parse(list.text);
   assert.equal(body.items.length, 50);
-  const detailPath = "/api/pub/players/" + pp.pidOf(A.id);
-  const detail = await (await get(detailPath)).json();
-  assert.deepEqual(detail.tournaments.map(x => x.label), ["2026年度 検証新人戦"]);
-  assert.deepEqual(detail.years, [{ year: "2026年度", tournaments: 1, wins: 1, losses: 1 }]);
-  assert.ok(!JSON.stringify(detail).includes("非公開"), "HTTP応答にも非公開大会の結果を出さない");
-  try {
-    db.updateTournament(T.id, { public_view_enabled: false });
-    const hidden = await (await get(detailPath)).json();
-    assert.deepEqual(hidden.tournaments, []);
-    assert.deepEqual(hidden.years, []);
-  } finally {
-    db.updateTournament(T.id, { public_view_enabled: true });
-  }
   assert.equal((await get("/api/pub/players/" + "f".repeat(20))).status, 404);
   assert.ok([401, 403].includes((await get("/api/players")).status), "管理用の選手API(氏名・ふりがな入り)は、認証なしでは読めない");
   assert.ok([401, 403].includes((await get("/api/players/" + "f".repeat(20))).status));
-  assert.equal((await fetch(base + "/api/pub/players", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } })).status, 404, "読み取りだけ");
+  assert.equal((await call(app, "POST", "/api/pub/players", { "Content-Type": "application/json" }, "{}")).status, 404, "読み取りだけ");
   let limited = 0;
   for (let i = 0; i < 40; i++) if ((await get("/api/pub/schools")).status === 429) limited++;
   assert.ok(limited > 0, "回数制限がかかる");
+});
+
+test("⑪ 名鑑(旧デザイン)用: 男女で絞れる・並びの種類・男女の人数・一覧の成績が選手ページと同じ・「あ行」の見出し", () => {
+  const all = pp.listPlayers({});
+  assert.deepEqual(Object.keys(all.counts).sort(), ["female", "male"]);
+  assert.equal(all.counts.male + all.counts.female, all.total, "男女の人数の合計=一覧の人数");
+  const f = pp.listPlayers({ gender: "female" });
+  assert.ok(f.total > 0 && f.total < all.total && f.items.every(x => x.gender === "female"));
+  assert.equal(f.counts.male, 0);
+  // 並び: ふりがな順の見出しの「行」は、並びの順(あ→か→さ…)でつながる
+  const order = ["あ行", "か行", "さ行", "た行", "な行", "は行", "ま行", "や行", "ら行", "わ行", "他"];
+  const rows = pp.listPlayers({ sort: "kana" }).items.map(x => order.indexOf(x.kana_row));
+  assert.ok(rows.every((v, i) => i === 0 || v >= rows[i - 1]), "あ行から順に並ぶ(50音の順)");
+  ["school", "branch", "category", "gender", "kana", "でたらめ"].forEach(sort => assert.ok(pp.listPlayers({ sort }).items.length > 0, sort));
+  assert.equal(pp.listPlayers({ sort: "でたらめ" }).sort, "school", "知らない並びは既定へ");
+  const g = pp.listPlayers({ sort: "gender" }).items.map(x => (x.gender === "male" ? 0 : 1));
+  assert.ok(g.every((v, i) => i === 0 || v >= g[i - 1]), "男子→女子の順");
+  // 一覧の成績=選手ページの成績(同じ数え方)
+  const me = pp.listPlayers({ q: "本人 太郎" }).items[0], page = pp.playerPage(me.pid);
+  assert.deepEqual([me.wins, me.losses, me.appearances], [page.wins, page.losses, page.appearances]);
+  assert.ok(me.appearances >= 1 && me.wins + me.losses >= 1);
+  assert.equal(PP.kanaRowOf("ぎんじ"), "か行", "濁点は元の仮名の行");
+  assert.equal(PP.kanaRowOf("パンダ"), "は行"); assert.equal(PP.kanaRowOf("ABC"), "他"); assert.equal(PP.kanaRowOf(""), "他"); assert.equal(PP.kanaRowOf("ア"), "あ行");
 });

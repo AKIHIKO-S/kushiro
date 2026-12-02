@@ -810,6 +810,9 @@ app.use((req, res, next) => {
     return res.status(404).json({ error: "この機能は、申込集計モードの間は使えません", app_mode: "entry" });
   }
   if ((req.method === "GET" || req.method === "HEAD") && appMode.isHiddenPageInEntryMode(req.path)) {
+    // 選手名鑑(2026-12-02 オーナー指示): 選手DBの公開スイッチがオンのとき(運営は確認用にオフでも)だけ、/viewer のページを通す。
+    // 画面は申込集計モードを見て「選手データベース」のタブだけを出す。他のタブの API は、この許可リストで閉じたまま。
+    if (/^\/viewer\/?(index\.html)?$/i.test(req.path) && (pubPlayersEnabled() || isAdminAuthed(req))) return next();
     return res.redirect(302, ENTRY_LANDING);
   }
   next();
@@ -1110,11 +1113,12 @@ app.get("/api/pub/players/:pid", pubGate, pubRateLimit, pubHeaders, (req, res) =
   if (!r) return res.status(404).json({ error: "選手が見つかりません" });
   res.json(r);
 });
-app.get(["/players", "/players/", "/players/index.html"], pubGate, pubRateLimit, (req, res, next) => {
+// 11/24の /players の画面は、旧デザインの選手名鑑(/viewer の「選手データベース」)に統合した(2026-12-02 オーナー指示)。
+// 昔のURLで来た人は名鑑へ。公開前は、名鑑の画面が「準備中」を出す(選手の情報は出さない)。
+app.get(["/players", "/players/", "/players/index.html", "/players/*"], (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
-  _serveVersionedHtml(path.join(publicDir, "players", "index.html"))(req, res, next);
+  res.redirect(302, "/viewer#search");
 });
-app.get("/players/*", pubGate, (req, res) => res.redirect(302, "/players"));
 
 // ═══ 公開API（閲覧画面用・認証なし） ═══════════════════
 // 選手名簿・対戦履歴の横断検索は本人以外の行を列挙できるため公開しない。
