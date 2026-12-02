@@ -371,7 +371,7 @@
     const item = (title, note, fn) => h("button", { class: "ed-more__row", type: "button", onclick: fn }, h("b", {}, title), h("span", {}, note));
     const s = app().session;
     // 選手DBの公開ページ。公開前は、ログイン中の運営だけが開ける(確認用)。一般公開の切り替えはオーナーだけ
-    const pubItems = [item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/players", "_blank", "noopener"))]
+    const pubItems = [item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/viewer#search", "_blank", "noopener"))]
       .concat(s && s.owner ? [item("選手DBの一般公開", "公開する・非公開にもどす(オーナーのみ・押す前に確認が出ます)", () => app().openPublicPlayersPanel())] : []);
     const items = isFull()
       ? pubItems.concat([item("システム管理（オーナー）", "バックアップ・運営アカウント・選手登録台帳との統合", () => app().openOwnerPanel())])
