@@ -3732,10 +3732,10 @@ function buildApplicantStatusHTML() {
     <div class="card">
       <h2 style="font-size:18px;margin:0 0 4px;">申込内容の修正</h2>
       <section class="notice-strong" aria-label="修正する前の注意"><h3>修正する前にお読みください</h3><ul>
-        <li><b>締切前・組合せ作成前</b>は、選手・種目・連絡先を直せます。種目を足すこともできます。</li>
-        <li><b>締切のあと</b>は、連絡先だけ直せます。それ以外は大会本部へご連絡ください。</li>
+        <li><b>締切前・組合せ作成前</b>は、選手・種目・連絡先を直せます。種目を追加することも出来ます。</li>
+        <li><b>締切のあと</b>は、連絡先だけ修正出来ます。それ以外は大会本部へご連絡ください。</li>
         <li>同じ選手を同じ種目に重ねて申し込むことはできません。</li>
-        <li>下の「保存する」を押すと、大会本部へ通知されます。押すまでは何も変わりません。</li></ul></section>
+        <li>「保存する」を押すと事務局へ送信されます。</li></ul></section>
       <div id="editBody"></div>
       <div class="merr" id="editErr"></div>
       <div class="mfoot">
