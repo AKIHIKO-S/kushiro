@@ -171,6 +171,13 @@
         h("details", {}, h("summary", {}, "疑義一覧（" + issues.length + "行）"), issues.length ? table("対象外・要確認の申込", ["申込ID", "団体", "種目", "状態", "確認事項", "修正する選手"], issues.map(i => [i.entrant_id, i.group_name, i.event, status(i.status), checks(i.checks), h("div", { class: "es-issue-actions" }, people.filter(p => p.entrant_id === i.entrant_id || p.entry_id === i.entrant_id).map(p => button((p.name || "未登録選手") + "を修正", () => editPerson(p), { class: "es-button" })))])) : text("疑義はありません。")));
     }
     function checks(items) { return (items || []).map(x => typeof x === "string" ? x : x.message || x.detail || x.type || x.code || "要確認").join("、"); }
+    function appearances() {
+      const rows = (S.data.player_appearances || []).filter(p => S.group === "all" || p.group_ids.includes(S.group));
+      return h("details", { class:"es-appearances" }, h("summary", {}, "選手別・同大会の出場回数（" + rows.length + "人）"),
+        text("選択した開催回までの登録データを選手IDで集計。同一開催回の複数種目は1回です。確定申込に基づく回数で、当日の実出場・欠場を確定したものではありません。"),
+        S.data.appearance_unlinked ? text("ID未照合 " + int(S.data.appearance_unlinked) + "枠は集計対象外です。", "es-warn-text") : null,
+        table("選手別の出場履歴", ["選手番号", "氏名", "かな", "出場回数", "出場年度・開催回"], rows.map(p => [playerNumber(p), h("strong", {class:"es-player-name"}, p.name), p.furigana, p.count + "回", p.tournaments.map(t => (t.year ? t.year + "年度 · " : "") + t.name).join(" ／ ")])));
+    }
     function definitions() {
       const entries = Object.entries(S.data.definitions || {});
       const labels = { groups: "申込団体", participants: "実人数", fees: "参加費" };
@@ -295,7 +302,7 @@
       box.append(...[nav(), S.tab === "overview" ? overview() : S.tab === "teams" ? teams() : cumulative(),
         data.selected.data_status !== "complete" ? text("原資料の全件確認前です。年度比較・最多記録の判定は保留します。", "es-warning") : null,
         current().entries === 0 ? text("確定申込は0件です。実データだけを表示しています。", "es-empty") : null,
-        details(), correctionTools(), settings(), definitions()].filter(node => node !== null));
+        appearances(), details(), correctionTools(), settings(), definitions()].filter(node => node !== null));
       box.setAttribute("aria-busy", "false");
     }
     root.queueMicrotask(load);

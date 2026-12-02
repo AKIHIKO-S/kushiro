@@ -8,6 +8,17 @@ function setup(year){const t=db.createTournament({name:'統計合成大会'+year
 function person(n){return db.createPlayer({name:'架空 '+n,team:'統計クラブ',furigana:'かくう'});}
 function entry(t,p,opts={}){return db.createEntrant({tournament_id:t.id,event:EV[0].name,name:p.name,team:p.team,player_id:p.id,status:'confirmed',fee:700,applied_at:t.date+'T10:00:00+09:00',...opts});}
 function settings(t,extra={}){return stats.saveSettings(db,t.id,{series_key:'統計テスト',data_status:'complete',...extra});}
+test('同大会の出場回数は選手IDと開催回で重複除去し、取消・未照合・将来回を加算しない',()=>{
+ const a=setup(2022),b=setup(2023),future=setup(2024),p=person('出場回数'),q=person('相方回数');
+ for(const t of [a,b,future])settings(t,{series_key:'出場回数専用'});
+ entry(a,p);entry(a,p,{event:EV[1].name,is_doubles:1,partner_name:q.name,partner_player_id:q.id});
+ entry(b,p);entry(b,q,{status:'cancelled'});entry(b,q,{player_id:null});entry(future,p);
+ const s=stats.buildStatistics(db,b.id);
+ assert.equal(s.player_appearances.find(x=>x.player_id===p.id).count,2);
+ assert.equal(s.player_appearances.find(x=>x.player_id===q.id).count,1);
+ assert.equal(s.appearance_unlinked,1);
+ assert.deepEqual(s.player_appearances.find(x=>x.player_id===p.id).tournaments.map(x=>x.id),[a.id,b.id]);
+});
 test('マスタの氏名・かなと統合先IDを過去の単複・団体明細へ反映し、古い版の修正は拒否する',()=>{
  const t=setup(2023),p=person('履歴更新'),q=person('統合先');
  const e=entry(t,p,{furigana:'もうしこみかな'});
