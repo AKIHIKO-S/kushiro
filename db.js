@@ -9,7 +9,6 @@ const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
 const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダー検証 (admin と同一実装)
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
-const { prepareEntryPlayerLinks } = require("./lib/entry-player-link");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
 // 新規に指定されたDB_PATHまで「空DBの破損」と扱うと、同じスナップショット置き場の
@@ -1195,8 +1194,8 @@ const stmts = {
   getPlayersLite: sqlite.prepare(`SELECT id, name, furigana, team, branch, gender, category, note, appearances, rating FROM players WHERE merged_into IS NULL`),
   getAchievements: sqlite.prepare(`SELECT * FROM achievements WHERE player_id = ? ORDER BY year DESC`),
   insertPlayer: sqlite.prepare(`
-    INSERT INTO players (id, player_no, name, furigana, team, branch, gender, category, note, appearances, rating)
-    VALUES (@id, @player_no, @name, @furigana, @team, @branch, @gender, @category, @note, @appearances, @rating)
+    INSERT INTO players (id, name, furigana, team, branch, gender, category, note, appearances, rating)
+    VALUES (@id, @name, @furigana, @team, @branch, @gender, @category, @note, @appearances, @rating)
   `),
   updatePlayer: sqlite.prepare(`
     UPDATE players SET name=@name, furigana=@furigana, team=@team, branch=@branch,
@@ -2091,10 +2090,8 @@ function createPlayer(data) {
   const id = uid();
   const furigana = data.furigana || lookupFurigana(data.name);
   const category = _autoCategory(data.team, data.category);   // 所属から小/中/高を自動補完 (#247)
-  // 同時登録でも同じ番号を取らないよう、重複確認からINSERTまで書込ロック内で行う。
-  sqlite.transaction(() => stmts.insertPlayer.run({
+  stmts.insertPlayer.run({
     id,
-    player_no: _genPlayerNo(),
     name: data.name || "",
     furigana,
     team: data.team || "",
@@ -2104,7 +2101,7 @@ function createPlayer(data) {
     note: data.note || "",
     appearances: data.appearances || 0,
     rating: data.rating || 1500,
-  })).immediate();
+  });
   if (data.achievements) {
     for (const a of data.achievements) {
       stmts.insertAchievement.run({
@@ -9939,9 +9936,6 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
   }
   const isPair = !!(parseInt(ent.is_doubles) || 0);
   const slot = isPair ? (parseInt(args.slot) === 2 ? 2 : 1) : 1;
-  const link = _prepareEntryPlayerLinks({ type: "singles", name,
-    team: args.team !== undefined ? args.team : (slot === 2 ? ent.partner_team : ent.team), player_id: args.player_id }, t);
-  if (link.error) return link;
 
   // 変更前の姿(履歴・通知用)
   const before = {
@@ -9961,14 +9955,14 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
     patch.partner_given_name = undefined;
     if (args.furigana !== undefined) patch.partner_furigana = String(args.furigana || "").trim();
     if (args.team !== undefined) patch.partner_team = String(args.team || "").trim();
-    patch.partner_player_id = link.entry.player_id;
+    patch.partner_player_id = null;
   } else {
     patch.name = name;
     patch.surname = undefined;
     patch.given_name = undefined;
     if (args.furigana !== undefined) patch.furigana = String(args.furigana || "").trim();
     if (args.team !== undefined) patch.team = String(args.team || "").trim();
-    patch.player_id = link.entry.player_id;
+    patch.player_id = null;
   }
   // 学年・自由回答などの申告(extra_json)。ダブルスは players[slot-1] を差し替える。
   if (args.grade !== undefined || args.answers !== undefined || args.birth_date !== undefined) {
@@ -10131,12 +10125,11 @@ function _entrantToPayloadEntry(ent, t, cfgMap) {
   }
   if (type === "doubles" || type === "mixed") {
     return { ...base, name1: ent.name || "", name2: ent.partner_name || "",
-      player_id1: ent.player_id || null, player_id2: ent.partner_player_id || null,
       team1: ent.team || "", team2: ent.partner_team || "",
       furigana1: ent.furigana || "", furigana2: ent.partner_furigana || "",
       gender: ent.gender || "", partner_gender: ent.partner_gender || "" };
   }
-  return { ...base, name: ent.name || "", team: ent.team || "", player_id: ent.player_id || null, furigana: ent.furigana || "", gender: ent.gender || "" };
+  return { ...base, name: ent.name || "", team: ent.team || "", furigana: ent.furigana || "", gender: ent.gender || "" };
 }
 
 // 学年・回答などの申告を部分的に上書きする。生年月日は空で送られてきたら消さない
@@ -10348,7 +10341,7 @@ function getSubmissionEditView(submissionId, opts) {
 // 1行ぶんの修正を当てた「次の姿」と、entrant へ書く patch を作る。エラーなら {error}。
 function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
   const cur = _entrantToPayloadEntry(ent, t, cfgMap);
-  let next = JSON.parse(JSON.stringify(cur));
+  const next = JSON.parse(JSON.stringify(cur));
   const kind = cur.type;
   // 種目の付け替え
   if (p.event !== undefined && _str(p.event, 100) && _str(p.event, 100) !== cur.event) {
@@ -10388,26 +10381,6 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
   if (p.extra && typeof p.extra === "object") next.extra_json = _mergeExtra(cur.extra_json, p.extra);
   if (kind === "team" && next.extra_json && Array.isArray(next.extra_json.members)) next.members_detail = next.extra_json.members;
 
-  if (kind === "team") {
-    if (Array.isArray(p.members_detail)) next.members_detail = p.members_detail;
-    else if (Array.isArray(p.members) && Array.isArray(next.members_detail)) {
-      next.members_detail = next.members.map((name, i) => {
-        const old = next.members_detail[i] || {};
-        return _playerNameKey(old.name) === _playerNameKey(name) ? { ...old, name } : { name };
-      });
-    }
-  } else {
-    const slots = kind === "doubles" || kind === "mixed" ? [["player_id1", "name1", "team1"], ["player_id2", "name2", "team2"]] : [["player_id", "name", "team"]];
-    for (const [id, name, team] of slots) {
-      if (p[id] !== undefined) next[id] = p[id];
-      else if (next[name] !== cur[name] || next[team] !== cur[team]) next[id] = null;
-    }
-  }
-  const linked = _prepareEntryPlayerLinks(next, t);
-  if (linked.error) return linked;
-  next = linked.entry;
-  if (kind === "team" && next.members_detail) next.extra_json = { ...next.extra_json, members: next.members_detail };
-
   // 差分(画面・履歴・メールに出す)。値は氏名など大会運営で既に扱っている項目だけで、連絡先は含まない。
   const diff = {};
   const cmp = (k, a, b) => { if (JSON.stringify(a == null ? "" : a) !== JSON.stringify(b == null ? "" : b)) diff[k] = { from: a, to: b }; };
@@ -10416,7 +10389,6 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
   if (kind === "team") { cmp("team_name", cur.team_name, next.team_name); cmp("members", (cur.members || []).join("、"), (next.members || []).join("、")); }
   else if (kind === "doubles" || kind === "mixed") ["name1", "name2", "team1", "team2", "furigana1", "furigana2"].forEach(k => cmp(k, cur[k], next[k]));
   else ["name", "team", "furigana"].forEach(k => cmp(k, cur[k], next[k]));
-  for (const k of ["player_id", "player_id1", "player_id2"]) cmp(k, cur[k], next[k]);
   const exChanged = JSON.stringify(cur.extra_json || {}) !== JSON.stringify(next.extra_json || {});
   if (exChanged) diff.extra = { from: "", to: "変更あり" };
   if (!Object.keys(diff).length) return { unchanged: true, cur, next };
@@ -10455,11 +10427,9 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
     if (next.name2 !== cur.name2) { patch.partner_name = next.name2; patch.partner_surname = undefined; patch.partner_given_name = undefined; patch.partner_player_id = null; }
     patch.team = next.team1; patch.partner_team = next.team2;
     patch.furigana = next.furigana1; patch.partner_furigana = next.furigana2;
-    patch.player_id = next.player_id1; patch.partner_player_id = next.player_id2;
   } else {
     if (next.name !== cur.name) { patch.name = next.name; patch.surname = undefined; patch.given_name = undefined; patch.player_id = null; }
     patch.team = next.team; patch.furigana = next.furigana;
-    patch.player_id = next.player_id;
   }
   // 料金: 種目・区分・(1人あたり料金の)人数が変わったときだけ、その時点の料金で付け直す。
   // それ以外は申込時の金額のまま(料金改定の扱いは「料金改定の一括適用」で本部が決める)。
@@ -10468,17 +10438,7 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
     patch.fee = fr.resolveFee(next.event, next.division || patch.category || ent.category, ent.fee, qtyNext);
     if (patch.fee !== (ent.fee || 0)) diff.fee = { from: ent.fee || 0, to: patch.fee };
   }
-  const playerMatch = _readPlayerMatch(ent);
-  const slots = kind === "doubles" || kind === "mixed" ? [["p1", "player_id1", "name1", "team1"], ["p2", "player_id2", "name2", "team2"]]
-    : kind === "team" ? [] : [["p1", "player_id", "name", "team"]];
-  let matchChanged = false;
-  for (const [slot, id, name, team] of slots) {
-    if (cur[id] === next[id] && cur[name] === next[name] && cur[team] === next[team]) continue;
-    matchChanged = true;
-    playerMatch[slot] = { status: next[id] ? "linked" : "dismissed", player_id: next[id] || null,
-      name: next[name], reason: next[id] ? "申込編集でIDを指定" : "申込編集で紐付けを解除" };
-  }
-  return { cur, next, patch, diff, playerMatch: matchChanged ? JSON.stringify(playerMatch) : undefined };
+  return { cur, next, patch, diff };
 }
 
 function _diffSummary(diff) {
@@ -10537,8 +10497,6 @@ function _normalizeAddEntry(cfgMap, a) {
     if (!out.name) return { error: `${ev}: 氏名を入力してください` };
   }
   if (ex && Object.keys(ex).length) out.extra_json = ex;
-  if (type === "team" && Array.isArray(a.members_detail)) out.members_detail = a.members_detail;
-  for (const k of ["player_id", "player_id1", "player_id2"]) if (a[k] !== undefined) out[k] = a[k];
   return { entry: out };
 }
 
@@ -10700,7 +10658,6 @@ function editSubmission(submissionId, patch, opts) {
           summary: `${e.display_name || e.name} の取消を戻した` });
       } else {
         const updated = updateEntrant(e.id, x.plan.patch);
-        if (x.plan.playerMatch !== undefined) sqlite.prepare("UPDATE entrants SET player_match=? WHERE id=?").run(x.plan.playerMatch, e.id);
         changes.push({ kind: "edit", entrant_id: e.id, event: x.plan.next.event,
           before: { event: e.event, name: e.display_name || e.name },
           after: { event: updated.event, name: updated.display_name || updated.name, diff: x.plan.diff },
@@ -10873,10 +10830,10 @@ function _suggestSource() {
   const teams = new Map();   // 正規化 → 表示名
   const add = (n) => { const k = normalizeTeam(n); if (k && !teams.has(k)) teams.set(k, String(n).trim()); };
   try { sqlite.prepare("SELECT name FROM registered_teams WHERE active=1").all().forEach(r => add(r.name)); } catch (_) {}
-  const players = sqlite.prepare("SELECT id, player_no, name, furigana, team, appearances FROM players WHERE merged_into IS NULL").all();
+  const players = sqlite.prepare("SELECT name, furigana, team, appearances FROM players WHERE merged_into IS NULL").all();
   players.forEach(p => add(p.team));
   _suggestCache = { at: Date.now(), teams: [...teams.entries()].map(([k, v]) => ({ key: k, name: v })),
-    players: players.map(p => ({ player_id: p.id, player_no: p.player_no || "", nameKey: _playerNameKey(p.name), name: normalizeName(p.name),
+    players: players.map(p => ({ nameKey: String(p.name || "").replace(/[\s　]+/g, ""), name: normalizeName(p.name),
       furiKey: _normFuri(p.furigana), furigana: normalizeName(p.furigana), team: String(p.team || "").trim(), teamKey: normalizeTeam(p.team), n: p.appearances || 0 })) };
   return _suggestCache;
 }
@@ -10892,17 +10849,18 @@ function suggestTeams(q, limit) {
 function suggestPlayers(q, team, limit) {
   const raw = String(q == null ? "" : q).replace(/[\s　]+/g, "");
   if ([...raw].length < SUGGEST_MIN_CHARS) return [];
-  const nk = _playerNameKey(raw), fk = _normFuri(raw), tk = normalizeTeam(team);
-  const hits = [];
+  const nk = raw, fk = _normFuri(raw), tk = normalizeTeam(team);
+  const seen = new Set(), hits = [];
   for (const p of _suggestSource().players) {
     const byName = p.nameKey.startsWith(nk), byFuri = !!fk && p.furiKey.startsWith(fk);
-    const byNo = /^\d{6}$/.test(raw) && p.player_no === raw;
-    if (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri)) continue;
-    // 同名・同所属でも別IDなら候補を残す。ここでまとめると本人が選び分けられない。
-    hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, teamHit: tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
+    if (!byName && !byFuri) continue;
+    const dedupe = p.name + "|" + p.furigana + "|" + p.team;   // 同姓同名でも所属が違えば別の人として並べる
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    hits.push({ name: p.name, furigana: p.furigana, team: p.team, teamHit: tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
   }
   hits.sort((a, b) => (b.teamHit - a.teamHit) || (b.n - a.n) || a.furigana.localeCompare(b.furigana, "ja"));
-  return hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5))).map(h => ({ player_id: h.player_id, player_no: h.player_no, name: h.name, furigana: h.furigana, team: h.team }));
+  return hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5))).map(h => ({ name: h.name, furigana: h.furigana, team: h.team }));
 }
 
 // ── 管理画面の通知(ナビの鈴) ─────────────────────────────────────
@@ -11309,113 +11267,6 @@ function getEntryExport(tournamentId) {
   };
 }
 
-function _prepareEntryPlayerLinks(entry, tournament) {
-  return prepareEntryPlayerLinks(entry, {
-    nameKey: _playerNameKey,
-    teamKey: normalizeTeam,
-    getPlayer: (id) => {
-      const raw = stmts.getPlayer.get(id) || sqlite.prepare("SELECT * FROM players WHERE player_no=?").get(id);
-      const p = raw && stmts.getPlayer.get(resolvePlayerId(raw.id));
-      if (!p || p.merged_into) return null;
-      return { ...p, aliases: _parseAliases(p.name_aliases),
-        teams: [p.team, ...affiliationAt(p.id, tournament.date || _todayJST()).map(a => a.team)] };
-    },
-  });
-}
-
-// 統計と修正Excelの共通原票。連絡先・生年月日はこの境界から返さない。
-function getEntryStatisticsSource(tournamentId) {
-  const t = stmts.getTournament.get(tournamentId);
-  if (!t) return { error: "大会が見つかりません" };
-  const shaped = getEntryExport(tournamentId);
-  const fees = new Map([...shaped.groups.flatMap(g=>g.entries), ...shaped.review].map(e=>[e.id,e]));
-  const subs = new Map(submissionStmts.listByTournament.all(tournamentId).map(s=>[s.id,s.team_name || ""]));
-  let cfg=[];try{cfg=JSON.parse(t.event_config||"[]");}catch(_){}
-  const groupKey = require("./lib/entry-statistics").groupKey;
-  const rows = entrantStmts.listByTournament.all(tournamentId);
-  const person = (p, slot) => {
-    const pid=p.player_id && resolvePlayerId(p.player_id), pl=pid&&stmts.getPlayer.get(pid);
-    const valid=pl && [pl.name,..._parseAliases(pl.name_aliases)].some(n=>_playerNameKey(n)===_playerNameKey(p.name));
-    return {slot,name:p.name||"",furigana:p.furigana||"",team:p.team||"",region:p.region||(valid?pl.branch:"")||"",gender:p.gender||"",category:p.category||"",player_id:valid?pl.id:null,player_no:valid?(pl.player_no||""):""};
-  };
-  const entries = rows.filter(e=>e.name!=="BYE").map(e=>{
-    let ex={};try{ex=JSON.parse(e.extra_json||"{}");}catch(_){}
-    const members=entrantMembers(e), kind=(Array.isArray(cfg)&&cfg.find(c=>c.name===e.event)?.type)|| (isTeamEntrant(e)?"team":e.is_doubles?"doubles":"singles");
-    let people;
-    if(kind==="team") {
-      people=members.map((name,i)=>{const p=Array.isArray(ex.members)?ex.members[i]||{}:{};return person({...p,name,team:p.team||e.team,region:p.region||e.region,category:p.category||e.category,gender:p.gender||e.gender},"member:"+i);});
-      if(!people.length)people=[person({name:"",team:e.team},"member:0")];
-    }else {
-      people=[person(e,"player")];
-      if(kind==="doubles")people.push(person({name:e.partner_name,furigana:e.partner_furigana,team:e.partner_team,region:e.partner_region,gender:e.partner_gender,category:e.category,player_id:e.partner_player_id},"partner"));
-    }
-    const f=fees.get(e.id), saved=savedEntryFee(e), groupName=subs.get(e.submission_id)||e.team||"（申込団体なし）";
-    return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",group_id:groupKey(groupName),group_name:groupName,
-      applied_at:e.applied_at||"",saved_fee:saved,estimated_fee:saved===null&&f?.fee_estimated?f.display_fee:null,
-      people,checks:f?.checks||[],version:crypto.createHash("sha256").update(JSON.stringify(e)).digest("hex")};
-  });
-  return {tournament:{id:t.id,name:t.name||"",date:t.date||"",year:Number(String(t.date||"").slice(0,4))||null,closed:!!_entryClosedReason(t)&&(_deskState(t)==="closed"||t.status==="completed")},entries};
-}
-
-// 全行の版と対象大会を照合してから同じトランザクションで適用する。古いExcelによる上書きを防ぐ。
-function applyEntryStatisticsCorrections(tournamentId, changes, opts) {
-  opts=opts||{};
-  if(!Array.isArray(changes)||!changes.length||changes.length>2000)return {error:"修正対象を1〜2000件で指定してください",status:400};
-  return sqlite.transaction(()=>{
-    const source=getEntryStatisticsSource(tournamentId);if(source.error)return {...source,status:404};
-    const current=new Map(source.entries.map(e=>[e.id,e])), patches=new Map(), preview=[], seen=new Set();
-    for(const change of changes){
-      const e=current.get(String(change.entrant_id||""));
-      if(!e || !change.version || change.version!==e.version)return {error:"対象大会が異なるか、申込が更新されています。最新の明細を取得し直してください",status:409};
-      const slot=String(change.slot||"player"), p=e.people.find(x=>x.slot===slot), key=e.id+":"+slot;
-      if(!p || seen.has(key))return {error:"修正枠が存在しないか、同じ枠が重複しています",status:400};seen.add(key);
-      const fields=change.fields||{}, allowed=["name","furigana","team","region","gender","division","player_id","fee"];
-      if(Object.keys(fields).some(k=>!allowed.includes(k)))return {error:"修正できない項目が含まれます",status:400};
-      const next={...p};for(const k of ["name","furigana","team","region","gender"])if(fields[k]!==undefined)next[k]=String(fields[k]??"").trim().slice(0,200);
-      if(!next.name)return {error:"氏名を空欄にはできません",status:400};
-      if(fields.gender!==undefined&&!['','male','female','mixed'].includes(next.gender))return {error:"性別の値が正しくありません",status:400};
-      if(fields.player_id!==undefined){
-        if(!fields.player_id)next.player_id=null;
-        else{
-          const rawPlayer=stmts.getPlayer.get(String(fields.player_id))||sqlite.prepare("SELECT * FROM players WHERE player_no=?").get(String(fields.player_id));
-          const id=rawPlayer&&resolvePlayerId(rawPlayer.id),pl=id&&stmts.getPlayer.get(id);
-          if(!pl || ![pl.name,..._parseAliases(pl.name_aliases)].some(n=>_playerNameKey(n)===_playerNameKey(next.name)))return {error:"選手IDと氏名が一致しません。選手候補を確認してください",status:400};
-          if(next.team&&pl.team&&normalizeName(next.team)!==normalizeName(pl.team))return {error:"選手IDと所属が一致しません。移籍や所属を確認してください",status:400};
-          next.player_id=pl.id;
-        }
-      }else if(fields.name!==undefined&&_playerNameKey(next.name)!==_playerNameKey(p.name)||fields.team!==undefined&&normalizeTeam(next.team)!==normalizeTeam(p.team))next.player_id=null;
-      const raw=entrantStmts.get.get(e.id), patch=patches.get(e.id)||{before:raw,fields:{}};
-      if(slot.startsWith("member:")){
-        const i=Number(slot.split(":")[1]),names=patch.fields.team_members||entrantMembers(raw);let ex;try{ex=JSON.parse(patch.fields.extra_json||raw.extra_json||"{}");}catch(_){ex={};}
-        if(!Array.isArray(ex.members))ex.members=names.map(name=>({name}));
-        names[i]=next.name;ex.members[i]={...(ex.members[i]||{}),...next};delete ex.members[i].slot;
-        patch.fields.team_members=names;patch.fields.extra_json=JSON.stringify(ex);
-      }else{
-        const prefix=slot==="partner"?"partner_":"";
-        for(const k of ["name","furigana","team","region","gender","player_id"])if(next[k]!==p[k] || k==="player_id" && (fields.player_id!==undefined || fields.name!==undefined || fields.team!==undefined))patch.fields[prefix+k]=next[k];
-        if(fields.name!==undefined){const parsed=parsePersonName(next.name);patch.fields[prefix+"surname"]=parsed.surname;patch.fields[prefix+"given_name"]=parsed.given_name;}
-      }
-      if(fields.division!==undefined)patch.fields.division=String(fields.division||"").trim().slice(0,100);
-      if(fields.fee!==undefined){
-        if(slot!=="player"&&slot!=="member:0")return {error:"参加費は申込の先頭枠でだけ修正してください",status:400};
-        const fee=fields.fee===null?null:Number(fields.fee);
-        if(fee!==null&&(fields.fee===""||!Number.isSafeInteger(fee)||fee<0||fee>10000000))return {error:"参加費は0以上の整数で入力してください",status:400};
-        patch.fields.fee=fee;let ex;try{ex=JSON.parse(patch.fields.extra_json||raw.extra_json||"{}");}catch(_){ex={};}
-        ex.entry_fee_confirmed=fee!==null;patch.fields.extra_json=JSON.stringify(ex);
-      }
-      patches.set(e.id,patch);preview.push({entrant_id:e.id,slot,before:{...p,division:e.division,fee:e.saved_fee},after:{...next,division:fields.division??e.division,fee:fields.fee===undefined?e.saved_fee:fields.fee},fields});
-    }
-    if(opts.preview)return {ok:true,preview:true,count:preview.length,changes,preview_changes:preview};
-    const changed=[];
-    for(const [id,patch]of patches){
-      updateEntrant(id,patch.fields);
-      if(Object.hasOwn(patch.fields,"fee")&&patch.fields.fee===null)sqlite.prepare("UPDATE entrants SET fee=NULL WHERE id=?").run(id);
-      const after=entrantStmts.get.get(id);recordAdminEntrantChange(patch.before,after);changed.push(id);
-    }
-    return {ok:true,count:changed.length,entrant_ids:changed};
-  }).immediate();
-}
-
 function createEntry(tournamentId, data) {
   // 別接続が検証と保存の間に枠を取らないよう、最初の読取より前に書込ロックを取得する。
   return sqlite.transaction(() => {
@@ -11440,28 +11291,13 @@ function createEntry(tournamentId, data) {
     data.furigana = _clipEntry(data.furigana, 200);
     data.note = _clipEntry(data.note, 500);
 
-    const link = _prepareEntryPlayerLinks({ ...data, type: "singles" }, t);
-    if (link.error) return link;
-    // 氏名だけで既存の別人へ結び付けない。明示ID、または氏名・読みの一意一致のみ。
-    const match = matchPersonToPlayers({ name: data.name, furi: data.furigana }, _loadPlayerMatchPool());
-    let player = link.entry.player_id ? stmts.getPlayer.get(link.entry.player_id) : null;
-    if (!player && match.status === "matched") {
-      const checked = _prepareEntryPlayerLinks({ ...data, player_id: match.player_id, type: "singles" }, t);
-      if (!checked.error) player = stmts.getPlayer.get(checked.entry.player_id);
-    }
+    // 既存選手検索 → なければ新規作成
+    let player = findPlayerByName(data.name, data.team);
     let isNewPlayer = false;
     // 冪等再送は追加枠を消費しない。取消・却下を復帰させるときだけ再び枠を確保する。
     const existingEntry = sqlite.prepare(
-      `SELECT id, status, player_id FROM entrants WHERE tournament_id=? AND event=? AND (player_id=? OR (name=? AND team=?)) LIMIT 1`
+      `SELECT id, status FROM entrants WHERE tournament_id=? AND event=? AND (player_id=? OR (name=? AND team=?)) LIMIT 1`
     );
-    if (!player) {
-      const previous = [...new Set(events)].map(ev => existingEntry.get(tournamentId, ev, null, data.name.trim(), data.team));
-      // 同一大会・全種目が既存出場の再送である場合だけ、保存済み応答のIDを再利用する。
-      // 新しい出場を氏名だけで別人のマスタへ結び付ける処理には使わない。
-      if (previous.every(e => e && e.player_id) && new Set(previous.map(e => resolvePlayerId(e.player_id))).size === 1) {
-        player = stmts.getPlayer.get(resolvePlayerId(previous[0].player_id));
-      }
-    }
     const adding = [...new Set(events)].filter(ev => {
       const exists = existingEntry.get(tournamentId, ev, player ? player.id : null,
         player ? player.name : data.name.trim(), player ? player.team || "" : data.team);
@@ -12187,13 +12023,6 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   if (formData.extra && typeof formData.extra === "object") clipExtra(formData.extra, 0);
   for (const _e of entries) { if (_e && _e.extra_json && typeof _e.extra_json === "object") clipExtra(_e.extra_json, 0); }
 
-  // 全行の明示IDを保存前に検証し、不一致なら申込原本も一部の出場も作らない。
-  for (let i = 0; i < entries.length; i++) {
-    const linked = _prepareEntryPlayerLinks(entries[i], t);
-    if (linked.error) return linked;
-    entries[i] = linked.entry;
-  }
-
   // ── サーバ側 必須項目検証(クライアントを信用しない / opts.enforce のときのみ) ──
   // 公開フォーム経路(server.js の submit-team-entry)だけが enforce:true を渡す。admin/GAS/import/
   // テスト等の内部・信頼済み経路は検証しない(部分データを正当に投入するため)。
@@ -12346,7 +12175,6 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
           // 空なら createEntrant 側で苗字辞書補完にフォールバック(既存挙動)。
           furigana: ent.furigana1 || "", partner_furigana: ent.furigana2 || "",
           partner_gender: ent.partner_gender || "",
-          player_id: ent.player_id1, partner_player_id: ent.player_id2,
           // 選手ごとの支部(フォームが選手1・選手2それぞれで集める)。
           region: String(ent.region1 || ent.region || "").slice(0, 40),
           partner_region: String(ent.region2 || "").slice(0, 40),
@@ -12359,7 +12187,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
         const team = String(ent.team || "").trim();
         if (!name) continue;
         // フォームが集めた選手のふりがな(field_config で furigana が可視のとき)。空なら苗字辞書補完。
-        data = { ...common, name, team, player_id: ent.player_id, furigana: ent.furigana || "", note: noteBase,
+        data = { ...common, name, team, furigana: ent.furigana || "", note: noteBase,
           region: String(ent.region || "").slice(0, 40) };
         emailItem = { type: "singles", event: evName, name, team, fee, division_label: divLabel };
       }
@@ -12379,10 +12207,6 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
 
       const e = createEntrant(data);
       createdEntrants.push(e);
-      const manualMatch = {};
-      if (e.player_id) manualMatch.p1 = { status: "linked", player_id: e.player_id, reason: "申込時に候補を手動選択" };
-      if (e.partner_player_id) manualMatch.p2 = { status: "linked", player_id: e.partner_player_id, reason: "申込時に候補を手動選択" };
-      if (Object.keys(manualMatch).length) sqlite.prepare("UPDATE entrants SET player_match=? WHERE id=?").run(JSON.stringify(manualMatch), e.id);
       // 選手照合の入力。entrant の furigana は空だと苗字辞書で補完されるため、照合には
       // 申込者が実際に書いたふりがなだけを使う(推定の読みで「一致」と判定しない)。
       if (type !== "team") matchQueue.push({ entrant_id: e.id, persons: _declaredPersons(ent, type) });
@@ -12394,7 +12218,17 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       pricedEntries.push(emailItem);
 
       // tournament_players はマスタDB に該当する選手がいる場合のみ追加 (重複管理用)。団体は対象外。
-      for (const player_id of [e.player_id, e.partner_player_id].filter(Boolean)) tpEntries.push({ player_id, event: evName });
+      if (type === "doubles" || type === "mixed") {
+        const team1 = String(ent.team1 || ent.team || "").trim();
+        for (const n of [String(ent.name1 || "").trim(), String(ent.name2 || "").trim()]) {
+          if (!n) continue;
+          const p = findPlayerByName(n, team1);
+          if (p) tpEntries.push({ player_id: p.id, event: evName });
+        }
+      } else if (type !== "team") {
+        const p = findPlayerByName(String(ent.name || "").trim(), String(ent.team || "").trim());
+        if (p) tpEntries.push({ player_id: p.id, event: evName });
+      }
     }
 
     if (opts.explicit_additions && dupSkipped && createdEntrants.length) throw mixedDuplicate;
@@ -12981,7 +12815,7 @@ function resolveEntrantPlayerMatch(entrantId, slot, action, opts) {
       const g = (_eg === "male" || _eg === "female") ? _eg : (isPartner ? (e.partner_gender || e.gender || "male") : (e.gender || "male"));
       player = createPlayer({ name, team: isPartner ? e.partner_team : e.team, branch: isPartner ? e.partner_region : e.region,
         gender: g, category: e.category, furigana: furi });
-      // 新規番号はcreatePlayerで確定済み。ここで振り直さない。
+      sqlite.prepare("UPDATE players SET player_no=? WHERE id=?").run(_genPlayerNo(), player.id);
       linkEntrantToPlayer(entrantId, player.id, isPartner);
       pm[slot] = Object.assign({}, m, { status: "created", player_id: player.id, by: String(opts.by || "").slice(0, 40) });
     } else if (action === "dismiss") {
@@ -16159,7 +15993,7 @@ module.exports = {
   createSnapshot, listSnapshots, snapshotPath, restoreSnapshot, restoreFromUpload, hasOngoingTournament,
   // オーナー監査ログ (上級権限)
   logOwnerAction, getOwnerAudit,
-  getEntryExport, getEntryStatisticsSource, applyEntryStatisticsCorrections,
+  getEntryExport,
   // 操作ログ + Undo
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
