@@ -168,7 +168,7 @@ test("フォームの合計計算にオプションが含まれる配線があ�
     [{ name: "男子シングルス", type: "singles", fee: 1500 }],
     { field_config: db.resolveFieldConfig(t), entry_options: db.resolveEntryOptions(t) });
   assert.ok(html.includes("function optionsTotal"), "小計関数がある");
-  assert.ok(html.includes("total += optionsTotal();"), "合計に加算される");
+  assert.ok(html.includes("const optSum = optionsTotal();") && html.includes("total += optSum;"), "合計に加算される(補足の小計と同じ値)");
   assert.ok(html.includes("function gatherOptions"), "送信データに数量を載せる関数がある");
   assert.ok(html.includes("data.options = optQty"), "送信データへの配線がある");
 });
