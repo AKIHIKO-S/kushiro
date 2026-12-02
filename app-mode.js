@@ -30,6 +30,7 @@ const ENTRY_MODE_API = [
   [/^\/api\/admin\/snapshots(\/(download|restore))?$/],
   [/^\/api\/admin\/purge-submission-pii$/],
   [/^\/api\/admin\/qr$/],
+  [/^\/api\/admin\/historical-ledgers\/[^/]+(\/(roster|decisions|matches(\/[^/]+\/void)?))?$/],
   [/^\/api\/export\/all$/],
   [/^\/api\/admin\/export-log$/, ["POST"]],
   [/^\/api\/import\/players$/],

@@ -3111,6 +3111,11 @@ const A = {
  ),
  ));
 
+ if (t.id === "hist-2026-nagoyakatei") panel.appendChild(h("div", { className: "card" },
+   h("div", { className: "card-head" }, h("div", { className: "card-title" }, "過去結果の確認")),
+   h("a", { className: "btn btn-sm", href: "/admin/historical-results.html?tournament=" + encodeURIComponent(t.id) + "&event=" + encodeURIComponent("女子シングルス") },
+     "女子シングルスの結果を入力")));
+
  // 申込集計モード: 申込の確認と集計だけを前に出し、組合せ・進行の導線は作らない
  if (A.entryOnly) panel.appendChild(h("div", { className: "card" },
  h("div", { className: "card-head" }, h("div", { className: "card-title" }, "申込の確認と集計")),
