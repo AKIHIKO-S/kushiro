@@ -3784,6 +3784,7 @@ function buildApplicantStatusHTML() {
   h1{font-weight:800;margin-top:14px;}
   .card{border:0;border-bottom:var(--st-hair);border-radius:0;box-shadow:none;padding:20px 2px;background:transparent;}
   .lookup input,.mbox .fld input{border:var(--st-hair);border-radius:var(--st-radius);background:var(--st-white);font-family:var(--st-num);}
+  #tokenInput{text-transform:uppercase;}
   .lookup input:focus,.mbox .fld input:focus{outline:none;border-color:var(--st-navy);box-shadow:0 0 0 3px rgba(30,95,168,.18);}
   .btn{background:var(--st-navy);border-radius:var(--st-radius);min-height:var(--st-tap);}
   .btn:hover{background:var(--st-navy-d);}
@@ -3858,8 +3859,8 @@ function buildApplicantStatusHTML() {
 
   <div class="card">
     <form id="lookupForm" class="lookup">
-      <input id="tokenInput" type="text" inputmode="latin" autocomplete="off"
-        placeholder="例: ABCDEFGHJKLM" aria-label="申込番号" />
+      <input id="tokenInput" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false"
+        placeholder="例: ABCDEFGHJKMN" aria-label="申込番号" />
       <button class="btn" type="submit">確認する</button>
     </form>
   </div>
@@ -3943,7 +3944,7 @@ function buildApplicantStatusHTML() {
 
   function render(d){
     setMsg("");
-    document.getElementById("rToken").textContent=document.getElementById("tokenInput").value.trim().toUpperCase();
+    document.getElementById("rToken").textContent=document.getElementById("tokenInput").value.normalize("NFKC").replace(/[\\s\\u3000-]/g,"").toUpperCase();
     document.getElementById("rTournament").textContent=(d.tournament&&d.tournament.name||"")+(d.tournament&&d.tournament.date?(" ("+d.tournament.date+")"):"");
     document.getElementById("rTeam").textContent=d.team_name||"未登録";
     document.getElementById("rContact").textContent=d.contact_name||"未登録";
