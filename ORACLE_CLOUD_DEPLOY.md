@@ -1,5 +1,9 @@
 # Oracle Cloud Free Tier デプロイ手順 — KTTA Platform
 
+> **実機の状態(2026-12-02 実測)**: 現行の本番は **VM.Standard.E2.1.Micro**(AMD・1 OCPU=2 vCPU 表示・メモリ約1GB・Ubuntu 22.04.5 LTS x86_64・Node v22.22.2・ディスク 45GB 中 6.9GB 使用・リージョン Japan East(Tokyo)・稼働127日)。
+> このあとの手順にある「A1.Flex 2 OCPU/12GB」は、**現行の本番の実態ではなく、新しく建てるときの手順**。メモリが約1GBでスワップが無かったため、2026-12-02 に 2GB のスワップを足した。
+> 無料枠の最大は Ampere A1.Flex(4 OCPU・24GB・aarch64)。新しいサーバーは、これで作って移管する方針(いまの Micro は緊急用に残す)。OS は Ubuntu 24.04 LTS(aarch64)を第一候補にする(22.04 のサポートは 2027年4月まで)。構築と移管の手順は `docs/20261202_Oracleが使えなくなったとき.md`、構築スクリプトは `deploy/new-server.sh`(arm64/amd64 を自動判定する)。
+
 **永久無料** で KTTA Platform を運用する完全ガイド。
 所要時間: 約 **60〜90分** (初回のみ・Oracleアカウント作成含む)。
 
@@ -65,10 +69,10 @@ cat ~/.ssh/ktta_oracle.pub
 2. **「Create Instance」** をクリック
 3. 設定:
    - **Name**: `ktta-platform`
-   - **Image**: **Canonical Ubuntu 22.04** に変更
+   - **Image**: **Canonical Ubuntu 24.04**(aarch64)に変更(22.04 でも動くが、サポートは 2027年4月まで)
    - **Shape**: **Change shape** → **Ampere** → **VM.Standard.A1.Flex** を選択
-     - OCPU: **2** (4まで無料・最初は2で十分)
-     - Memory: **12 GB** (2 OCPU なら 12GB が標準)
+     - OCPU: **4** (無料枠の最大。DBが小さく負荷は低いので、2 でも足りる)
+     - Memory: **24 GB** (4 OCPU なら 24GB が標準。2 OCPU なら 12GB)
    - **Networking**: デフォルト VCN を使用 (Auto)
      - **「Assign a public IPv4 address」** にチェック
    - **SSH keys**:
@@ -370,8 +374,8 @@ cd /opt/ktta && sudo -u ktta npm rebuild better-sqlite3
 
 | 項目 | 値 |
 |---|---|
-| サーバー | Oracle Cloud Always-Free (Ampere ARM 2 OCPU / 12GB) |
-| ドメイン | `ktta.kushirotta.com` (お名前.com 管理) |
+| サーバー | Oracle Cloud Always-Free。現行は VM.Standard.E2.1.Micro(AMD・約1GB。2026-12-02 実測)。新しく建てる本番は Ampere A1.Flex(4 OCPU / 24GB・aarch64)の予定 |
+| ドメイン | `ktta.kushirotta.jp`(Cloudflare の DNS。旧表記の kushirotta.com は誤り。nip.io の旧アドレスは移行手順書を参照) |
 | アプリ | KTTA Platform (Node.js + SQLite) |
 | 自動デプロイ | GitHub Actions (push で1分以内) |
 | HTTPS | Let's Encrypt (90日自動更新) |

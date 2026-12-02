@@ -31,6 +31,8 @@
 
 ### A. 現行の本番構成 (Oracle Cloud Always Free・¥0/月)
 - **Oracle Cloud** 上で systemd `ktta.service` + nginx (構築は ORACLE_CLOUD_DEPLOY.md)
+  - 実機(2026-12-02 実測): VM.Standard.E2.1.Micro(AMD・1 OCPU・メモリ約1GB・2GBスワップを追加)・Ubuntu 22.04.5 LTS(x86_64)・Node v22.22.2・Japan East(Tokyo)。ORACLE_CLOUD_DEPLOY.md の「A1.Flex 2 OCPU/12GB」は新規構築の手順で、現行の実態ではない。
+  - 移管の方針: 無料枠最大の Ampere A1.Flex(4 OCPU/24GB・aarch64・Ubuntu 24.04)に新しく建て、いまの Micro は緊急用に残す。手順は `docs/20261202_Oracleが使えなくなったとき.md`、構築は `deploy/new-server.sh`。
 - main へ push → GitHub Actions がテスト→自動デプロイ
 - 常時起動・カスタムドメイン・HTTPS (certbot)
 
