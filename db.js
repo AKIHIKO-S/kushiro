@@ -11145,6 +11145,7 @@ function getEntryExport(tournamentId) {
   try { cfg = typeof t.event_config === "string" ? JSON.parse(t.event_config || "[]") : (t.event_config || []); } catch (_) { cfg = []; }
   if (!Array.isArray(cfg)) cfg = [];
   const cfgBy = {}; cfg.forEach(c => { if (c && c.name) cfgBy[String(c.name)] = c; });
+  const feeRules = _feeResolver(t);
   const kindOf = e => {
     const c = cfgBy[e.event];
     if (c && ["singles", "doubles", "team"].includes(c.type)) return c.type;
@@ -11184,7 +11185,23 @@ function getEntryExport(tournamentId) {
     const checks = [];
     if (!isConfirmedEntry(e)) checks.push("承認待ち");
     const fee = savedEntryFee(e);
-    if (fee === null) checks.push("参加費の保存額を確認");
+    const c = cfgBy[e.event];
+    const base = c && c.fee !== "" && c.fee != null ? Number(c.fee) : NaN;
+    const division = String(e.division || "").trim();
+    const categories = Array.isArray(c?.entry_categories) ? c.entry_categories : [];
+    const variableCategoryFee = categories.some(x => x?.fee_override != null && x.fee_override !== "" && Number(x.fee_override) !== base);
+    const studentFee = c?.fee_student != null && c.fee_student !== "" ? Number(c.fee_student) : base;
+    const variableStudentFee = Number.isSafeInteger(studentFee) && studentFee !== base;
+    const qty = kind === "team" ? members.length : kind === "doubles" ? [e.name, e.partner_name].filter(Boolean).length : 1;
+    const canCalculate = Number.isSafeInteger(base) && base >= 0 &&
+      (!variableCategoryFee || categories.some(x => String(x?.value || x?.label || "") === division)) &&
+      (!variableStudentFee || division) && (c?.fee_unit !== "person" || qty > 0);
+    const configuredFee = canCalculate ? feeRules.resolveFee(e.event, division || e.category || "", 0, qty) : null;
+    let displayFee = fee;
+    if (fee === null) {
+      displayFee = configuredFee;
+      checks.push(configuredFee !== null ? "保存額なし・大会設定から算出（要確認）" : "参加費を算出できません（要確認）");
+    } else if (configuredFee !== null && fee !== configuredFee) checks.push("保存額と現在の料金設定が異なります（要確認）");
     if (kind === "doubles" && !String(e.partner_name || "").trim() && String(e.name || "").trim()) checks.push("ペア希望(選手2が空欄)");
     (cross[e.id] || []).forEach(c => {
       const other = subTeam[entSub[c.other_entrant_id]] || c.other_team || "別の団体";
@@ -11203,7 +11220,7 @@ function getEntryExport(tournamentId) {
       grade_text: join(people.map(p => p && p.grade ? String(p.grade) : "")),
       zendo_text: join(people.map(p => p && p.zendo_intent ? String(p.zendo_intent) : "")),
       age_text: join(people.map(p => p && p.age != null && p.age !== "" ? String(p.age) : "")),
-      answers, fee, checks, lines,
+      answers, fee, display_fee: displayFee, fee_estimated: fee === null && displayFee !== null, checks, lines,
     };
   };
   const evOrder = {}; events.forEach((ev, i) => { evOrder[ev.name] = i; });
@@ -11223,8 +11240,9 @@ function getEntryExport(tournamentId) {
   });
   const groups = [...groupsBy.values()].filter(g => g.entries.length).map(g => {
     g.entries.sort((a, b) => (evOrder[a.event] ?? 999) - (evOrder[b.event] ?? 999));
-    g.fee_total = g.entries.reduce((n, e) => n + (e.fee || 0), 0);
+    g.fee_total = g.entries.reduce((n, e) => n + (e.display_fee || 0), 0);
     g.fee_unknown = g.entries.some(e => e.fee === null);
+    g.fee_unresolved = g.entries.some(e => e.display_fee === null);
     return g;
   }).sort((a, b) => a.name.localeCompare(b.name, "ja"));
   const now = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ");

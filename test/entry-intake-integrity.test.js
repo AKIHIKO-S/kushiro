@@ -159,16 +159,17 @@ test("実HTTPの確定出場数が台帳・Excel・各印刷名簿で揃い、�
     const excel = await request(exportPath(item.id));
     assert.equal(excel.status, 200);
     const book = XLSX.read(Buffer.from(await excel.arrayBuffer()), { type: "buffer" });
-    assert.deepEqual(sheetRows(book, "集計用").at(-1).slice(3, 6), [3, 3, 500]);
+    assert.deepEqual(sheetRows(book, "集計用").at(-1).slice(3, 6), [3, 3, 2000]);
     const roster = sheetRows(book, "選手名簿").filter(r => /^検証 /.test(r[2] || ""));
     assert.deepEqual(Object.fromEntries(roster.map(r => [r[2], r[8]])), {
-      "検証 保存額": 500, "検証 免除": 0, "検証 旧データ": "未確認",
+      "検証 保存額": 500, "検証 免除": 0, "検証 旧データ": 1500,
     });
     const byEvent = sheetRows(book, EVENT);
     assert.equal(byEvent.filter(r => /^検証 /.test(r[1] || "")).length, 3);
-    const review = sheetRows(book, "要確認").flat();
+    const review = sheetRows(book, "疑義一覧").flat();
     assert.ok(review.includes("検証 保留") && review.includes("承認待ち"));
     assert.ok(review.includes("検証 旧データ"));
+    assert.ok(review.includes("保存額と現在の料金設定が異なります（要確認）"));
     assert.ok(!review.includes("検証 取消") && !review.includes("検証 却下"));
     const receipts = sheetRows(book, "領収書差し込み用").slice(4);
     assert.deepEqual(receipts.map(r => r[3]).sort((a, b) => a - b), [0, 500]);
@@ -192,7 +193,7 @@ test("実HTTPの確定出場数が台帳・Excel・各印刷名簿で揃い、�
   const response = await request(exportPath(pending.id));
   assert.equal(response.status, 200);
   const book = XLSX.read(Buffer.from(await response.arrayBuffer()), { type: "buffer" });
-  assert.ok(sheetRows(book, "要確認").flat().includes("検証 承認のみ"));
+  assert.ok(sheetRows(book, "疑義一覧").flat().includes("検証 承認のみ"));
   assert.ok(!sheetRows(book, "選手名簿").flat().includes("検証 承認のみ"));
 });
 

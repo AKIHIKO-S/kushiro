@@ -76,8 +76,9 @@ test("別団体の重複の疑いがある確定出場は名簿に残り、承�
   assert.ok(all.every(e => e.name_text !== "承認 保留"), "承認待ちは集計しない");
   assert.ok(all.filter(e => e.name_text === "重複 候補").every(e => e.checks.some(x => /重複の疑い/.test(x))));
   const { out } = sheetText(buildEntryWorkbook(data));
-  assert.match(out["要確認"], /承認 保留/);
-  assert.doesNotMatch(out["要確認"], /取消 予定/);
+  assert.match(out["疑義一覧"], /承認 保留/);
+  assert.match(out["疑義一覧"], /重複の疑い/);
+  assert.doesNotMatch(out["疑義一覧"], /取消 予定/);
   assert.doesNotMatch(out["選手名簿"], /承認 保留/);
 });
 

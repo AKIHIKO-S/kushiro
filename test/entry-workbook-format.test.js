@@ -78,3 +78,33 @@ test("種目見出しの塗りは性別で変わる(男子=青・女子=赤・�
   assert.notStrictEqual(by["ラージボール"], "EAF1FA");
   assert.strictEqual(by["ラージボール"], "FFFFFF", "判定できない種目は白(無色)");
 });
+
+test("旧データの保存額が空でも単一料金なら団体別に算出し、疑義一覧に根拠を残す", () => {
+  const t = db.createTournament({ name: "旧データ集計", date: "2099-12-06" });
+  db.updateEntrySettings(t.id, { event_config: [{ name: "男子シングルス", type: "singles", fee: 500 }] });
+  db.createEntrant({ tournament_id: t.id, event: "男子シングルス", name: "架空 一郎", team: "架空中学校", status: "confirmed" });
+  db.createEntrant({ tournament_id: t.id, event: "男子シングルス", name: "架空 二郎", team: "架空中学校", status: "confirmed" });
+  const data = db.getEntryExport(t.id);
+  assert.equal(data.groups[0].fee_total, 1000);
+  assert.equal(data.groups[0].fee_unknown, true);
+  assert.ok(data.groups[0].entries.every(e => e.fee === null && e.display_fee === 500));
+  const book = XLSX.read(buildEntryWorkbook(data), { type: "buffer" });
+  const summary = XLSX.utils.sheet_to_json(book.Sheets["集計用"], { header: 1 });
+  assert.equal(summary[4].at(-2), 1000);
+  assert.equal(summary[5].at(-2), 1000);
+  const doubts = XLSX.utils.sheet_to_json(book.Sheets["疑義一覧"], { header: 1 }).slice(4);
+  assert.equal(doubts.filter(r => String(r[2]).includes("大会設定から算出")).length, 2);
+  const receiptRows = XLSX.utils.sheet_to_json(book.Sheets["領収書差し込み用"], { header: 1 }).slice(4);
+  assert.equal(receiptRows.length, 0, "推計額のまま領収書を発行しない");
+});
+
+test("料金区分が不明な旧データには金額を作らず、集計と疑義一覧に算出不可を示す", () => {
+  const t = db.createTournament({ name: "複数料金検証", date: "2099-12-07" });
+  db.updateEntrySettings(t.id, { event_config: [{ name: "混合シングルス", type: "singles", fee: 500, fee_student: 300 }] });
+  db.createEntrant({ tournament_id: t.id, event: "混合シングルス", name: "架空 三郎", team: "架空団体", status: "confirmed" });
+  const data = db.getEntryExport(t.id);
+  assert.equal(data.groups[0].fee_unresolved, true);
+  const book = XLSX.read(buildEntryWorkbook(data), { type: "buffer" });
+  assert.equal(XLSX.utils.sheet_to_json(book.Sheets["集計用"], { header: 1 })[4].at(-2), "算出不可");
+  assert.ok(XLSX.utils.sheet_to_json(book.Sheets["疑義一覧"], { header: 1 }).flat().includes("参加費を算出できません（要確認）"));
+});
