@@ -1373,6 +1373,65 @@ function buildEntryFormHTML(tournament, events, opts) {
   }
 
 
+
+  /* ══ 1画面の申込(2026-12-02 オーナー承認の見本): 左=Excelと連絡先 / 右=種目と選手 / 下=合計と送信を固定 ══
+     直接入力の欄は青い枠+淡い青地にして、読み取り専用・選択肢と見分けがつくようにする。 */
+  body.one.wz-done { padding-bottom: 0; }
+  body.one { padding: 0 16px 110px; font-size: 16px; }   /* 左右16pxは見出し帯の -16px と対(はみ出し防止) */
+  body.one #xlTop { display: none; }
+  body.one .one-cols { display: block; }
+  @media (min-width: 960px) {
+    body.one .one-cols { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 0 24px; align-items: start; }
+    body.one .one-a { position: sticky; top: 12px; }
+    body.one { max-width: 1320px; margin-left: auto; margin-right: auto; padding-left: 32px; padding-right: 32px; }
+    body.one .form-header { margin-left: -32px !important; margin-right: -32px !important; padding-left: 32px !important; padding-right: 32px !important; }
+    body.one .one-a .form-row { grid-template-columns: 1fr !important; }
+  }
+  body.one .xl-import { margin-top: 0 !important; }
+  body.one .xl-import .xl-acts { display: grid; gap: 10px; }
+  body.one .xl-import .xl-btn { min-height: 54px; border-radius: 4px; font-size: 15.5px; justify-content: center; }
+  body.one .xl-import .xl-btn.primary { background: var(--st-navy); }
+  body.one .fh { font-size: 12.5px; line-height: 1.55; color: var(--st-mute); margin: 4px 0 6px; font-weight: 500; }
+  body.one input[type=text], body.one input[type=tel], body.one input[type=email], body.one input[type=number],
+  body.one input[type=date], body.one textarea, body.one select {
+    border: 1.5px solid #3d73b3 !important; background: #f6f9fd !important; border-radius: 4px !important; min-height: 48px; font-size: 16px; }
+  body.one input:focus, body.one textarea:focus, body.one select:focus {
+    background: #fff !important; border-color: var(--st-navy) !important; box-shadow: 0 0 0 3px rgba(30,95,168,.2); outline: none !important; }
+  body.one .kind-tag { font-size: 11.5px; font-weight: 800; padding: 1px 8px; border-radius: 3px; background: #fff; color: var(--st-navy);
+    border: 1px solid var(--st-navy); margin-left: 8px; white-space: nowrap; }
+  body.one .btn-bulk-sheet { background: var(--st-navy) !important; color: #fff !important; border-color: var(--st-navy) !important; }
+  body.one #ttBar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 70; background: #fff; border-top: 2px solid var(--st-ink);
+    padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); }
+  body.one #ttBar .in { max-width: 1320px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 14px; }
+  body.one #ttBar .sum { display: flex; flex-direction: column; line-height: 1.2; min-width: 96px; font-weight: 700; }
+  body.one #ttBar .sum span { font-size: 12px; color: var(--st-mute); }
+  body.one #ttBar .sum b { font: 700 24px/1.1 var(--st-num); color: var(--st-navy); }
+  body.one #ttBar #submitBtn { display: inline-flex; align-items: center; justify-content: center; flex: 1; width: auto; min-height: 54px; border-radius: 4px !important; font-size: 16px; letter-spacing: 0; margin: 0; box-shadow: none !important; }
+  @media (min-width: 960px) {
+    body.one #ttBar .in { justify-content: flex-end; }
+    body.one #ttBar .sum { margin-right: auto; flex-direction: row; align-items: baseline; gap: 12px; }
+    body.one #ttBar #submitBtn { flex: 0 0 360px; }
+  }
+  .bulk-bg { position: fixed; inset: 0; background: rgba(14,30,55,.5); z-index: 90; }
+  .bulk-sheet { position: fixed; z-index: 91; left: 0; right: 0; bottom: 0; max-height: 92vh; overflow: auto; background: #fff;
+    border-top: 2px solid var(--st-ink); padding: 16px 16px 0; font-family: var(--st-jp); }
+  @media (min-width: 760px) { .bulk-sheet { left: 50%; right: auto; bottom: auto; top: 50%; transform: translate(-50%, -50%); width: 760px; max-height: 88vh; border: 1px solid var(--st-line); border-top: 2px solid var(--st-ink); } }
+  .bulk-sheet h3 { font-size: 19px; font-weight: 800; margin: 0 0 4px; }
+  .bulk-sheet .bk-help { font-size: 13px; line-height: 1.6; color: var(--st-mute); margin: 0 0 6px; }
+  .bulk-sheet .bk-row { display: grid; grid-template-columns: 28px 1fr; gap: 0 8px; margin-top: 10px; border: 0; padding: 0; min-width: 0; }
+  .bulk-sheet fieldset.bk-row { display: block; border: 1px solid var(--st-line); padding: 8px 10px 10px; }
+  .bulk-sheet fieldset.bk-row legend { font: 700 13px var(--st-num); color: var(--st-mute); padding: 0 4px; }
+  .bulk-sheet .bk-n { font: 700 14px var(--st-num); color: var(--st-mute); padding-top: 14px; text-align: right; }
+  .bulk-sheet .bk-fields, .bulk-sheet .bk-side { display: grid; gap: 8px; }
+  @media (min-width: 760px) { .bulk-sheet .bk-fields, .bulk-sheet .bk-side { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } }
+  .bulk-sheet .bk-side b { font-size: 12.5px; }
+  .bulk-sheet .bk-in { width: 100%; min-height: 48px; padding: 8px 12px; font-size: 16px; border: 1.5px solid #3d73b3; background: #f6f9fd; border-radius: 4px; }
+  .bulk-sheet .bk-in:focus { background: #fff; border-color: var(--st-navy); box-shadow: 0 0 0 3px rgba(30,95,168,.2); outline: none; }
+  .bulk-sheet .bk-msg { color: var(--st-red); font-weight: 700; font-size: 14.5px; margin-top: 10px; min-height: 1px; }
+  .bulk-sheet .bk-foot { position: sticky; bottom: 0; background: #fff; border-top: 1px solid var(--st-line); margin: 12px -16px 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .bulk-sheet .bk-foot button { min-height: 48px; border-radius: 4px; border: 1.5px solid var(--st-navy); background: #fff; color: var(--st-navy); font: 800 15px/1 var(--st-jp); cursor: pointer; }
+  .bulk-sheet .bk-foot .bk-ok { grid-column: 1 / 3; min-height: 54px; background: var(--st-navy); color: #fff; font-size: 16px; }
+  .bulk-sheet .bk-foot .bk-cancel { border-color: var(--st-line); color: var(--st-mute); }
 </style>
 ${turnstileSitekey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 </head>
@@ -1484,7 +1543,8 @@ ${turnstileSitekey ? '<div class="cf-turnstile" data-sitekey="' + escapeHtml(tur
 
 <script>${EVENT_GENDER_SRC}</script>
 <script>
-const TT_WIZARD = ${closedReason ? 'false' : 'true'};   // 3段の申込。受付終了のフォームでは使わない
+const TT_WIZARD = false;   // 3段の申込は2026-12-02に廃止(1画面の申込に置換。旧コードは残すが動かさない)
+const TT_ONE = ${closedReason ? 'false' : 'true'};   // 1画面の申込。受付終了のフォームでは使わない
 const TOURNAMENT_ID = ${escapeJs(tournament.id)};
 const TOURNAMENT_NAME = ${escapeJs(tournament.name || "")};
 const SUBMIT_URL = ${escapeJs(submitUrl)};  // 送信先。同一オリジン(自サーバー)
@@ -1545,8 +1605,14 @@ function gradeStateFor(ev, evName) {
   if (st === "hidden") return "hidden";
   const c = String((ev && ev.category) || "");
   if (c === "senior" || c === "large") return "hidden";
-  if (isStudentEvent(ev)) return st;
-  return "optional";
+  // 学年別の種目だけ必須。ふつうの種目では聞かない(db.js・lib/entry-template.js と同じ規則。2026-12-02 承認)
+  return isStudentEvent(ev) ? "required" : "hidden";
+}
+// 所属: 団体戦ではない種目(個人戦・ダブルス・混合)で必須。大会設定で聞かない(hidden)・種目ごとの上書きは尊重。
+function ptStateFor(evName) {
+  if (hasEventOverride(evName, "player_team")) return fstFor(evName, "player_team");
+  const st = fstFor(evName, "player_team");
+  return st === "hidden" ? "hidden" : "required";
 }
 // 種目単位の項目状態を解決(event_overrides > 大会レベル fields > hidden)。"required|optional|hidden"。
 function fstFor(evName, key) {
@@ -2008,7 +2074,7 @@ function addEntry(eventIdx) {
     }
   } else if (isDoubles) {
     // 所属(player_team)の状態で 所属入力の要否を切替(hidden=省略 / required=必須)。
-    const ptm = fstFor(ev.name, "player_team");
+    const ptm = ptStateFor(ev.name);
     const teamInput = (n) => ptm === "hidden" ? "" :
       '<input type="text" name="ev' + eventIdx + '_pair' + idx + '_t' + n + '" placeholder="所属' +
       (ptm === "required" ? " (必須)" : "") + '" aria-label="選手' + n + ' 所属"' +
@@ -2029,7 +2095,7 @@ function addEntry(eventIdx) {
       '</div></div>';
     html += side(1) + side(2);
   } else {
-    const ptm = fstFor(ev.name, "player_team");
+    const ptm = ptStateFor(ev.name);
     const teamInput = ptm === "hidden" ? "" :
       '<input type="text" name="ev' + eventIdx + '_p' + idx + '_team" placeholder="所属' +
       (ptm === "required" ? " (必須)" : "") + '" aria-label="所属"' +
@@ -2044,6 +2110,11 @@ function addEntry(eventIdx) {
       '</div>';
   }
   html += divSeg;
+  // 1画面の申込: 直接入力の欄に入力補助の一文を添える(団体戦は所属を聞かない)
+  if (TT_ONE && !isTeam) {
+    const needTeam = ptStateFor(ev.name) === "required";
+    html = html.replace('</div>', '</div><p class="fh">氏名は姓と名の間を空けて書いてください。' + (needTeam ? '所属は学校やクラブの名前です(必須)。' : '') + '</p>');
+  }
   row.innerHTML = html;
   container.appendChild(row);
   ttFormSync();   // 追加行の表示条件と必須状態(未記入なので必須は外れる)を初期化
@@ -2522,7 +2593,7 @@ async function submitForm(e) {
   } finally {
     btn.disabled = false;
     btn.classList.remove("is-sending");
-    btn.textContent = TT_WIZ ? "この内容で送信する" : "申込内容を送信";   // innerHTML(スピナー)も textContent で上書きされ復元される
+    btn.textContent = (TT_WIZ || TT_ONE) ? "この内容で送信する" : "申込内容を送信";   // innerHTML(スピナー)も textContent で上書きされ復元される
   }
   return false;
 }
@@ -2542,6 +2613,163 @@ function ttScrollTop() {
 // ══ 3段の申込: 連絡先 → 種目と選手 → 確認して送信(2026-11-24 オーナー承認) ══
 // 段の切替は表示だけ(入力欄は消さない=戻っても入力が残る)。「次へ」で、その段の必須と形式を確かめる。
 // 3段目が送信前の確認なので、従来の確認画面(showConfirmModal)は出さない。
+// ══ 1画面の申込(2026-12-02 オーナー承認の見本): 連絡先とExcelを左、種目と選手を右に置き、合計と送信を下に固定する ══
+// 段の切替は無い。入力欄は従来のまま(送信データの形も同じ)。確認画面(showConfirmModal)は従来どおり出す。
+function ttOneBuild() {
+  var form = document.getElementById("entryForm");
+  if (!form) return;
+  var secs = Array.prototype.slice.call(form.querySelectorAll(":scope > .form-section"));
+  var contact = secs[0];
+  var xl = document.getElementById("xlImport");
+  var wrap = document.createElement("div");
+  wrap.className = "one-cols";
+  var a = document.createElement("div"); a.className = "one-a";
+  var b = document.createElement("div"); b.className = "one-b";
+  wrap.appendChild(a); wrap.appendChild(b);
+  form.insertBefore(wrap, form.firstChild);
+  if (xl) a.appendChild(xl);
+  if (contact) a.appendChild(contact);
+  secs.forEach(function (sec) { if (sec !== contact) b.appendChild(sec); });
+  // 入力欄に使い方を添える: 所属は団体戦以外で必須などの説明は、各欄のplaceholder/title側にある
+  var bar = document.createElement("div");
+  bar.id = "ttBar";
+  bar.className = "one";
+  bar.innerHTML = '<div class="in"><div class="sum"><span>参加料の合計</span><b id="ttSum">¥ 0</b></div></div>';
+  document.body.appendChild(bar);
+  var sb = document.getElementById("submitBtn");
+  if (sb) { sb.textContent = "この内容で送信する"; sb.setAttribute("form", "entryForm"); bar.querySelector(".in").appendChild(sb); }
+  var amt = document.getElementById("totalAmount");
+  var sum = document.getElementById("ttSum");
+  var syncSum = function () { if (amt && sum) sum.textContent = "¥ " + amt.textContent; };
+  if (amt && window.MutationObserver) new MutationObserver(syncSum).observe(amt, { childList: true, characterData: true, subtree: true });
+  syncSum();
+  document.body.classList.add("one");
+  ttBulkInit();
+}
+
+// ── 選手名をまとめて入力(5名ぶん)。読み込んだExcelと同じ流し込み(ttApplyImport)を使う ──
+var TT_BULK = null;
+function ttBulkInit() {
+  EVENTS.forEach(function (ev, idx) {
+    if (ev.type === "team" || ev.full) return;
+    var box = document.querySelector("#members_" + idx);
+    var acts = box && box.parentNode.querySelector(".add-buttons");
+    if (!acts) return;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-add btn-bulk-sheet";
+    btn.textContent = "選手名をまとめて入力(5" + (ev.type === "doubles" ? "組" : "名") + "ぶん)";
+    btn.addEventListener("click", function () { ttBulkOpen(idx); });
+    acts.insertBefore(btn, acts.firstChild);
+    // 種目の見出しに「学年別」「年齢別」を出す(その種目だけ学年・生年月日・年齢が必須になるため)
+    var sum = box.parentNode.querySelector("summary");
+    var kind = ttEventKind(ev);
+    if (sum && kind) {
+      var tag = document.createElement("span");
+      tag.className = "kind-tag";
+      tag.textContent = kind;
+      sum.insertBefore(tag, sum.querySelector(".fee-tag"));
+    }
+  });
+}
+// その種目の種類: 学年が必須なら「学年別」、年齢(生年月日)が必須なら「年齢別」
+function ttEventKind(ev) {
+  if (ev.age_check && (ev.age_check.mode === "birthdate" || ev.age_check.mode === "age")) return "年齢別";
+  if (gradeStateFor(ev, ev.name) === "required") return "学年別";
+  return "";
+}
+function ttBulkCols(ev) {
+  var cols = [{ k: "name", l: "氏名", ph: "例: 釧路 太郎", req: true }];
+  var pt = ptStateFor(ev.name);
+  if (pt !== "hidden") cols.push({ k: "team", l: "所属", ph: "例: 釧路中学校", req: pt === "required" });
+  var g = gradeStateFor(ev, ev.name);
+  if (g !== "hidden") cols.push({ k: "grade", l: flabel("grade", "学年"), sel: TT_GRADES, req: g === "required" });
+  if (ev.age_check && ev.age_check.mode === "birthdate" && AGE_ASOF) cols.push({ k: "birthdate", l: "生年月日", ph: "例: 1975/4/1", req: true });
+  else if (ev.age_check && ev.age_check.mode === "age") cols.push({ k: "age", l: "年齢", ph: "例: 52", req: true });
+  return cols;
+}
+function ttBulkOpen(idx) {
+  var ev = EVENTS[idx];
+  var dbl = ev.type === "doubles";
+  var base = ttBulkCols(ev);
+  var teamDefault = ((document.querySelector('input[name="team_name"]') || {}).value) || "";
+  ttBulkClose();
+  var bg = document.createElement("div"); bg.className = "bulk-bg"; bg.addEventListener("click", ttBulkClose);
+  var box = document.createElement("div"); box.className = "bulk-sheet"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "選手名をまとめて入力");
+  var rows = 0;
+  var cell = function (c, n, pre) {
+    // ダブルスの選手2は空欄でも申し込める(ペア希望)ので、必須の表示は付けない
+    if (pre === "p2." && c.req) c = Object.assign({}, c, { req: false });
+    var f = c.sel
+      ? '<select class="bk-in" data-k="' + c.k + '" data-n="' + n + '" data-p="' + (pre || "") + '" aria-label="' + escapeHtml(c.l) + '"><option value="">' + escapeHtml(c.l) + (c.req ? "(必須)" : "") + '</option>' +
+        c.sel.map(function (g) { return '<option value="' + g + '">' + g + '</option>'; }).join("") + '</select>'
+      : '<input class="bk-in" type="text" data-k="' + c.k + '" data-n="' + n + '" data-p="' + (pre || "") + '" placeholder="' + escapeHtml(c.l + (c.req ? "(必須) " : " ") + (c.ph || "")) + '" aria-label="' + escapeHtml(c.l) + '"' + (c.k === "team" && teamDefault ? ' value="' + escapeHtml(teamDefault) + '"' : "") + ' />';
+    return f;
+  };
+  var addRows = function (n) {
+    var html = "";
+    for (var i = 0; i < n; i++) {
+      rows++;
+      if (dbl) {
+        html += '<fieldset class="bk-row"><legend>' + rows + '組目</legend>' +
+          [1, 2].map(function (p) { return '<div class="bk-side"><b>選手' + p + '</b>' + base.map(function (c) { return cell(c, rows, "p" + p + "."); }).join("") + '</div>'; }).join("") + '</fieldset>';
+      } else {
+        html += '<div class="bk-row"><b class="bk-n">' + rows + '</b><div class="bk-fields">' + base.map(function (c) { return cell(c, rows, ""); }).join("") + '</div></div>';
+      }
+    }
+    box.querySelector(".bk-rows").insertAdjacentHTML("beforeend", html);
+  };
+  box.innerHTML = '<h3>選手名をまとめて入力</h3>' +
+    '<p class="bk-help">種目: ' + escapeHtml(ev.name) + '。1行に1' + (dbl ? "組" : "名") + 'ずつ書いてください。書いた行だけが入力欄に入ります。' +
+    (base.some(function (c) { return c.k === "grade"; }) ? "この種目は学年別なので、学年も選んでください。" : "") +
+    (base.some(function (c) { return c.k === "birthdate" || c.k === "age"; }) ? "この種目は年齢別なので、" + (ev.age_check.mode === "age" ? "年齢" : "生年月日") + "も書いてください。" : "") + '</p>' +
+    '<div class="bk-rows"></div><div class="bk-msg" role="alert"></div>' +
+    '<div class="bk-foot"><button type="button" class="bk-ok">入力欄に入れる</button><button type="button" class="bk-more">5行ふやす</button><button type="button" class="bk-cancel">やめる</button></div>';
+  document.body.appendChild(bg); document.body.appendChild(box);
+  TT_BULK = { bg: bg, box: box };
+  addRows(5);
+  box.querySelector(".bk-more").addEventListener("click", function () { addRows(5); });
+  box.querySelector(".bk-cancel").addEventListener("click", ttBulkClose);
+  box.querySelector(".bk-ok").addEventListener("click", function () {
+    var msg = box.querySelector(".bk-msg");
+    var recs = [], bad = "";
+    var rowEls = Array.prototype.slice.call(box.querySelectorAll(".bk-row"));
+    rowEls.forEach(function (re, i) {
+      if (bad) return;
+      var get = function (pre, k) { var el = re.querySelector('[data-k="' + k + '"][data-p="' + pre + '"]'); return el ? String(el.value || "").trim() : ""; };
+      var one = function (pre) {
+        var o = {};
+        base.forEach(function (c) { o[c.k] = get(pre, c.k); });
+        return o;
+      };
+      var people = dbl ? [one("p1."), one("p2.")] : [one("")];
+      var any = people.some(function (p) { return p.name; });
+      if (!any) return;
+      people.forEach(function (p, pi) {
+        if (bad) return;
+        if (dbl && pi === 1 && !p.name) return;   // 選手2が空ならペア希望(従来どおり)
+        if (!p.name) { bad = (i + 1) + (dbl ? "組目" : "行目") + ": 氏名を書いてください"; return; }
+        base.forEach(function (c) { if (!bad && c.req && !p[c.k]) bad = (i + 1) + (dbl ? "組目" : "行目") + (dbl ? " 選手" + (pi + 1) : "") + ": " + c.l + "を入れてください"; });
+      });
+      if (bad) return;
+      recs.push(dbl ? { p1: people[0], p2: people[1] } : people[0]);
+    });
+    if (bad) { msg.textContent = bad; return; }
+    if (!recs.length) { msg.textContent = "氏名を1名以上書いてください"; return; }
+    var r = ttApplyImport({ contact: {}, events: [{ name: ev.name, type: ev.type, rows: recs }] });
+    ttBulkClose();
+    var note = document.getElementById("ttStepMsg");
+    if (r.miss && r.miss.length) showMessage(r.miss.join("、"), "err");
+    var det = document.getElementById("members_" + idx);
+    if (det) { try { det.scrollIntoView({ block: "start", behavior: "smooth" }); } catch (e) {} }
+  });
+  var first = box.querySelector(".bk-in"); if (first) first.focus();
+}
+function ttBulkClose() {
+  if (!TT_BULK) return;
+  TT_BULK.bg.remove(); TT_BULK.box.remove(); TT_BULK = null;
+}
+
 var TT_WIZ = null;
 function ttWizBuild() {
   var form = document.getElementById("entryForm");
@@ -3215,7 +3443,7 @@ try {
 try {
   renderEvents();
   recalcTotal();
-  if (!ttWizBuild()) ttBuildRail();
+  if (TT_ONE) ttOneBuild(); else if (!ttWizBuild()) ttBuildRail();
   ttFormSync();
 } catch (e) {
   if (window.__ttShowFatal) window.__ttShowFatal(e && e.message);
@@ -3405,6 +3633,50 @@ function buildApplicantStatusHTML() {
   .total{border-top:var(--st-rule);}
   a.home{color:var(--st-blue);}
   :focus-visible{outline:3px solid var(--st-blue);outline-offset:2px;}
+
+  /* ══ 確認・修正ページの刷新(2026-12-02 オーナー承認の見本) ══
+     種目ごとの色(大会内の種目の並び順で8色。9種目目以降は番号を併記)。PCは画面幅いっぱいに使い、左に申込の要約、右に種目カード。 */
+  .c0{--c:#1d4e89;--t:#eaf1fa}.c1{--c:#136f6a;--t:#e4f2f1}.c2{--c:#2d6a2f;--t:#e8f2e6}.c3{--c:#8a6510;--t:#f6eedb}
+  .c4{--c:#a24a12;--t:#fbeee3}.c5{--c:#5b3a8c;--t:#efe9f7}.c6{--c:#8c2f68;--t:#f6e8f0}.c7{--c:#4a5568;--t:#eceef1}
+  .sec-h{font-size:17px;font-weight:800;margin:4px 0 10px;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px;}
+  .sec-h small{font-size:12.5px;color:var(--st-mute);font-weight:600;}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;}
+  .chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:800;color:var(--c);background:var(--t);border:1px solid var(--c);border-radius:3px;padding:2px 9px;min-height:30px;text-decoration:none;}
+  .chip:before{content:"";width:10px;height:10px;background:var(--c);display:block;}
+  .evc{background:var(--st-white);border:1px solid var(--st-line);border-top:4px solid var(--c);margin-bottom:12px;break-inside:avoid;}
+  .evc>header{background:var(--t);color:var(--c);padding:8px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .evc>header h3{font-size:16px;font-weight:800;margin:0;}
+  .evc>header .cnt{margin-left:auto;font:700 13px var(--st-num);}
+  .evc .no{font:700 12px var(--st-num);border:1px solid var(--c);padding:0 6px;border-radius:3px;background:var(--st-white);}
+  .prow{padding:10px 12px;border-top:1px solid var(--st-line);}
+  .prow:first-of-type{border-top:0;}
+  .prow .top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;}
+  .prow .nm{font-weight:800;}
+  .prow .sub{font-size:12.5px;color:var(--st-mute);}
+  .prow .st{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none;}
+  .prow .yen{font:700 15px var(--st-num);}
+  .prow .acts{margin-top:6px;}
+  .prow.is-off{opacity:.55;}
+  @media(min-width:960px){
+    .wrap{max-width:none;padding:0 32px;}
+    .sgrid{display:grid;grid-template-columns:340px 1fr;gap:24px;align-items:start;}
+    .sgrid .side{position:sticky;top:12px;}
+    .evgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px;align-items:start;}
+    .evgrid .evc{margin-bottom:0;}
+  }
+  /* 修正画面: 注意書きは青い帯の枠、ボタンは下に固定して常に見せる */
+  .notice-strong{background:var(--st-sky);border:1px solid #c9d7e8;border-top:4px solid var(--st-navy);padding:14px 16px;margin:0 0 16px;}
+  .notice-strong h3{font-size:17px;font-weight:800;color:var(--st-navy);margin:0 0 8px;}
+  .notice-strong ul{margin:0;padding-left:1.2em;font-size:14.5px;line-height:1.75;color:var(--st-ink);}
+  .notice-strong li+li{margin-top:4px;}
+  .notice-strong b{color:var(--st-navy);}
+  #editPane{padding-bottom:96px;}
+  #editPane .mfoot{position:fixed;left:0;right:0;bottom:0;z-index:50;margin:0;background:var(--st-white);border-top:2px solid var(--st-ink);
+    padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:row;gap:10px;justify-content:center;}
+  #editPane .mfoot .btn{min-height:54px;font-size:16px;flex:1;max-width:340px;width:auto;}
+  #editPane .mfoot #editCancel{flex:0 0 auto;max-width:none;padding:0 22px;}
+  #editBody input,#editBody select{border:1.5px solid #3d73b3;background:#f6f9fd;border-radius:4px;min-height:48px;}
+  #editBody input:focus,#editBody select:focus{background:#fff;border-color:var(--st-navy);}
 </style>
 </head>
 <body>
@@ -3426,39 +3698,44 @@ function buildApplicantStatusHTML() {
   <div id="msg"></div>
 
   <div id="result" class="hidden">
-    <div class="card">
-      <div class="kicker" style="text-align:center;">申込番号</div>
-      <div class="ticket-code" id="rToken"></div>
-      <dl class="meta">
-        <dt>大会</dt><dd id="rTournament"></dd>
-        <dt>申込団体</dt><dd id="rTeam"></dd>
-        <dt>申込者</dt><dd id="rContact"></dd>
-        <dt>申込日時</dt><dd id="rDate"></dd>
-      </dl>
-    </div>
-    <div class="card">
-      <table>
-        <thead><tr><th>種目</th><th>氏名</th><th>区分</th><th class="num">参加料</th><th>状態</th></tr></thead>
-        <tbody id="rRows"></tbody>
-      </table>
-      <div class="total"><span>合計参加料</span><b id="rTotal"></b></div>
-    </div>
-    <div class="card note">
-      <b>状態について：</b> <span class="badge b-ok">受付済</span> = 受付完了 ／
-      <span class="badge b-warn">確認中</span> = 本部で確認中 ／
-      <span class="badge b-err">無効</span> = 受付対象外。<br>
-      申込締切前・組合せ作成前であれば、下の「申込内容を修正する」から<b>選手・種目・連絡先・お弁当などの数</b>を直せ、<b>種目の追加</b>もできます（申込番号は今のまま）。
-      締切後は連絡先だけ直せます。それ以外は大会本部へご連絡ください。
-    </div>
-    <div style="text-align:center;margin-bottom:16px;">
-      <button type="button" class="btn" id="editOpen">申込内容を追加・修正する</button>
+    <div class="sgrid">
+      <aside class="side">
+        <div class="card">
+          <div class="kicker" style="text-align:center;">申込番号</div>
+          <div class="ticket-code" id="rToken"></div>
+          <dl class="meta">
+            <dt>大会</dt><dd id="rTournament"></dd>
+            <dt>申込団体</dt><dd id="rTeam"></dd>
+            <dt>申込者</dt><dd id="rContact"></dd>
+            <dt>申込日時</dt><dd id="rDate"></dd>
+          </dl>
+          <div class="total"><span>合計参加料</span><b id="rTotal"></b></div>
+          <div style="margin-top:14px;"><button type="button" class="btn" id="editOpen" style="width:100%">申込内容を追加・修正する</button></div>
+        </div>
+        <div class="card note">
+          <b>状態について：</b> <span class="badge b-ok">受付済</span> = 受付完了 ／
+          <span class="badge b-warn">確認中</span> = 本部で確認中 ／
+          <span class="badge b-err">無効</span> = 受付対象外。<br>
+          申込締切前・組合せ作成前であれば、「申込内容を追加・修正する」から<b>選手・種目・連絡先・お弁当などの数</b>を直せ、<b>種目の追加</b>もできます（申込番号は今のまま）。
+          締切後は連絡先だけ直せます。それ以外は大会本部へご連絡ください。
+        </div>
+      </aside>
+      <main>
+        <p class="sec-h">申し込んだ種目 <small id="rEvCount"></small></p>
+        <nav class="chips" id="rChips" aria-label="種目の色の見方"></nav>
+        <div class="evgrid" id="rEvents"></div>
+      </main>
     </div>
   </div>
 
   <div id="editPane" class="hidden">
     <div class="card">
       <h2 style="font-size:18px;margin:0 0 4px;">申込内容の修正</h2>
-      <div class="note" style="margin-bottom:12px;">変えたい所だけ書き換えて「保存する」を押してください。保存すると大会本部へ通知されます。</div>
+      <section class="notice-strong" aria-label="修正する前の注意"><h3>修正する前にお読みください</h3><ul>
+        <li><b>締切前・組合せ作成前</b>は、選手・種目・連絡先を直せます。種目を足すこともできます。</li>
+        <li><b>締切のあと</b>は、連絡先だけ直せます。それ以外は大会本部へご連絡ください。</li>
+        <li>同じ選手を同じ種目に重ねて申し込むことはできません。</li>
+        <li>下の「保存する」を押すと、大会本部へ通知されます。押すまでは何も変わりません。</li></ul></section>
       <div id="editBody"></div>
       <div class="merr" id="editErr"></div>
       <div class="mfoot">
@@ -3502,31 +3779,53 @@ function buildApplicantStatusHTML() {
     document.getElementById("rContact").textContent=d.contact_name||"未登録";
     document.getElementById("rDate").textContent=d.created_at||"";
     LAST=d;
-    var rows=(d.entries||[]).map(function(e,i){
-      var who=esc(e.name||"");
-      if(e.is_doubles&&e.partner_name)who+=" / "+esc(e.partner_name);
-      if(e.team_members&&e.team_members.length)who+='<br><span style="font-size:12px;color:#6c6153">'+esc(e.team_members.join("、"))+'</span>';
-      // 締切前・組合せ作成前だけ操作を出す。できないときは理由を小さく添える。
-      var act="";
-      if(e.cancelled){
-        act='<span style="font-size:12px;color:#6c6153">取消済み</span>';
-      }else if(e.editable){
-        if(e.is_doubles){
-          act='<button type="button" class="mini" onclick="openEdit('+i+',1)">選手1を変更</button>'+
-              '<button type="button" class="mini" onclick="openEdit('+i+',2)">選手2を変更</button>';
-        }else{
-          act='<button type="button" class="mini" onclick="openEdit('+i+',1)">選手を変更</button>';
+    // 種目ごとの色: 大会の種目の並び順で割り当てる(同じ大会なら誰の申込でも同じ色)。9種目目以降は色が重なるので番号を併記する
+    var order=(d.event_order||[]).slice();
+    (d.entries||[]).forEach(function(e){if(order.indexOf(e.event)<0)order.push(e.event);});
+    var cls=function(ev){return "c"+(order.indexOf(ev)%8);};
+    var numTag=function(ev){var k=order.indexOf(ev);return k>=8?'<span class="no">'+(k+1)+'</span>':"";};
+    var groups={},names=[];
+    (d.entries||[]).forEach(function(e,i){
+      if(!groups[e.event]){groups[e.event]=[];names.push(e.event);}
+      groups[e.event].push({e:e,i:i});
+    });
+    names.sort(function(a,b){return order.indexOf(a)-order.indexOf(b);});
+    var chips="",cards="",people=0;
+    names.forEach(function(ev,gi){
+      var list=groups[ev],sum=0,live=0;
+      var rows=list.map(function(x){
+        var e=x.e,i=x.i;
+        var who=esc(e.name||"");
+        if(e.is_doubles&&e.partner_name)who+=" / "+esc(e.partner_name);
+        var sub=[divLabel(e),e.grade?esc(e.grade):""].filter(Boolean).join(" ・ ");
+        if(e.team_members&&e.team_members.length)sub+=(sub?" ・ ":"")+esc(e.team_members.join("、"));
+        // 締切前・組合せ作成前だけ操作を出す。できないときは理由を小さく添える。
+        var act="";
+        if(e.cancelled){
+          act='<span style="font-size:12px;color:var(--st-mute)">取消済み</span>';
+        }else if(e.editable){
+          if(e.is_doubles){
+            act='<button type="button" class="mini" onclick="openEdit('+i+',1)">選手1を変更</button>'+
+                '<button type="button" class="mini" onclick="openEdit('+i+',2)">選手2を変更</button>';
+          }else{
+            act='<button type="button" class="mini" onclick="openEdit('+i+',1)">選手を変更</button>';
+          }
+          act+='<button type="button" class="mini danger" onclick="openCancel('+i+')">取り消す</button>';
+        }else if(e.lock_reason){
+          act='<span style="font-size:11.5px;color:var(--st-mute)">'+esc(e.lock_reason)+'</span>';
         }
-        act+='<button type="button" class="mini danger" onclick="openCancel('+i+')">取り消す</button>';
-      }else if(e.lock_reason){
-        act='<span style="font-size:11.5px;color:#6c6153">'+esc(e.lock_reason)+'</span>';
-      }
-      var tr='<tr'+(e.cancelled?' style="opacity:.55"':'')+'><td>'+esc(e.event)+'</td><td>'+who+'</td><td>'+esc(divLabel(e))+
-        '</td><td class="num">'+(e.cancelled?"—":yen(e.fee))+'</td><td>'+(e.cancelled?'<span class="badge">取消</span>':statusBadge(e.status))+'</td></tr>';
-      if(act)tr+='<tr class="act-row"><td colspan="5">'+act+'</td></tr>';
-      return tr;
-    }).join("");
-    document.getElementById("rRows").innerHTML=rows||'<tr><td colspan="5" style="color:#6c6153">エントリーがありません</td></tr>';
+        if(!e.cancelled){sum+=e.fee||0;live++;people++;}
+        return '<div class="prow'+(e.cancelled?' is-off':'')+'"><div class="top"><div><div class="nm">'+who+'</div>'+(sub?'<div class="sub">'+sub+'</div>':'')+
+          '</div><div class="st"><span class="yen">'+(e.cancelled?"—":yen(e.fee))+'</span>'+(e.cancelled?'<span class="badge">取消</span>':statusBadge(e.status))+'</div></div>'+
+          (act?'<div class="acts">'+act+'</div>':'')+'</div>';
+      }).join("");
+      var c=cls(ev),id="ev"+gi;
+      chips+='<a class="chip '+c+'" href="#'+id+'">'+esc(ev)+'</a>';
+      cards+='<section class="evc '+c+'" id="'+id+'"><header>'+numTag(ev)+'<h3>'+esc(ev)+'</h3><span class="cnt">'+live+'名 / '+yen(sum)+'</span></header>'+rows+'</section>';
+    });
+    document.getElementById("rChips").innerHTML=chips;
+    document.getElementById("rEvents").innerHTML=cards||'<p style="color:var(--st-mute)">エントリーがありません</p>';
+    document.getElementById("rEvCount").textContent=names.length?(names.length+"種目 "+people+"名"):"";
     document.getElementById("rTotal").textContent=yen(d.total_amount);
     show("result",true);
   }

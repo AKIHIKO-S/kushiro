@@ -4149,6 +4149,21 @@ const A = {
    const grid = h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 14px", marginBottom: "10px" } });
    STD_FIELDS.forEach(([key, label]) => {
      const cur = fieldCfg.fields[key] || "hidden";
+     // 2026-12-02 オーナー承認: 学年・年齢は「オン/オフ」だけ。オンなら学年別の種目で学年、年齢別の種目で生年月日を必須にし、
+     // ふつうの種目では聞かない。所属は団体戦ではない種目で必須(聞かない設定だけ選べる)。
+     if (key === "grade" || key === "player_team") {
+       const on = cur !== "hidden";
+       const lbl = key === "grade" ? "学年・年齢を聞く" : "選手の所属(団体戦以外は必須)";
+       const hint = key === "grade" ? "オン: 学年別の種目は学年、年齢別の種目は生年月日を必須で聞きます。ふつうの種目では聞きません。" : "";
+       grid.appendChild(h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }, title: hint },
+         h("span", { style: { fontSize: "12.5px" } }, lbl),
+         h("select", { className: "input", style: { width: "108px", padding: "5px 6px", fontSize: "12px" },
+           "aria-label": lbl,
+           onChange: (e) => { fieldCfg.fields[key] = e.target.value === "on" ? "required" : "hidden"; } },
+           h("option", { value: "on", selected: on ? "" : null }, "オン"),
+           h("option", { value: "off", selected: on ? null : "" }, "オフ"))));
+       return;
+     }
      grid.appendChild(h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
        h("span", { style: { fontSize: "12.5px" } }, label),
        h("select", { className: "input", style: { width: "108px", padding: "5px 6px", fontSize: "12px" },

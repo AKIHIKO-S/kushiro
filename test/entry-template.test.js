@@ -48,7 +48,7 @@ test("① 列はフォーム設定どおり(隠した項目は出さない・必
   const names = XLSX.read(buf, { type: "buffer" }).SheetNames;
   assert.deepStrictEqual(names, ["使い方", "申込者", "中学男子シングルス", "一般ダブルス", "団体戦"]);
   const sg = headers(buf, "中学男子シングルス");
-  assert.deepStrictEqual(sg, ["氏名（必須）", "ふりがな（必須）", "所属", "学年", "Tシャツ"]);
+  assert.deepStrictEqual(sg, ["氏名（必須）", "ふりがな（必須）", "所属（必須）", "学年（必須）", "Tシャツ"]);   // 中学=学年別なので学年は必須。所属は団体戦以外で必須
   assert.ok(!sg.some(h => /性別/.test(h)), "性別は隠しているので列が無い");
   const db = headers(buf, "一般ダブルス");
   assert.ok(db.includes("選手1 氏名（必須）") && db.includes("選手2 ふりがな（必須）"));
@@ -66,7 +66,7 @@ test("② 記入したテンプレを読むと種目ごとの行が返る(列の
     "申込者": [["B5", "釧路中学校"], ["B6", "申込 花子"], ["B7", "0154-00-0000"], ["B8", "a@example.com"]],
     "中学男子シングルス": [["A6", "釧路 太郎"], ["B6", "くしろ たろう"], ["C6", "釧路中"], ["D6", "中2"], ["E6", "M"],
       ["A8", "根室 次郎"], ["B8", "ねむろ じろう"]],
-    "一般ダブルス": [["A6", "選手 一"], ["B6", "せんしゅ いち"], ["F6", "選手 二"], ["G6", "せんしゅ に"], ["K6", "中学生"]],
+    "一般ダブルス": [["A6", "選手 一"], ["B6", "せんしゅ いち"], ["E6", "選手 二"], ["F6", "せんしゅ に"], ["I6", "中学生"]],
     "団体戦": [["A6", "釧路A"], ["B6", "甲"], ["C6", "乙"], ["D6", "丙"]],
   });
   const out = readEntryTemplate(buf, { events: EVENTS, fieldConfig: CFG });
@@ -155,8 +155,8 @@ test("⑤ 学年の列はフォームと同じ並びのドロップダウン。�
   assert.ok(s1.includes('type="list"') && s1.includes(`<formula1>"${GRADES}"</formula1>`), "リストの並びはフォームと同じ");
   assert.ok(s1.includes('sqref="D6:D25"'));
   assert.ok(s1.indexOf("<dataValidations") > s1.indexOf("</sheetData>") && s1.indexOf("<dataValidations") < s1.indexOf("<pageMargins"), "入力規則はsheetDataのあと印刷設定の前");
-  // ダブルスは選手1・選手2の両方
-  assert.strictEqual((sheetOf(4).match(/<dataValidation /g) || []).length, 2);
+  // 一般のダブルスは学年を聞かない(学年別の種目だけ)ので入力規則は付かない
+  assert.strictEqual((sheetOf(4).match(/<dataValidation /g) || []).length, 0);
   // 団体戦・申込者には付けない
   assert.ok(!sheetOf(5).includes("dataValidation") && !sheetOf(2).includes("dataValidation"));
   // 壊れていない: SheetJSで読み直せて、選択値も自由入力も取り込める
@@ -178,4 +178,28 @@ test("以前の呼び名「申込責任者（氏名）」のテンプレート�
   ws[XLSX.utils.encode_cell({ r: row, c: 1 })] = { t: "s", v: "旧 担当" };
   const r = readEntryTemplate(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }), { events: EVENTS, fieldConfig: CFG });
   assert.strictEqual(r.contact && r.contact.contact_name, "旧 担当");
+});
+
+test("2026-12-02 規則: 学年は学年別の種目だけ必須・所属は団体戦ではない種目で必須(本部の一括登録は設定のまま)", () => {
+  const { adminTemplateConfig } = require("../lib/entry-template");
+  const gen = { name: "一般男子シングルス", type: "singles", category: "general" };
+  const stu = { name: "中学男子シングルス", type: "singles", category: "middle" };
+  const sen = { name: "60代男子", type: "singles", category: "senior" };
+  const has = (cols, k) => cols.find(c => c.key === k);
+  assert.ok(!has(eventColumns(CFG, gen), "grade"), "一般は学年を聞かない");
+  assert.ok(has(eventColumns(CFG, stu), "grade").req, "学年別は必須");
+  assert.ok(!has(eventColumns(CFG, sen), "grade"), "シニアは聞かない");
+  assert.ok(has(eventColumns(CFG, gen), "team").req, "個人戦の所属は必須");
+  assert.ok(has(eventColumns(CFG, { name: "混合D", type: "doubles", category: "general" }), "p1.team").req, "ダブルス・混合の所属も必須");
+  assert.ok(!has(eventColumns(CFG, { name: "団体", type: "team", per_team: 3 }), "team"), "団体戦に所属列は無い");
+  // 学年スイッチがオフなら学年別でも聞かない
+  const off = { ...CFG, fields: { ...CFG.fields, grade: "hidden" } };
+  assert.ok(!has(eventColumns(off, stu), "grade"));
+  // 大会設定で所属を聞かない(hidden)なら出さない。種目ごとの上書き(任意)も尊重
+  const noTeam = { ...CFG, fields: { ...CFG.fields, player_team: "hidden" } };
+  assert.ok(!has(eventColumns(noTeam, gen), "team"));
+  const ovr = { ...CFG, event_overrides: { "一般男子シングルス": { player_team: "optional" } } };
+  assert.strictEqual(has(eventColumns(ovr, gen), "team").req, false);
+  // 本部の一括登録は設定どおり(必須にしない)
+  assert.strictEqual(has(eventColumns(adminTemplateConfig(CFG), gen), "team").req, false);
 });

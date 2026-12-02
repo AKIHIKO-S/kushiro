@@ -1,0 +1,176 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>申込の修正 見本</title><style>/* 申込フォーム刷新 見本(白磁トンマナ・site-tokens.css の値を使用) */
+:root{
+  --ink:#1b1d22;--paper:#fdfcf9;--white:#fff;--navy:#14294a;--navy-d:#0e1e37;--blue:#1e5fa8;--sky:#eaf0f6;
+  --red:#b8202a;--red-bg:#f8e7e8;--mute:#5c6068;--line:rgba(27,29,34,.14);--line2:rgba(27,29,34,.08);--wash:#f2f3f1;
+  --warn:#8a6510;--warn-bg:#f6eedb;--ok:#256b52;--ok-bg:#e3f0ea;
+  --male-ink:#1d4e89;--male-tint:#eaf1fa;--female-ink:#a3182b;--female-tint:#fcedef;
+  --jp:"Hiragino Sans","Yu Gothic UI","Yu Gothic","BIZ UDPGothic",Meiryo,sans-serif;
+  --num:"Roboto Condensed","Arial Narrow",sans-serif;
+  --rule:2px solid var(--ink);--hair:1px solid var(--line);--r:4px;--tap:48px;
+  --in-line:#3d73b3;--in-bg:#f6f9fd;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:500 16px/1.65 var(--jp);padding-bottom:104px}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+.top{background:var(--white);border-bottom:var(--rule);padding:14px 16px 12px}
+.top .hin{max-width:1320px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:10px;color:var(--navy);font-weight:700;font-size:14px;margin-bottom:6px}
+.brand i{width:30px;height:30px;border:2px solid var(--navy);border-radius:50%;display:block;position:relative}
+.brand i:after{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--navy)}
+.top h1{text-wrap:balance;font-size:21px;line-height:1.35;font-weight:800}
+.meta{color:var(--mute);font-size:13px;margin-top:2px}
+.wrap{max-width:1320px;margin:0 auto;padding:16px}
+.card{background:var(--white);border:var(--hair);border-top:var(--rule);padding:16px;margin-bottom:16px}
+.card>h2,.sec-h{font-size:17px;font-weight:800;margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px;white-space:nowrap}
+.card>h2 small,.sec-h small{font-size:12.5px;color:var(--mute);font-weight:600;white-space:normal}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:var(--tap);padding:0 18px;border:1.5px solid var(--navy);background:var(--white);color:var(--navy);border-radius:var(--r);font-weight:800;font-size:15px;cursor:pointer;text-decoration:none;text-align:center}
+.btn:hover{background:var(--sky)}
+.btn.pri{background:var(--navy);color:var(--white)}
+.btn.pri:hover{background:var(--navy-d)}
+.btn.big{min-height:54px;font-size:16px}
+.btn.quiet{border-color:var(--line);color:var(--mute);font-weight:700}
+.btn.danger{border-color:rgba(184,32,42,.4);color:var(--red)}
+.btn svg{width:20px;height:20px;flex:none}
+/* 直接入力欄: 青い枠+淡い青地。読み取り専用や選択肢と見分けがつく */
+.fld{display:block;margin-bottom:12px}
+.fld>span.l{display:flex;align-items:center;gap:8px;font-weight:800;font-size:14.5px;margin-bottom:4px}
+.req{font-size:11.5px;font-weight:800;color:var(--red);background:var(--red-bg);padding:1px 7px;border-radius:3px}
+.opt{font-size:11.5px;font-weight:700;color:var(--mute);background:var(--wash);padding:1px 7px;border-radius:3px}
+.in{display:block;width:100%;min-height:var(--tap);padding:8px 12px;border:1.5px solid var(--in-line);background:var(--in-bg);border-radius:var(--r);font-size:16px}
+.in::placeholder{color:#8a8f98}
+.in:focus{outline:none;border-color:var(--navy);background:#fff;box-shadow:0 0 0 3px rgba(30,95,168,.2)}
+select.in{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--navy) 50%),linear-gradient(135deg,var(--navy) 50%,transparent 50%);background-position:calc(100% - 18px) 55%,calc(100% - 13px) 55%;background-size:5px 5px;background-repeat:no-repeat;padding-right:34px}
+.help{display:block;font-size:12.5px;line-height:1.55;color:var(--mute);margin-top:4px}
+.fld:focus-within .help{color:var(--navy);font-weight:700}
+.grid2{display:grid;gap:0 14px}
+@media(min-width:640px){.grid2{grid-template-columns:1fr 1fr}}
+/* 下に固定の送信バー: 合計と送信が常に見える */
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--white);border-top:var(--rule);padding:10px 16px calc(10px + env(safe-area-inset-bottom));z-index:20}
+.bar .in2{max-width:1320px;margin:0 auto;display:flex;align-items:center;gap:14px}
+.sum{display:flex;flex-direction:column;line-height:1.2;min-width:96px}
+.sum span{font-size:12px;color:var(--mute);font-weight:700}
+.sum b{font:700 24px/1.1 var(--num);font-variant-numeric:tabular-nums}
+.bar .btn{flex:1;max-width:none}
+.bar .btn.ghost-b{flex:0 0 auto}
+@media(min-width:960px){.bar .btn.pri{flex:0 0 360px}.bar .in2{justify-content:flex-end}.bar .sum{margin-right:auto;flex-direction:row;align-items:baseline;gap:12px}}
+/* ---- フォーム画面の配置 ---- */
+.cols{display:block}
+@media(min-width:960px){.cols{display:grid;grid-template-columns:400px 1fr;gap:24px;align-items:start}.cols .side{position:sticky;top:12px}.wrap{padding:24px 32px}}
+/* Excelカード */
+.xl-steps{display:flex;gap:6px;list-style:none;margin:0 0 12px;padding:0;font-size:12.5px;font-weight:700;color:var(--mute)}
+.xl-steps li{flex:1;display:flex;align-items:center;gap:6px;border-top:2px solid var(--line);padding-top:6px}
+.xl-steps b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--navy);color:#fff;font:700 12px/1 var(--num)}
+.xl-acts{display:grid;gap:10px}
+.xl-note{font-size:12.5px;color:var(--mute);margin-top:10px;line-height:1.6}
+/* 種目ブロック */
+.ev{border:var(--hair);margin-bottom:10px;background:var(--white)}
+.ev>summary{list-style:none;display:flex;align-items:center;gap:10px;min-height:54px;padding:8px 12px;font-weight:800;cursor:pointer}
+.ev>summary::-webkit-details-marker{display:none}
+.ev>summary:after{content:"";margin-left:auto;width:9px;height:9px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);flex:none}
+.ev[open]>summary:after{transform:rotate(-135deg)}
+.ev.male{border-top:3px solid var(--male-ink)}.ev.male>summary{background:var(--male-tint);color:var(--male-ink)}
+.ev.female{border-top:3px solid var(--female-ink)}.ev.female>summary{background:var(--female-tint);color:var(--female-ink)}
+.ev .fee{margin-left:auto;margin-right:8px;font:700 14px var(--num);color:var(--mute)}
+.ev .tag{font-size:11.5px;font-weight:800;padding:1px 8px;border-radius:3px;background:var(--white);color:var(--navy);border:1px solid var(--navy)}
+.ev .body{padding:12px}
+.pl{border-top:var(--hair);padding:10px 0}
+.pl:first-child{border-top:0;padding-top:0}
+.pl .n{font:700 12.5px var(--num);color:var(--mute);margin-bottom:4px}
+.pl .row{display:grid;gap:0 12px}
+@media(min-width:640px){.pl .row{grid-template-columns:1.3fr 1.3fr 150px}.pl .row.two{grid-template-columns:1.3fr 1.3fr}.pl .row.wide{grid-template-columns:1.3fr 1.3fr 190px}}
+.pl .fld{margin-bottom:6px}
+.evacts{display:grid;gap:10px;margin-top:6px}
+@media(min-width:640px){.evacts{grid-template-columns:auto auto 1fr}}
+/* まとめ入力シート */
+.sheet-bg{position:fixed;inset:0;background:rgba(14,30,55,.5);z-index:40;display:none}
+.sheet-bg.on{display:block}
+.sheet{position:fixed;z-index:41;background:var(--white);left:0;right:0;bottom:0;max-height:92vh;overflow:auto;border-top:var(--rule);padding:16px 16px 0;display:none}
+.sheet.on{display:block}
+@media(min-width:760px){.sheet{left:50%;right:auto;bottom:auto;top:50%;transform:translate(-50%,-50%);width:720px;max-height:88vh;border:var(--hair);border-top:var(--rule)}}
+.sheet h3{font-size:19px;font-weight:800;margin-bottom:4px}
+.sheet .bl{display:grid;grid-template-columns:28px 1fr;gap:0 8px;align-items:start;margin-top:10px}
+.sheet .bl>b{font:700 14px var(--num);color:var(--mute);padding-top:14px;text-align:right}
+.sheet .bl .two{display:grid;gap:8px}
+@media(min-width:760px){.sheet .bl .two{grid-template-columns:1fr 1fr}}
+.sheet .foot{position:sticky;bottom:0;background:var(--white);border-top:var(--hair);margin:14px -16px 0;padding:10px 16px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sheet .foot .btn.pri{grid-column:1/3}.sheet .foot .btn{min-height:48px;font-size:15px}
+/* 注意書き(修正画面) */
+.notice{background:var(--sky);border:1px solid #c9d7e8;border-top:4px solid var(--navy);padding:14px 16px;margin-bottom:16px}
+.notice h2{font-size:17px;font-weight:800;color:var(--navy);margin-bottom:8px}
+.notice ul{margin:0;padding-left:1.2em;font-size:14.5px;line-height:1.75}
+.notice li+li{margin-top:4px}
+.notice b{color:var(--navy)}
+.tick{display:inline-block;font:700 15px var(--num);letter-spacing:.08em;background:var(--white);border:var(--hair);padding:2px 10px;border-radius:3px}
+/* 種目色(確認・修正ページ): 大会内の種目の並び順で重ならないように割り当てる */
+.c0{--c:#1d4e89;--t:#eaf1fa}.c1{--c:#136f6a;--t:#e4f2f1}.c2{--c:#2d6a2f;--t:#e8f2e6}.c3{--c:#8a6510;--t:#f6eedb}
+.c4{--c:#a24a12;--t:#fbeee3}.c5{--c:#5b3a8c;--t:#efe9f7}.c6{--c:#8c2f68;--t:#f6e8f0}.c7{--c:#4a5568;--t:#eceef1}
+.evc{background:var(--white);border:var(--hair);border-top:4px solid var(--c);margin-bottom:12px;break-inside:avoid}
+.evc>header{background:var(--t);color:var(--c);padding:8px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.evc>header h3{font-size:16px;font-weight:800}
+.evc>header .cnt{margin-left:auto;font:700 13px var(--num);color:var(--c)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:800;color:var(--c);background:var(--t);border:1px solid var(--c);border-radius:3px;padding:2px 9px;min-height:30px;text-decoration:none}
+.chip:before{content:"";width:10px;height:10px;background:var(--c);display:block}
+.prow{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:10px 12px;border-top:var(--hair);align-items:center}
+.prow:first-of-type{border-top:0}
+.prow .nm{font-weight:800}
+.prow .sub{grid-column:1;font-size:12.5px;color:var(--mute)}
+.prow .st{grid-row:1/3;grid-column:2;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.prow .yen{font:700 15px var(--num)}
+.badge{display:inline-block;font-size:11.5px;font-weight:800;padding:1px 8px;border-radius:3px}
+.b-ok{background:var(--ok-bg);color:var(--ok)}.b-warn{background:var(--warn-bg);color:var(--warn)}
+.meta-dl{display:grid;grid-template-columns:5.5em 1fr;gap:4px 10px;margin:10px 0 0;font-size:14.5px}
+.meta-dl dt{color:var(--mute);font-weight:700}.meta-dl dd{margin:0;font-weight:700}
+.ticket{font:800 26px/1.2 var(--num);letter-spacing:.1em;text-align:center;margin:4px 0}
+.kick{font-size:12px;font-weight:800;color:var(--mute);text-align:center;letter-spacing:.1em}
+.total-row{display:flex;justify-content:space-between;align-items:baseline;border-top:var(--rule);margin-top:12px;padding-top:8px}
+.total-row b{font:700 26px var(--num)}
+@media(min-width:960px){
+  .sgrid{display:grid;grid-template-columns:340px 1fr;gap:24px;align-items:start}
+  .sgrid .side{position:sticky;top:12px}
+  .evgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px;align-items:start}
+  .evgrid .evc{margin-bottom:0}
+}
+.sw{display:inline-flex;border:1.5px solid var(--navy);border-radius:var(--r);overflow:hidden}
+.sw button{min-height:46px;padding:0 22px;border:0;background:var(--white);color:var(--navy);font-weight:800;cursor:pointer}
+.sw button[aria-pressed=true]{background:var(--navy);color:#fff}
+.srow{display:grid;gap:6px 16px;padding:14px 0;border-top:var(--hair)}
+@media(min-width:760px){.srow{grid-template-columns:240px 1fr;align-items:start}}
+.srow h3{font-size:15px;font-weight:800}
+.ptable{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+.ptable th,.ptable td{border-top:var(--hair);padding:7px 8px;text-align:left}
+.ptable th{background:var(--wash);font-size:12.5px;color:var(--mute)}
+.anno{background:var(--warn-bg);border:1px solid #e3d3a8;padding:8px 12px;margin:0 0 14px;font-size:13px;line-height:1.6}
+</style></head><body>
+<header class="top"><div class="hin"><div class="brand"><i></i>釧路卓球協会</div><h1>申込内容の修正</h1><p class="meta">申込番号 <span class="tick">K7M4Q9XT2PBA</span>　第41回 釧路市ピンポン大会</p></div></header>
+<div class="wrap"><div class="cols">
+ <div class="side">
+  <section class="notice" aria-label="修正する前の注意"><h2>修正する前にお読みください</h2><ul>
+   <li><b>締切(2月1日 17:00)まで</b>は、選手・種目・連絡先を直せます。種目を足すこともできます。</li>
+   <li><b>締切のあと</b>は、連絡先だけ直せます。それ以外は大会本部へご連絡ください。</li>
+   <li>同じ選手を同じ種目に重ねて申し込むことはできません。</li>
+   <li>「保存する」を押すと、大会本部へ通知されます。押すまでは何も変わりません。</li></ul></section>
+  <section class="card"><h2>連絡先</h2>
+   <label class="fld"><span class="l">団体名 <em class="req">必須</em></span><input class="in" value="釧路卓球クラブ"></label>
+   <label class="fld"><span class="l">申込者の氏名 <em class="req">必須</em></span><input class="in" value="釧路 太郎"></label>
+   <label class="fld"><span class="l">電話番号 <em class="req">必須</em></span><input class="in" value="0154-12-3456"></label>
+   <label class="fld"><span class="l">メールアドレス <em class="req">必須</em></span><input class="in" value="taro@example.com"></label></section>
+ </div>
+ <div class="main">
+  <p class="sec-h" style="margin-top:2px">出場種目 <small>直したい所だけ書き換えてください</small></p>
+  <div class="evgrid2">
+  <section class="evc c0"><header><h3>一般男子シングルス</h3><span class="cnt">2名 / ¥2,000</span></header><div style="padding:12px">
+    <div class="pl"><div class="row two"><label class="fld"><span class="l">氏名</span><input class="in" value="釧路 一郎"></label><label class="fld"><span class="l">所属</span><input class="in" value="釧路卓球クラブ"></label></div><button class="btn quiet danger" type="button" style="min-height:44px">この出場を取り消す</button></div>
+    <div class="pl"><div class="row two"><label class="fld"><span class="l">氏名</span><input class="in" value="阿寒 次郎"></label><label class="fld"><span class="l">所属</span><input class="in" value="釧路卓球クラブ"></label></div><button class="btn quiet danger" type="button" style="min-height:44px">この出場を取り消す</button></div>
+    <button class="btn" type="button">選手を1名ふやす</button></div></section>
+  <section class="evc c1"><header><h3>中学男子シングルス</h3><span class="cnt">1名 / ¥800</span></header><div style="padding:12px">
+    <div class="pl"><div class="row wide"><label class="fld"><span class="l">氏名</span><input class="in" value="音別 三郎"></label><label class="fld"><span class="l">所属</span><input class="in" value="音別中学校"></label><label class="fld"><span class="l">学年 <em class="req">必須</em></span><select class="in"><option>中学2年</option></select></label></div><button class="btn quiet danger" type="button" style="min-height:44px">この出場を取り消す</button></div></div></section>
+  </div>
+  <button class="btn" type="button" style="width:100%">種目をふやす</button>
+ </div></div></div>
+<div class="bar"><div class="in2"><button class="btn big ghost-b" type="button">やめる</button><button class="btn pri big" type="button">保存する</button></div></div>
+<style>@media(min-width:960px){.evgrid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}.evgrid2 .evc{margin-bottom:0}.bar .btn.pri{flex:0 0 280px}.bar .in2{justify-content:flex-end}}</style>
+</body></html>

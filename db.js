@@ -9646,6 +9646,8 @@ function _submissionView(sub) {
   return {
     ok: true,
     tournament: t ? { id: t.id, name: t.name, date: t.date } : null,
+    // 種目の並び順(大会の種目設定順)。確認ページが種目ごとの色を、他の申込と同じ順で割り当てるために使う。
+    event_order: (() => { try { return t ? Object.keys(_eventCfgOf(t) || {}) : []; } catch (_) { return []; } })(),
     team_name: sub.team_name || "",
     contact_name: sub.contact_name || "",
     total_amount: total || sub.total_amount || 0,
@@ -11690,8 +11692,13 @@ function _enforceRequiredFields(t, formData, entries) {
       const ev = _evOf[evName] || { name: evName };
       const c = String(ev.category || "");
       if (c === "senior" || c === "large") return "hidden";
-      if (!_isStudentEvent(evName)) return "optional";
+      // 2026-12-02 オーナー承認: 学年は「学年別の種目」だけ必須。ふつうの種目では聞かない
+      // (年齢別の種目は age_check の生年月日・年齢が別に必須)。大会の学年スイッチがオフなら全種目で聞かない。
+      return _isStudentEvent(evName) ? "required" : "hidden";
     }
+    // 所属は団体戦ではない種目(個人戦・ダブルス・混合)で必須。団体戦のメンバー欄では聞かないので
+    // 判定に来ない。大会設定で「聞かない」にしている場合(hidden)と、種目ごとの上書きはそのまま尊重する。
+    if (key === "player_team" && base !== "hidden") return "required";
     return base;
   };
   // 連絡先は常に必須(責任者名・電話・メール)

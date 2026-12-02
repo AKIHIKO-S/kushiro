@@ -1,4 +1,4 @@
-// 申込フォームの3段化(2026-11-24 オーナー承認の見本)の回帰テスト(生成されるHTMLの構造)。
+// 申込フォームの1画面化(2026-12-02 オーナー承認の見本。11-24の3段は廃止)の回帰テスト(生成されるHTMLの構造)。
 // 画面の動き(段の移動・入力の保持・必須の確認・送信)は、ブラウザで実際に操作して確認した(手順は OPERATIONS.md ではなく作業記録)。
 //
 // 守らせる不変条件:
@@ -17,31 +17,30 @@ const T = { id: "t1", name: "架空大会", date: "2099-12-06", venue: "市民�
 const EV = [{ name: "一般男子シングルス", type: "singles", fee: 700 }, { name: "男子ダブルス", type: "doubles", fee: 1000 }];
 const open = ef.buildEntryFormHTML(T, EV, { submit_url: "https://example.invalid/api/forms/submit" });
 
-test("① 受付中は3段(連絡先・種目と選手・確認して送信)", () => {
-  assert.match(open, /const TT_WIZARD = true;/);
-  ["連絡先", "種目と選手", "確認して送信"].forEach(n => assert.ok(open.includes('"' + n + '"'), n));
-  ["ttWizBuild", "ttWizTo", "ttWizCheck", "ttWizValidateAll", "ttWizBuildCheck"].forEach(f => assert.ok(open.includes("function " + f), f));
-  assert.ok(open.includes("申込内容を送信"), "従来の送信ボタンの文言も残る(3段以外の経路)");
+test("① 受付中は1画面(3段は廃止)。合計と送信は下に固定、選手名のまとめ入力がある", () => {
+  assert.match(open, /const TT_WIZARD = false;/, "3段は動かさない");
+  assert.match(open, /const TT_ONE = true;/);
+  ["ttOneBuild", "ttBulkInit", "ttBulkOpen", "ttBulkClose", "ttEventKind"].forEach(f => assert.ok(open.includes("function " + f), f));
+  assert.match(open, /if \(TT_ONE\) ttOneBuild\(\); else if \(!ttWizBuild\(\)\) ttBuildRail\(\);/);
+  assert.match(open, /body\.one #ttBar \{ position: fixed;/, "合計と送信ボタンを下に固定");
+  assert.ok(open.includes("申込内容を送信"), "従来の送信ボタンの文言も残る(受付終了の経路)");
 });
 
 test("② 受付終了のフォームは3段にしない", () => {
   const closed = ef.buildEntryFormHTML(T, EV, { submit_url: "https://example.invalid/api/forms/submit", capacity: { events: [], closed_reason: "締切を過ぎました。" } });
   assert.match(closed, /const TT_WIZARD = false;/);
+  assert.match(closed, /const TT_ONE = false;/);
 });
 
-test("③④⑤ 確認画面は3段目に任せ、全段を確かめてから送信する。入力は消さず、成功後に隠す", () => {
-  assert.match(open, /const ok = TT_WIZ \? true : await showConfirmModal\(data\);/);
-  assert.match(open, /if \(TT_WIZ && !ttWizValidateAll\(\)\) return false;/);
-  assert.match(open, /form\.noValidate = true;/);
-  assert.match(open, /body\.wz \[data-wz\]:not\(\.wz-on\) \{ display: none; \}/, "段の切替は表示だけ");
-  assert.ok(!/ttWiz[A-Za-z]*\([^)]*\)\s*\{[^}]*\.reset\(\)/.test(open), "段の切替で入力をリセットしない");
+test("③④⑤ 送信前の確認画面は従来どおり出す。送信成功後は固定バーを隠す", () => {
+  assert.match(open, /const ok = TT_WIZ \? true : await showConfirmModal\(data\);/, "1画面では従来の確認画面を通る");
   assert.match(open, /classList\.add\("wz-done"\)/);
-  assert.match(open, /if \(TT_WIZ\) ttWizShow\(1\);/, "新しく申込みするで1段目へ戻る");
+  assert.match(open, /body\.one\.wz-done \{ padding-bottom: 0; \}/);
 });
 
 test("⑥ 文字・入力欄・ボタンの大きさ", () => {
-  assert.match(open, /body\.wz \{[^}]*font-size: 17px/);
-  assert.match(open, /min-height: 56px; font-size: 18px/, "入力欄");
-  assert.match(open, /#ttBar button, #ttBar \.submit-btn \{ min-height: 58px/, "ボタン");
-  assert.match(open, /width="64" height="64"/, "ロゴを大きく");
+  assert.match(open, /body\.one \{[^}]*font-size: 16px/);
+  assert.match(open, /min-height: 48px; font-size: 16px/, "入力欄");
+  assert.match(open, /body\.one #ttBar #submitBtn \{[^}]*min-height: 54px/, "送信ボタン");
+  assert.match(open, /border: 1\.5px solid #3d73b3 !important; background: #f6f9fd !important/, "直接入力欄は青い枠と淡い青地");
 });

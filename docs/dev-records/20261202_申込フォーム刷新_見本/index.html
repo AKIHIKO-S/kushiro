@@ -1,0 +1,9 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>申込フォーム刷新 見本一覧</title>
+<style>body{margin:0;font:500 15px/1.6 "Hiragino Sans",sans-serif;background:#fdfcf9;color:#1b1d22;padding:20px}h1{font-size:22px}h2{font-size:17px;border-bottom:2px solid #1b1d22;padding-bottom:4px;margin:30px 0 10px}
+.row{display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap}.f{border:1px solid #ccc;background:#fff}.m{width:375px;height:812px}.p{width:1280px;height:800px}
+.s{transform-origin:0 0}.pw{width:768px;height:480px;overflow:hidden}.pw iframe{transform:scale(.6);transform-origin:0 0}p.n{margin:4px 0;color:#5c6068;font-size:13px;max-width:760px}a{color:#1e5fa8}</style></head><body>
+<h1>申込フォーム刷新 見本(要望2〜6)</h1><p class="n">左がモバイル(375px)、右がPC(1280px、60%に縮小表示)。各画面は単独でも開けて、ブラウザの幅を変えると実際に切り替わります。</p>
+<script>
+var S=[["form.html","A. 申込フォーム(要望2・3・4)","1画面構成。下の送信バーは常に見えます。「選手名をまとめて入力」ボタンで入力シートが開きます。"],["form.html#bulk","A-2. まとめ入力シートを開いたところ(要望3)",""],["edit.html","B. 申込の修正画面(要望5)","注意書きを上にはっきり出し、保存ボタンは下に固定します。"],["status.html","C. 申込後の確認ページ(要望6)","種目別に色分け。PCは画面幅いっぱいに使います。"],["settings.html","D. 運営の設定: 学年・年齢のオン/オフ(要望4)","大会ごとの申込フォーム設定に追加する行です。"]];
+S.forEach(function(s){document.write('<h2>'+s[1]+' <a href="'+s[0]+'" target="_blank" style="font-size:13px;font-weight:500">単独で開く</a></h2><p class="n">'+s[2]+'</p><div class="row"><iframe class="f m" src="'+s[0]+'"></iframe><div class="pw"><iframe class="f p" src="'+s[0]+'"></iframe></div></div>')});
+</script></body></html>

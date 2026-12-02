@@ -36,12 +36,12 @@ test("単独年齢: 対象年齢未満はエラー、満たせば受付(基準�
   const t = db.createTournament({ name: "年齢単", date: "2028-02-11", event_config: mastersCfg, entries_open: 1 });
   // 2027-04-01 時点で 47歳(1980-01-01生) → フィフティ(50以上)NG
   const ng = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "A", division: "fifty", division_label: "フィフティ",
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "A", division: "fifty", division_label: "フィフティ",
       extra_json: { birth_date: "1980-01-01" } }] }, "", { enforce: true });
   assert.ok(ng.error && /対象年齢/.test(ng.error), "47歳はフィフティ不可");
   // 57歳(1970-01-01生) → OK
   const ok = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "B", division: "fifty", division_label: "フィフティ",
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "B", division: "fifty", division_label: "フィフティ",
       extra_json: { birth_date: "1970-01-01" } }] }, "", { enforce: true });
   assert.ok(ok.ok, "57歳はフィフティ可");
 });
@@ -49,11 +49,11 @@ test("単独年齢: 対象年齢未満はエラー、満たせば受付(基準�
 test("同意書年齢: consent_age 以上は _consent 必須", () => {
   const t = db.createTournament({ name: "同意", date: "2028-02-11", event_config: mastersCfg, entries_open: 1 });
   const noC = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "C", division: "ninety", division_label: "ナインティ",
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "C", division: "ninety", division_label: "ナインティ",
       extra_json: { birth_date: "1930-01-01" } }] }, "", { enforce: true });
   assert.ok(noC.error && /同意書/.test(noC.error), "90歳以上で同意なしはエラー");
   const withC = db.createTeamEntry(t.id, { ...base, _consent: true,
-    entries: [{ event: "マスターズS", type: "singles", name: "D", division: "ninety", division_label: "ナインティ",
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "D", division: "ninety", division_label: "ナインティ",
       extra_json: { birth_date: "1930-01-01" } }] }, "", { enforce: true });
   assert.ok(withC.ok, "同意ありなら受付");
 });
@@ -61,7 +61,7 @@ test("同意書年齢: consent_age 以上は _consent 必須", () => {
 test("生年月日欠落はエラー(age_check 有効種目)", () => {
   const t = db.createTournament({ name: "欠落", date: "2028-02-11", event_config: mastersCfg, entries_open: 1 });
   const r = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "E", division: "fifty", division_label: "フィフティ" }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "E", division: "fifty", division_label: "フィフティ" }] }, "", { enforce: true });
   assert.ok(r.error && /生年月日/.test(r.error), "生年月日未入力を弾く");
 });
 
@@ -85,7 +85,7 @@ test("age_check 無しの大会は年齢検証をかけない(後方互換)", ()
   const t = db.createTournament({ name: "無検証", date: "2028-02-11",
     event_config: [{ name: "一般S", type: "singles", fee: 1000 }], entries_open: 1 });
   const r = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "一般S", type: "singles", name: "T", team: "甲", fee: 1000 }] }, "", { enforce: true });
+    entries: [{ event: "一般S", type: "singles", team: "検証会", name: "T", team: "甲", fee: 1000 }] }, "", { enforce: true });
   assert.ok(r.ok, "生年月日なしでも通る(age_check 未設定)");
 });
 
@@ -93,19 +93,19 @@ test("不正な生年月日はエラー(暦妥当性チェック / 破壊者#5)"
   const t = db.createTournament({ name: "不正日", date: "2028-02-11", event_config: mastersCfg, entries_open: 1 });
   for (const bd of ["2000-99-99", "1977-02-29", "2010-00-00"]) {
     const r = db.createTeamEntry(t.id, { ...base,
-      entries: [{ event: "マスターズS", type: "singles", name: "X", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
+      entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "X", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
     assert.ok(r.error && /生年月日/.test(r.error), `不正日付 ${bd} を弾く`);
   }
   // 妥当な閏日は通る
   const ok = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "Y", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1976-02-29" } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "Y", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1976-02-29" } }] }, "", { enforce: true });
   assert.ok(ok.ok, "妥当な閏日(1976-02-29)は受付");
 });
 
 test("非ISO大会日付は fail-closed(年齢制限種目を無審査で通さない / 破壊者#3)", () => {
   const t = db.createTournament({ name: "未定日", date: "未定", event_config: mastersCfg, entries_open: 1 });
   const r = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "10歳児", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "2017-01-01" } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "10歳児", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "2017-01-01" } }] }, "", { enforce: true });
   assert.ok(r.error && /基準日/.test(r.error), "日付未確定なら年齢制限種目の申込を弾く");
 });
 
@@ -115,10 +115,10 @@ test("age_check.as_of 明示指定で非ISO日付でも年齢判定できる(破
     entry_categories: [{ value: "fifty", label: "フィフティ", short: "フィフティ", min_age: 50 }] }];
   const t = db.createTournament({ name: "明示as_of", date: "未定", event_config: cfg, entries_open: 1 });
   const ng = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "45", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1982-01-01" } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "45", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1982-01-01" } }] }, "", { enforce: true });
   assert.ok(ng.error && /対象年齢/.test(ng.error), "明示as_of で45歳はNG");
   const ok = db.createTeamEntry(t.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "57", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1970-01-01" } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "57", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: "1970-01-01" } }] }, "", { enforce: true });
   assert.ok(ok.ok, "明示as_of で57歳はOK");
 });
 
@@ -142,9 +142,9 @@ test("基準日算出: 4月境界で年度が切り替わる", () => {
   // 生年月日 1978-04-01: 2027-04-01=49歳→NG(フィフティ) / 2028-04-01=50歳→OK。ここで境界差が出る。
   const bd = "1978-04-01";
   const rMar = db.createTeamEntry(march.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "境界M", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "境界M", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
   const rApr = db.createTeamEntry(april.id, { ...base,
-    entries: [{ event: "マスターズS", type: "singles", name: "境界A", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
+    entries: [{ event: "マスターズS", type: "singles", team: "検証会", name: "境界A", division: "fifty", division_label: "フィフティ", extra_json: { birth_date: bd } }] }, "", { enforce: true });
   assert.ok(rMar.error, "3月大会(年度2027・基準2027-04-01)は49歳でNG");
   assert.ok(rApr.ok, "4月大会(年度2028・基準2028-04-01)は50歳でOK");
 });

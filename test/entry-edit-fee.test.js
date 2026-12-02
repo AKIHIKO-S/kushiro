@@ -36,7 +36,7 @@ function setup(extra) {
     entries_open: 1,
     event_config: EVENTS,
     entry_options: OPTIONS,
-    field_config: { version: 2, fields: { team_name: "required", grade: "optional", supervisor: "optional" }, custom: [], event_overrides: {} },
+    field_config: { version: 2, fields: { team_name: "required", grade: "hidden", supervisor: "optional" }, custom: [], event_overrides: {} },
     ...(extra || {}),
   });
   const tt = db.getTournament(t.id);
