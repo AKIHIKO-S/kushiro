@@ -11339,8 +11339,9 @@ function getEntryStatisticsSource(tournamentId) {
   const rows = entrantStmts.listByTournament.all(tournamentId);
   const person = (p, slot) => {
     const pid=p.player_id && resolvePlayerId(p.player_id), pl=pid&&stmts.getPlayer.get(pid);
-    const valid=pl && [pl.name,..._parseAliases(pl.name_aliases)].some(n=>_playerNameKey(n)===_playerNameKey(p.name));
-    return {slot,name:p.name||"",furigana:p.furigana||"",team:p.team||"",region:p.region||(valid?pl.branch:"")||"",gender:p.gender||"",category:p.category||"",player_id:valid?pl.id:null,player_no:valid?(pl.player_no||""):""};
+    // 承認済みIDを正本にし、改名・ふりがな修正・統合を過去の明細にも反映する。出場所属は当時の記録を残す。
+    const valid=pl && !pl.merged_into;
+    return {slot,name:valid?pl.name:p.name||"",furigana:valid?(pl.furigana||""):p.furigana||"",team:p.team||"",region:p.region||(valid?pl.branch:"")||"",gender:p.gender||"",category:p.category||"",player_id:valid?pl.id:null,player_no:valid?(pl.player_no||""):""};
   };
   const entries = rows.filter(e=>e.name!=="BYE").map(e=>{
     let ex={};try{ex=JSON.parse(e.extra_json||"{}");}catch(_){}
@@ -11356,7 +11357,7 @@ function getEntryStatisticsSource(tournamentId) {
     const f=fees.get(e.id), saved=savedEntryFee(e), groupName=subs.get(e.submission_id)||e.team||"（申込団体なし）";
     return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",group_id:groupKey(groupName),group_name:groupName,
       applied_at:e.applied_at||"",saved_fee:saved,estimated_fee:saved===null&&f?.fee_estimated?f.display_fee:null,
-      people,checks:f?.checks||[],version:crypto.createHash("sha256").update(JSON.stringify(e)).digest("hex")};
+      people,checks:f?.checks||[],version:crypto.createHash("sha256").update(JSON.stringify({entry:e,people})).digest("hex")};
   });
   return {tournament:{id:t.id,name:t.name||"",date:t.date||"",year:Number(String(t.date||"").slice(0,4))||null,closed:!!_entryClosedReason(t)&&(_deskState(t)==="closed"||t.status==="completed")},entries};
 }

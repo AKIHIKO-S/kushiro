@@ -19,10 +19,10 @@
   function h(tag, attrs, ...children) {
     const el = doc.createElement(tag);
     Object.entries(attrs || {}).forEach(([key, value]) => {
-      if (value === null || value === undefined || value === false) return;
+      if (value === null || value === undefined || value === false && !key.startsWith("aria-")) return;
       if (key === "class") el.className = value;
       else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
-      else el.setAttribute(key, value === true ? "" : String(value));
+      else el.setAttribute(key, value === true && !key.startsWith("aria-") ? "" : String(value));
     });
     children.flat(Infinity).forEach(child => {
       if (child !== null && child !== undefined && child !== false) el.append(typeof child === "object" ? child : doc.createTextNode(String(child)));

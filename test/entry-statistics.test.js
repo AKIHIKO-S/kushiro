@@ -8,6 +8,24 @@ function setup(year){const t=db.createTournament({name:'統計合成大会'+year
 function person(n){return db.createPlayer({name:'架空 '+n,team:'統計クラブ',furigana:'かくう'});}
 function entry(t,p,opts={}){return db.createEntrant({tournament_id:t.id,event:EV[0].name,name:p.name,team:p.team,player_id:p.id,status:'confirmed',fee:700,applied_at:t.date+'T10:00:00+09:00',...opts});}
 function settings(t,extra={}){return stats.saveSettings(db,t.id,{series_key:'統計テスト',data_status:'complete',...extra});}
+test('マスタの氏名・かなと統合先IDを過去の単複・団体明細へ反映し、古い版の修正は拒否する',()=>{
+ const t=setup(2023),p=person('履歴更新'),q=person('統合先');
+ const e=entry(t,p,{furigana:'もうしこみかな'});
+ entry(t,q,{event:EV[1].name,is_doubles:1,partner_name:p.name,partner_player_id:p.id});
+ db.createEntrant({tournament_id:t.id,event:'団体戦',name:'合成団体',team:'当時所属',team_members:[p.name],extra_json:JSON.stringify({members:[{name:p.name,player_id:p.id}]})});
+ const old=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);
+ db.updatePlayer(p.id,{name:'架空 改名',furigana:'かいめいかな',team:'現在所属'});
+ let rows=db.getEntryStatisticsSource(t.id).entries;
+ assert.equal(rows.find(x=>x.id===e.id).people[0].name,'架空 改名');
+ assert.equal(rows.find(x=>x.id===e.id).people[0].furigana,'かいめいかな');
+ assert.equal(rows.find(x=>x.id===e.id).people[0].team,'統計クラブ');
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:old.version,fields:{furigana:'古いかな'}}]).status,409);
+ assert.equal(db.mergePlayers(q.id,p.id).ok,true);
+ rows=db.getEntryStatisticsSource(t.id).entries;
+ assert.ok(rows.flatMap(x=>x.people).every(x=>x.player_id===q.id));
+ assert.ok(rows.flatMap(x=>x.people).every(x=>x.name===q.name));
+ assert.equal(db.getEntrant(e.id).furigana,'もうしこみかな');
+});
 test('実人数は選手IDで重複排除。複と単の参加費は各枠で1回、取消は除外',()=>{
  const t=setup(2024),a=person('統計一'),b=person('統計二');entry(t,a);entry(t,a,{event:EV[1].name,is_doubles:1,partner_name:b.name,partner_team:b.team,partner_player_id:b.id,fee:1400});entry(t,b,{status:'cancelled'});
  const r=stats.buildStatistics(db,t.id);assert.equal(r.selected.entries,2);assert.equal(r.selected.unique_players,2);assert.equal(r.selected.person_slots,3);assert.equal(r.selected.known_fee,2100);assert.ok(!r.selected.comparable);assert.equal(r.comparisons.unique_players.delta,null);
