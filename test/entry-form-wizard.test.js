@@ -44,3 +44,14 @@ test("⑥ 文字・入力欄・ボタンの大きさ", () => {
   assert.match(open, /body\.one #ttBar #submitBtn \{[^}]*min-height: 54px/, "送信ボタン");
   assert.match(open, /border: 1\.5px solid #3d73b3 !important; background: #f6f9fd !important/, "直接入力欄は青い枠と淡い青地");
 });
+
+test("Excelは折りたたんだ控えめな入口(直接入力が主役)・入力候補は語の途中で折り返さない", () => {
+  assert.match(open, /xl-fold/, "Excelの入口は折りたたみ");
+  assert.match(open, /人数が多いとき: Excelで入力する/);
+  assert.match(open, /if \(contact\) a\.appendChild\(contact\);\s*if \(xl\) \{/, "連絡先が先、Excelはその下");
+  assert.match(open, /id="xlFile"/, "テンプレートの読み込みは残る");
+  assert.match(open, /entry-template\.xlsx/, "テンプレートのダウンロードは残る");
+  // 候補: 名前を1行目、補足は1かたまりずつ(語の途中で切らない)
+  assert.match(open, /\.tt-suggest__item \{\s*display: flex; flex-direction: column;/);
+  assert.match(open, /\.tt-suggest__item small span \{ white-space: nowrap;/);
+});

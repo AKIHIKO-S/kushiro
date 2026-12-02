@@ -1064,14 +1064,22 @@ function buildEntryFormHTML(tournament, events, opts) {
     border: 1px solid var(--ink); box-shadow: 0 12px 28px -16px rgba(48, 32, 16, .45);
     font-family: var(--gothic);
   }
+  /* 候補は「名前」を1行目、補足(ふりがな・所属・選手ID)を2行目に積む。補足は1かたまりずつ折り返し、語の途中では切らない */
   .tt-suggest__item {
-    display: flex; justify-content: space-between; align-items: baseline; gap: 10px; width: 100%;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
     min-height: 44px; padding: 8px 12px; text-align: left; font: inherit; font-size: 14px; color: var(--ink);
     background: none; border: none; border-bottom: 1px solid var(--line); cursor: pointer;
   }
   .tt-suggest__item:last-child { border-bottom: none; }
-  .tt-suggest__item small { color: var(--ink-2); font-size: 12px; }
+  .tt-suggest__item > span { font-weight: 700; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .tt-suggest__item small { color: var(--ink-2); font-size: 12px; line-height: 1.5; display: flex; flex-wrap: wrap; gap: 0 10px; max-width: 100%; }
+  .tt-suggest__item small span { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .tt-suggest__item:hover, .tt-suggest__item.is-on { background: #f4f1ea; }
+  .tt-player-link { grid-column: 1 / -1; min-width: 0; padding: 8px 0; color: #57534e; font-size: 13px; }
+  .tt-player-link__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .tt-player-link__tools input { width: 128px; min-width: 0; min-height: 44px; }
+  .tt-player-link button { min-height: 44px; padding: 8px 12px; border: 1px solid #d6d0c7; border-radius: 4px; background: #fbfaf7; color: #211d18; font: inherit; cursor: pointer; }
+  .tt-player-link__status { margin-top: 5px; overflow-wrap: anywhere; }
   .pair-opt { font-weight: 500; font-size: 12px; color: var(--st-mute, #5c6068); margin-left: 6px; }
   .pair-wish { font-size: 13px; line-height: 1.6; color: var(--st-warn, #8a6510); background: var(--st-warn-bg, #f6eedb); padding: 8px 10px; margin: 6px 0; }
   .pair-wish[hidden] { display: none; }
@@ -1387,10 +1395,19 @@ function buildEntryFormHTML(tournament, events, opts) {
     body.one .form-header { margin-left: -32px !important; margin-right: -32px !important; padding-left: 32px !important; padding-right: 32px !important; }
     body.one .one-a .form-row { grid-template-columns: 1fr !important; }
   }
-  body.one .xl-import { margin-top: 0 !important; }
-  body.one .xl-import .xl-acts { display: grid; gap: 10px; }
-  body.one .xl-import .xl-btn { min-height: 54px; border-radius: 4px; font-size: 15.5px; justify-content: center; }
-  body.one .xl-import .xl-btn.primary { background: var(--st-navy); }
+  /* Excelは控えめに: 折りたたみ・小さい文字・枠なし。直接入力のほうが先に目に入る */
+  body.one .xl-import { margin: 0 0 16px !important; padding: 0 !important; background: none !important; border: 0 !important; box-shadow: none !important; }
+  body.one .xl-fold > summary { cursor: pointer; font-size: 13.5px; font-weight: 700; color: var(--st-mute); min-height: 44px; display: flex; align-items: center; padding: 0 2px; list-style: none; }
+  body.one .xl-fold > summary::-webkit-details-marker { display: none; }
+  body.one .xl-fold > summary:before { content: "+"; display: inline-block; width: 1.2em; font-weight: 800; }
+  body.one .xl-fold[open] > summary:before { content: "-"; }
+  body.one .xl-fold > summary:hover { color: var(--st-navy); text-decoration: underline; }
+  body.one .xl-fold h2 { display: none; }
+  body.one .xl-fold { border-top: 1px solid var(--st-line); }
+  body.one .xl-import .xl-lead, body.one .xl-import .xl-note { font-size: 12.5px; color: var(--st-mute); }
+  body.one .xl-import .xl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  body.one .xl-import .xl-btn, body.one .xl-import .xl-btn.primary { min-height: 44px; padding: 0 14px; border-radius: 4px; font-size: 13.5px; background: #fff; color: var(--st-navy); border: 1px solid var(--st-line); font-weight: 700; }
+  body.one .xl-import .xl-btn:hover { background: var(--st-sky); border-color: var(--st-navy); }
   body.one .fh { font-size: 12.5px; line-height: 1.55; color: var(--st-mute); margin: 4px 0 6px; font-weight: 500; }
   body.one input[type=text], body.one input[type=tel], body.one input[type=email], body.one input[type=number],
   body.one input[type=date], body.one textarea, body.one select {
@@ -2288,7 +2305,9 @@ function gatherFormData() {
           // 種目では readSlot が空を返すので detail も空のままになる。
           const s = readSlot(row, inp.name.replace(/^.*?(_m\\d+)$/, "$1") + "_x");
           if (v) {
+            const link = ttPlayerLinkValue(inp);
             const m = { name: v };
+            if (link) { m.player_id = link.player_id; m.player_no = link.player_no; m.team = link.team; }
             if (s.furigana) m.furigana = s.furigana;
             if (s.gender) m.gender = s.gender;
             if (s.extra) Object.assign(m, s.extra);
@@ -2304,6 +2323,10 @@ function gatherFormData() {
         obj.team1 = val('input[name$="_t1"]');
         obj.team2 = val('input[name$="_t2"]');
         obj.team = obj.team1; // 後方互換
+        [1, 2].forEach(function (n) {
+          var link = ttPlayerLinkValue(row.querySelector('input[name$="_n' + n + '"]'));
+          if (link) { obj["player_id" + n] = link.player_id; obj["player_no" + n] = link.player_no; if (!row.querySelector('input[name$="_t' + n + '"]')) obj["team" + n] = link.team; }
+        });
         if (!obj.name1 && !obj.name2) return;
         // ペアの可変項目: ふりがな→氏名/相方の読み、学年/性別/自由回答→extra_json.players[]。
         const s1 = readSlot(row, "_1"), s2 = readSlot(row, "_2");
@@ -2320,6 +2343,8 @@ function gatherFormData() {
       } else {
         obj.name = val('input[name$="_name"]');
         obj.team = val('input[name$="_team"]');
+        var link = ttPlayerLinkValue(row.querySelector('input[name$="_name"]'));
+        if (link) { obj.player_id = link.player_id; obj.player_no = link.player_no; if (!row.querySelector('input[name$="_team"]')) obj.team = link.team; }
         if (!obj.name) return;
         // シングルスの可変項目: ふりがな→氏名の読み、学年/自由回答→extra_json、性別→gender。
         const s = readSlot(row, "");
@@ -2395,6 +2420,10 @@ function showConfirmModal(data) {
       } else {
         memberText = (e.name || "") + " (" + (e.team || "") + ")";
       }
+      var linkedNos = e.type === "team" ? (e.members_detail || []).filter(function (m) { return m.player_id; }).map(function (m) { return m.name + ": " + (m.player_no || "番号未設定"); })
+        : (e.type === "doubles" ? [e.player_id1 ? (e.name1 + ": " + (e.player_no1 || "番号未設定")) : "", e.player_id2 ? (e.name2 + ": " + (e.player_no2 || "番号未設定")) : ""].filter(Boolean)
+          : (e.player_id ? [e.player_no || "番号未設定"] : []));
+      if (linkedNos.length) memberText += " / 選手ID " + linkedNos.join("、");
       entriesHTML +=
         '<tr><td class="label">' + escapeHtml(e.event) + '</td>' +
         '<td class="val">' + escapeHtml(memberText) +
@@ -2627,8 +2656,18 @@ function ttOneBuild() {
   var b = document.createElement("div"); b.className = "one-b";
   wrap.appendChild(a); wrap.appendChild(b);
   form.insertBefore(wrap, form.firstChild);
-  if (xl) a.appendChild(xl);
+  // 直接入力が主役。Excelは連絡先の下に、折りたたんだ控えめな入口として置く(テンプレートと読み込みは残す)
   if (contact) a.appendChild(contact);
+  if (xl) {
+    var fold = document.createElement("details");
+    fold.className = "xl-fold";
+    var sm = document.createElement("summary");
+    sm.textContent = "人数が多いとき: Excelで入力する";
+    fold.appendChild(sm);
+    while (xl.firstChild) fold.appendChild(xl.firstChild);
+    xl.appendChild(fold);
+    a.appendChild(xl);
+  }
   secs.forEach(function (sec) { if (sec !== contact) b.appendChild(sec); });
   // 入力欄に使い方を添える: 所属は団体戦以外で必須などの説明は、各欄のplaceholder/title側にある
   var bar = document.createElement("div");
@@ -3058,7 +3097,7 @@ function ttRailUpdate() {
 }
 
 // 表示条件つき項目の連動 + 未記入行の必須解除(入力のたびに評価し直す。件数は高々数十なので全走査で足りる)
-function ttFormSync() { ttWhenSync(); ttSyncRowRequired(); ttRailUpdate(); }
+function ttFormSync() { ttWhenSync(); ttSyncRowRequired(); ttRailUpdate(); ttPlayerLinksSync(); }
 
 // ── Excelで一括入力: 読み取り結果をフォームの入力欄へ流し込む(送信はいつもの手順) ──
 function ttXq(row, name) { return row.querySelector('[name="' + name + '"]'); }
@@ -3237,7 +3276,7 @@ var TT_SUG = { base: SUBMIT_URL.replace(/submit-team-entry$/, ""), ticket: "", p
 function ttSugFetchTicket() {
   return fetch(TT_SUG.base + "suggest-ticket", { method: "POST" })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) { if (j && j.ticket) { TT_SUG.ticket = j.ticket; TT_SUG.players = !!j.players; } return !!(j && j.ticket); })
+    .then(function (j) { if (j && j.ticket) { TT_SUG.ticket = j.ticket; TT_SUG.players = !!j.players; ttPlayerLinksSync(); } return !!(j && j.ticket); })
     .catch(function () { return false; });
 }
 // 入力欄の種類: "team"(所属・チーム名)/ "player"(氏名)/ ""(対象外)
@@ -3273,12 +3312,71 @@ function ttSugQuery(inp) {
   if (join) { var h = document.querySelector('input[name="' + join + '"]'); var scope = inp.closest(".entry-row") || document; h = scope.querySelector('input[name="' + join + '"]') || h; return h ? String(h.value || "") : String(inp.value || ""); }
   return String(inp.value || "");
 }
+function ttPlayerNameEl(inp) {
+  if (!inp) return null;
+  var join = inp.getAttribute("data-join");
+  return join ? (inp.closest(".entry-row") || document).querySelector('input[name="' + join + '"]') : inp;
+}
+function ttPlayerLinkValue(inp) {
+  var el = ttPlayerNameEl(inp), link = el && el._ttPlayerLink;
+  if (!link) return null;
+  if (ttSugQuery(el).trim() !== link.name || (ttSugTeamEl(el) && ttSugTeamOf(el) !== link.entryTeam)) {
+    el._ttPlayerLink = null;
+    if (el._ttLinkStatus) el._ttLinkStatus.textContent = "氏名・所属が変わりました。候補を確認してください。";
+    return null;
+  }
+  return link;
+}
+function ttPlayerLinkPick(inp, it) {
+  var el = ttPlayerNameEl(inp);
+  if (!el || !it.player_id) return;
+  el._ttPlayerLink = { player_id: it.player_id, player_no: it.player_no || "", name: ttSugQuery(el).trim(), team: it.team || "", entryTeam: ttSugTeamOf(el) };
+  if (el._ttLinkStatus) el._ttLinkStatus.textContent = "選択済み: " + it.name + " / " + (it.team || "所属未登録") + " / 選手ID " + (it.player_no || "番号未設定");
+  if (el._ttLinkNumber) el._ttLinkNumber.value = it.player_no || "";
+}
+function ttPlayerLinksSync() {
+  if (typeof TT_SUG === "undefined" || !TT_SUG || !TT_SUG.players) return;
+  document.querySelectorAll('.entry-row input[name]').forEach(function (el) {
+    if (!/^ev\\d+_(?:p\\d+_name|pair\\d+_n[12]|team\\d+_m\\d+)$/.test(el.name)) return;
+    ttPlayerLinkValue(el);
+    if (el._ttLinkStatus) return;
+    var scope = el.closest(".entry-row"), parts = scope.querySelectorAll('[data-join="' + el.name + '"]');
+    var anchor = parts.length ? parts[parts.length - 1].parentNode : el;
+    var wrap = document.createElement("div"); wrap.className = "tt-player-link";
+    var tools = document.createElement("div"); tools.className = "tt-player-link__tools";
+    var no = document.createElement("input"); no.type = "text"; no.inputMode = "numeric"; no.maxLength = 6;
+    no.placeholder = "6桁ID（任意）"; no.setAttribute("aria-label", "選手ID（6桁・任意）");
+    var search = document.createElement("button"); search.type = "button"; search.textContent = "候補を確認";
+    var clear = document.createElement("button"); clear.type = "button"; clear.textContent = "紐付けを解除";
+    var status = document.createElement("div"); status.className = "tt-player-link__status"; status.setAttribute("role", "status");
+    status.textContent = "氏名・所属・選手IDを確かめて候補を選択してください。不明な方は空欄で申し込めます。";
+    el._ttLinkStatus = status; el._ttLinkNumber = no;
+    no.addEventListener("input", function () { el._ttPlayerLink = null; status.textContent = "「候補を確認」を押し、ご本人の候補を選んでください。"; });
+    search.addEventListener("click", function () {
+      var q = no.value.trim() || ttSugQuery(el).trim();
+      if (no.value && !/^\\d{6}$/.test(no.value)) { status.textContent = "選手IDは先頭の0を含めた6桁で入力してください。"; return; }
+      if ([...q.replace(/[\\s　]+/g, "")].length < 2) { status.textContent = "氏名を2文字以上、または6桁の選手IDを入力してください。"; return; }
+      var input = parts[0] || el;
+      if (input.type !== "hidden") input.focus();
+      ttSugRequest(input, "player", q);
+    });
+    clear.addEventListener("click", function () { el._ttPlayerLink = null; no.value = ""; status.textContent = "選手IDの紐付けを解除しました。氏名・所属はそのまま申し込めます。"; });
+    tools.appendChild(no); tools.appendChild(search); tools.appendChild(clear);
+    wrap.appendChild(tools); wrap.appendChild(status); anchor.insertAdjacentElement("afterend", wrap);
+  });
+}
 function ttSugClose() {
+  TT_SUG.seq++;
+  clearTimeout(TT_SUG.timer);
   if (TT_SUG.box) TT_SUG.box.style.display = "none";
   TT_SUG.items = []; TT_SUG.idx = -1;
 }
 function ttSugRender(inp, kind, items) {
-  if (!items.length) return ttSugClose();
+  if (!items.length) {
+    var emptyEl = ttPlayerNameEl(inp);
+    if (kind === "player" && emptyEl && emptyEl._ttLinkStatus) emptyEl._ttLinkStatus.textContent = "候補が見つかりません。氏名・所属を確認するか、選手IDなしで申し込んでください。";
+    return ttSugClose();
+  }
   if (!TT_SUG.box) {
     TT_SUG.box = document.createElement("div");
     TT_SUG.box.className = "tt-suggest";
@@ -3295,7 +3393,15 @@ function ttSugRender(inp, kind, items) {
     var main = document.createElement("span");
     main.textContent = kind === "team" ? it : it.name;
     b.appendChild(main);
-    if (kind === "player" && (it.furigana || it.team)) { var s = document.createElement("small"); s.textContent = [it.furigana, it.team].filter(Boolean).join("  "); b.appendChild(s); }
+    if (kind === "player") {
+      // ふりがな・所属・選手IDを1かたまりずつ別の語にして、折り返しは「かたまりの間」だけにする(語の途中で切れない)
+      var s = document.createElement("small");
+      [it.furigana, it.team, "選手ID " + (it.player_no || "番号未設定")].filter(Boolean).forEach(function (t) {
+        var sp = document.createElement("span"); sp.textContent = t; s.appendChild(sp);
+      });
+      b.appendChild(s);
+    }
+    b.addEventListener("click", function () { if (TT_SUG.items[i] === it) ttSugPick(i); });
     b.addEventListener("mousedown", function (e) { e.preventDefault(); ttSugPick(i); });
     b.addEventListener("touchstart", function (e) { e.preventDefault(); ttSugPick(i); }, { passive: false });
     box.appendChild(b);
@@ -3303,7 +3409,7 @@ function ttSugRender(inp, kind, items) {
   var r = inp.getBoundingClientRect();
   box.style.left = (window.scrollX + r.left) + "px";
   box.style.top = (window.scrollY + r.bottom + 2) + "px";
-  box.style.width = Math.max(220, r.width) + "px";
+  box.style.width = Math.min(Math.max(220, r.width), window.innerWidth - r.left - 12) + "px";
   box.style.display = "block";
   TT_SUG.cur = { inp: inp, kind: kind };
   TT_SUG.items = items; TT_SUG.idx = -1;
@@ -3348,10 +3454,12 @@ function ttSugPick(i) {
       if (f) ttSugSet(f, it.furigana);
     }
   }
+  ttPlayerLinkPick(inp, it);
   ttSugClose();
 }
-function ttSugRequest(inp, kind) {
-  var q = ttSugQuery(inp).trim();
+function ttSugRequest(inp, kind, query) {
+  clearTimeout(TT_SUG.blurTimer);
+  var q = query || ttSugQuery(inp).trim();
   var minLen = kind === "team" ? 1 : 2;
   if ([...q.replace(/[\\s　]+/g, "")].length < minLen) return ttSugClose();
   if (kind === "player" && !TT_SUG.players) return;
@@ -3372,6 +3480,7 @@ function ttSugRequest(inp, kind) {
 try {
   document.getElementById("entryForm").addEventListener("input", function (e) {
     var inp = e.target, kind = ttSugKind(inp);
+    ttSugClose();
     if (!kind) return;
     clearTimeout(TT_SUG.timer);
     TT_SUG.timer = setTimeout(function () { ttSugRequest(inp, kind); }, 250);
@@ -3386,7 +3495,16 @@ try {
       e.preventDefault(); ttSugPick(TT_SUG.idx);
     } else if (e.key === "Escape") { ttSugClose(); }
   });
-  document.getElementById("entryForm").addEventListener("focusout", function () { setTimeout(ttSugClose, 150); });
+  document.getElementById("entryForm").addEventListener("focusout", function () {
+    clearTimeout(TT_SUG.blurTimer);
+    TT_SUG.blurTimer = setTimeout(function () {
+      if (ttSugKind(document.activeElement) || (TT_SUG.cur && document.activeElement === TT_SUG.cur.inp) || (TT_SUG.box && TT_SUG.box.contains(document.activeElement))) return;
+      ttSugClose();
+    }, 150);
+  });
+  document.getElementById("entryForm").addEventListener("focusin", function (e) {
+    if (TT_SUG.cur && e.target !== TT_SUG.cur.inp) ttSugClose();
+  });
   window.addEventListener("resize", ttSugClose);   // 位置は文書座標で置くので、スクロールでは閉じない
   ttSugFetchTicket();
 } catch (e) { /* 候補なしで続行 */ }
