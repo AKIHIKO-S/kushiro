@@ -114,6 +114,7 @@
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
         s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openOwnerPanel(); } }, "システム管理（オーナー）") : null,
+        s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openSettings(); } }, "管理設定") : null,
         h("button", { class: "ed-btn ed-btn--danger", type: "button", onclick: () => app().logout() }, "ログアウト")),
     ]);
   }
@@ -373,9 +374,11 @@
     // 選手DBの公開ページ。公開前は、ログイン中の運営だけが開ける(確認用)。一般公開の切り替えはオーナーだけ
     const pubItems = [item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/viewer#search", "_blank", "noopener"))]
       .concat(s && s.owner ? [item("選手DBの一般公開", "公開する・非公開にもどす(オーナーのみ・押す前に確認が出ます)", () => app().openPublicPlayersPanel())] : []);
+    // 管理設定(メール送信のテスト・公開URL・ロゴ・印鑑)。オーナーだけに出す
+    const setItems = s && s.owner ? [item("管理設定", "メール送信のテスト・公開URL・ロゴ・印鑑", () => app().openSettings())] : [];
     const items = isFull()
-      ? pubItems.concat([item("システム管理（オーナー）", "バックアップ・運営アカウント・選手登録台帳との統合", () => app().openOwnerPanel())])
-      : pubItems.concat([
+      ? pubItems.concat(setItems).concat([item("システム管理（オーナー）", "バックアップ・運営アカウント・選手登録台帳との統合", () => app().openOwnerPanel())])
+      : pubItems.concat(setItems).concat([
         item("選手の名寄せ", "選手データベースで、同じ人の登録をまとめる・所属を整える", go("players")),
         item("データの書き出し・取り込み", "Excel・CSVの書き出しと、名簿の取り込み", go("import")),
         item("外部の申込フォーム", "他団体・外部大会の申込フォームへのリンク一覧", go("external-forms")),
