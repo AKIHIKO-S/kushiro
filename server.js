@@ -1786,6 +1786,16 @@ app.post("/api/players/branches-by-team", requireAdmin, backupBeforeBulk, (req, 
   if (r.error) return res.status(400).json(r);
   res.json(withBackup(req, r));
 });
+// 申込フォームのふりがなを選手DBへ登録(運営): 照合プレビュー → 適用。補完は空欄だけ、上書きは食い違い行の個別指定だけ。
+// 適用の直前に自動バックアップ。監査には件数と担当コードだけ(氏名・ふりがなは残さない)。
+app.post("/api/players/entry-furigana/preview", requireAdmin, (req, res) => {
+  res.json(db.previewEntryFurigana());
+});
+app.post("/api/players/entry-furigana/apply", requireAdmin, backupBeforeBulk, (req, res) => {
+  const r = db.applyEntryFurigana((req.body || {}).changes);
+  auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
+  res.json(withBackup(req, r));
+});
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
 app.post("/api/players/infer-furigana", requireAdmin, (req, res) => {
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));

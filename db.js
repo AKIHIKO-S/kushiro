@@ -2431,6 +2431,9 @@ function _normFuri(s) {
   return t;
 }
 
+// 申込フォームのふりがなを選手DBへ登録する照合・登録(lib/entry-furigana.js。規則はそちらの冒頭)
+const _entryFurigana = require("./lib/entry-furigana").create({ sqlite, foldName: _foldNameVariants, normName: _normName, normFuri: _normFuri });
+
 // 漢字一字の差を候補抽出にだけ使う。別候補を連結して一括統合しない。
 function _hanNameMasks(name) {
   const chars = [..._playerNameKey(name)];
@@ -15975,6 +15978,7 @@ try {
 } catch (e) { console.error("bracket_sheets migration error:", e.message); }
 
 module.exports = {
+  previewEntryFurigana: _entryFurigana.preview, applyEntryFurigana: _entryFurigana.apply,
   bulkRenameTeams, tournamentLabel, setTournamentPlayersBranch, teamsMissingBranches, setBranchesByTeam,
   // 審判結果入力 (テスト環境付き)
   setRefereeToken, setRefereeInputEnabled, getRefereeConfig,

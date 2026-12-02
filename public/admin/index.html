@@ -1514,6 +1514,7 @@ html body .toast { z-index: 100001; }
  <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openTidyDialog()" title="所属(学校名)からカテゴリを判定し、支部名を正規化。変更内容をプレビューで確認してから一括適用します">支部・カテゴリを整える</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openInferDialog()" title="空欄の支部を同じ所属の選手から、空欄のふりがなを名字辞書から推測して補完(プレビュー確認あり)">空欄を推測で補完</button>
+ <button class="btn btn-sm btn-ghost" onclick="A.openEntryFuriganaDialog()" title="申込フォームに入力されたふりがなを、氏名(漢字)が同じ選手のふりがなとして登録(選手DBにふりがながある人は変えません。個別・一括)">申込のふりがなを登録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openTeamBranchDialog()">チームごとに支部を登録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openRenameTeamDialog()" title="所属名の表記ゆれを一括で統一(例: 鳥取中学 → 鳥取中学校)。対象件数を確認してから適用します">所属名を統一</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openBulkRenameTeamsDialog()" title="変更前・変更後の一覧(CSV/Excel)を読み込み、所属名をまとめて統一します(オーナーのみ)。内容を確認してから適用します">所属名を一覧で一括統一</button>
@@ -8515,6 +8516,117 @@ const A = {
      h("div", { className: "flex gap-2", style: { alignItems: "center" } }, applyBtn,
        h("button", { className: "btn btn-ghost", style: { marginLeft: "auto" },
          onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる")));
+ },
+
+ // 申込フォームに入力されたふりがなを、選手DBへ登録する(2026-12-02 オーナー指示)。
+ // 照合は氏名(漢字)が一致する選手だけ。補完は選手DBのふりがなが空の人だけで、すでにある人は上書きしない
+ // (食い違いは別に出して、行ごとに上書きを選ぶ)。同姓同名・読みが複数のものは一括から外し、個別に選ぶ。
+ // 一括は「プレビュー → 確認 → 適用」。適用の直前に自動バックアップ。
+ async openEntryFuriganaDialog() {
+   let pv;
+   try { pv = await api.post("/api/players/entry-furigana/preview", {}); }
+   catch (e) { return toast("照合に失敗: " + e.message, "err"); }
+   if (!pv || pv.error) return toast((pv && pv.error) || "照合に失敗しました", "err");
+   const c = pv.counts || {};
+   const fills = pv.fill || [], conflicts = pv.conflict || [], multis = pv.multi_reading || [], ambs = pv.ambiguous || [];
+   const body = h("div", {});
+   const close = () => document.querySelector(".modal-bg")?.remove();
+   const sum = (txt, strong) => h("span", { style: { fontWeight: strong ? 800 : 500, marginRight: "14px", whiteSpace: "nowrap" } }, txt);
+   body.appendChild(h("div", { className: "text-sm", style: { lineHeight: "1.9", marginBottom: "10px" } },
+     h("div", { className: "text-sub", style: { marginBottom: "4px" } },
+       "申込フォームのふりがなを、氏名(漢字)が同じ選手のふりがなとして登録します。選手DBにふりがながある人は変えません。"),
+     sum("登録される " + (c.fill || 0) + "件", true), sum("食い違い " + (c.conflict || 0) + "件"),
+     sum("対象外(同姓同名・読みが複数) " + ((c.ambiguous || 0) + (c.multi_reading || 0)) + "件"),
+     sum("すでに一致 " + (c.match || 0) + "件"), sum("選手DBに該当なし " + (c.no_player || 0) + "件"),
+     c.invalid ? sum("ひらがなにできない読み " + c.invalid + "件") : null));
+   const head = (title, n, extra) => h("div", { style: { display: "flex", alignItems: "baseline", gap: "10px",
+     borderBottom: "2px solid #1c1917", paddingBottom: "3px", margin: "14px 0 6px" } },
+     h("span", { style: { fontWeight: 800, fontSize: "13px" } }, title + "(" + n + "件)"), extra || null);
+   const rowStyle = { display: "flex", gap: "8px", alignItems: "baseline", flexWrap: "wrap", padding: "5px 2px", borderBottom: "1px dashed #e2e0db", fontSize: "12.5px" };
+   const nameSpan = (r) => h("span", { style: { fontWeight: 700, minWidth: "96px" } }, r.name);
+   const teamSpan = (r) => h("span", { className: "text-sub", style: { minWidth: "80px" } }, r.team || "(所属なし)");
+   const done = async (r, title) => {
+     close(); await A.reload();
+     A.showBulkResult({ title, summary: `登録${(r && r.updated) || 0}件・上書き${(r && r.overwritten) || 0}件・見送り${(r && r.skipped) || 0}件。`,
+       check: "「選手」の一覧で、ふりがなを登録した人を確かめてください。", backup: r && r.backup });
+   };
+   const send = async (changes, title) => {
+     try { await done(await api.post("/api/players/entry-furigana/apply", { changes }), title); }
+     catch (e) { toast("登録に失敗: " + e.message, "err"); }
+   };
+   // 1) 一括で補完できる
+   const fillRows = [];
+   const applyAll = h("button", { type: "button", className: "btn", disabled: fills.length ? null : "" }, fills.length ? "チェックした行をまとめて登録" : "登録できる行なし");
+   body.appendChild(head("補完できる(選手DBのふりがなが空)", fills.length));
+   if (!fills.length) body.appendChild(h("div", { className: "text-sm text-sub" }, "まとめて登録できる行はありません。"));
+   else {
+     const allCb = h("input", { type: "checkbox", checked: "" });
+     body.lastChild.appendChild(h("label", { style: { fontSize: "11.5px", color: "var(--sub)", marginLeft: "auto", cursor: "pointer" } }, allCb, " すべて"));
+     const list = h("div", { style: { maxHeight: "240px", overflowY: "auto" } });
+     fills.forEach(r => {
+       const cb = h("input", { type: "checkbox", checked: "" }); fillRows.push({ r, cb });
+       list.appendChild(h("label", { style: { ...rowStyle, cursor: "pointer" } }, cb, nameSpan(r), teamSpan(r),
+         h("span", {}, "ふりがな→ "), h("span", { style: { fontWeight: 700, color: "#c01526" } }, r.to)));
+     });
+     allCb.addEventListener("change", () => fillRows.forEach(x => { x.cb.checked = allCb.checked; }));
+     body.appendChild(list);
+   }
+   // 2) 読みが複数ある(個別)
+   if (multis.length) {
+     body.appendChild(head("申込どうしで読みが違う・個別に選ぶ", multis.length));
+     multis.forEach(r => {
+       const grp = "mr_" + r.player_id; let pick = r.variants[0].to;
+       const radios = r.variants.map((v, i) => h("label", { style: { cursor: "pointer", marginRight: "8px" } },
+         h("input", { type: "radio", name: grp, checked: i === 0 ? "" : null, onChange: () => { pick = v.to; } }), " " + v.to + "(" + v.n + "件)"));
+       body.appendChild(h("div", { style: rowStyle }, nameSpan(r), teamSpan(r), ...radios,
+         h("button", { type: "button", className: "btn btn-sm", style: { marginLeft: "auto" }, onClick: () => send([{ player_id: r.player_id, to: pick }], "ふりがなを登録しました") }, "この読みで登録")));
+     });
+   }
+   // 3) 同姓同名(個別)
+   if (ambs.length) {
+     body.appendChild(head("同姓同名・個別に選ぶ(まとめては登録しません)", ambs.length));
+     ambs.forEach((a, ai) => {
+       let pid = "", to = a.variants[0].to;
+       const pr = a.players.map(p => h("label", { style: { cursor: "pointer", marginRight: "10px" } },
+         h("input", { type: "radio", name: "ap_" + ai, onChange: () => { pid = p.player_id; } }),
+         " " + (p.team || "所属なし") + (p.current ? "(登録済み: " + p.current + ")" : "(ふりがな未登録)")));
+       const vr = a.variants.map((v, i) => h("label", { style: { cursor: "pointer", marginRight: "8px" } },
+         h("input", { type: "radio", name: "av_" + ai, checked: i === 0 ? "" : null, onChange: () => { to = v.to; } }), " " + v.to));
+       body.appendChild(h("div", { style: rowStyle }, h("span", { style: { fontWeight: 700, minWidth: "96px" } }, a.name),
+         h("span", {}, "どの選手: "), ...pr, h("span", {}, " 読み: "), ...vr,
+         h("button", { type: "button", className: "btn btn-sm", style: { marginLeft: "auto" }, onClick: () => {
+           if (!pid) return toast("どの選手かを選んでください", "err");
+           send([{ player_id: pid, to }], "ふりがなを登録しました"); } }, "登録")));
+     });
+   }
+   // 4) 食い違い(個別・上書きは明示)
+   if (conflicts.length) {
+     body.appendChild(head("食い違い・自動では上書きしません", conflicts.length));
+     conflicts.forEach(r => {
+       body.appendChild(h("div", { style: rowStyle }, nameSpan(r), teamSpan(r),
+         h("span", {}, "選手DB: "), h("b", {}, r.current),
+         ...r.variants.map(v => h("span", { style: { whiteSpace: "nowrap" } }, h("span", { className: "text-sub" }, " / 申込: "), h("b", {}, v.to),
+           h("button", { type: "button", className: "btn btn-sm btn-ghost", style: { marginLeft: "6px" },
+             onClick: () => send([{ player_id: r.player_id, to: v.to, overwrite: true }], "ふりがなを上書きしました") }, "この読みに上書き")))));
+     });
+   }
+   // 一括適用: 確認のひと手間(同じ画面で「はい」を押すまで実行しない)
+   const confirmBox = h("div", { style: { display: "none", marginTop: "12px", padding: "10px", background: "#faf7f2", border: "1px solid #e2e0db" } });
+   applyAll.addEventListener("click", () => {
+     const sel = fillRows.filter(x => x.cb.checked);
+     if (!sel.length) return toast("登録する行がありません(チェックを付けてください)", "err");
+     confirmBox.style.display = "block"; clear(confirmBox);
+     confirmBox.appendChild(h("div", { style: { fontWeight: 700, marginBottom: "8px" } },
+       `${sel.length}件のふりがなを選手DBへ登録します。実行前に自動でバックアップを取ります。よろしいですか?`));
+     confirmBox.appendChild(h("div", { className: "flex gap-2" },
+       h("button", { type: "button", className: "btn", onClick: (ev) => { ev.target.disabled = true;
+         send(sel.map(x => ({ player_id: x.r.player_id, to: x.r.to })), "ふりがなを登録しました"); } }, "はい、登録する"),
+       h("button", { type: "button", className: "btn btn-ghost", onClick: () => { confirmBox.style.display = "none"; } }, "戻る")));
+   });
+   body.appendChild(confirmBox);
+   openModal("申込のふりがなを選手DBへ登録", body,
+     h("div", { className: "flex gap-2", style: { alignItems: "center" } }, applyAll,
+       h("button", { className: "btn btn-ghost", style: { marginLeft: "auto" }, onClick: close }, "閉じる")));
  },
 
  async openTeamBranchDialog() {

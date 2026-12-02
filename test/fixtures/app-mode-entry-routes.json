@@ -126,6 +126,8 @@
  "POST /api/players/apply-fill",
  "POST /api/players/branches-by-team",
  "POST /api/players/cleanup-invalid",
+ "POST /api/players/entry-furigana/apply",
+ "POST /api/players/entry-furigana/preview",
  "POST /api/players/infer-branches",
  "POST /api/players/infer-furigana",
  "POST /api/players/normalize-branches",
