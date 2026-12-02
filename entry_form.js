@@ -1395,19 +1395,17 @@ function buildEntryFormHTML(tournament, events, opts) {
     body.one .form-header { margin-left: -32px !important; margin-right: -32px !important; padding-left: 32px !important; padding-right: 32px !important; }
     body.one .one-a .form-row { grid-template-columns: 1fr !important; }
   }
-  /* Excelは控えめに: 折りたたみ・小さい文字・枠なし。直接入力のほうが先に目に入る */
-  body.one .xl-import { margin: 0 0 16px !important; padding: 0 !important; background: none !important; border: 0 !important; box-shadow: none !important; }
-  body.one .xl-fold > summary { cursor: pointer; font-size: 13.5px; font-weight: 700; color: var(--st-mute); min-height: 44px; display: flex; align-items: center; padding: 0 2px; list-style: none; }
-  body.one .xl-fold > summary::-webkit-details-marker { display: none; }
-  body.one .xl-fold > summary:before { content: "+"; display: inline-block; width: 1.2em; font-weight: 800; }
-  body.one .xl-fold[open] > summary:before { content: "-"; }
-  body.one .xl-fold > summary:hover { color: var(--st-navy); text-decoration: underline; }
-  body.one .xl-fold h2 { display: none; }
-  body.one .xl-fold { border-top: 1px solid var(--st-line); }
-  body.one .xl-import .xl-lead, body.one .xl-import .xl-note { font-size: 12.5px; color: var(--st-mute); }
-  body.one .xl-import .xl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-  body.one .xl-import .xl-btn, body.one .xl-import .xl-btn.primary { min-height: 44px; padding: 0 14px; border-radius: 4px; font-size: 13.5px; background: #fff; color: var(--st-navy); border: 1px solid var(--st-line); font-weight: 700; }
-  body.one .xl-import .xl-btn:hover { background: var(--st-sky); border-color: var(--st-navy); }
+  /* Excelは控えめに: 「申込済みの方」ボタンの横の小さなエリア。375pxでは下に折り返す */
+  body.one .one-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin: 18px 0 6px; }
+  body.one .one-top > p { margin: 0; }
+  body.one .one-top .st-link { margin: 0; }
+  body.one .xl-import { margin: 0 !important; padding: 8px 12px !important; background: var(--st-white) !important; border: 1px solid var(--st-line) !important; border-radius: 4px !important; box-shadow: none !important; flex: 1 1 280px; min-width: 0; }
+  body.one .xl-import h2, body.one .xl-import .xl-lead { display: none; }
+  body.one .xl-label { font-size: 12.5px; font-weight: 700; color: var(--st-mute); margin: 0 0 6px; }
+  body.one .xl-import .xl-note { font-size: 12px; color: var(--st-mute); margin: 6px 0 0; line-height: 1.6; }
+  body.one .xl-import .xl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+  body.one .xl-import .xl-btn, body.one .xl-import .xl-btn.primary { min-height: 44px; padding: 0 12px; border-radius: 4px; font-size: 13.5px; background: #fff; color: var(--st-navy); border: 1px solid var(--st-navy); font-weight: 700; white-space: nowrap; }
+  body.one .xl-import .xl-btn:hover { background: var(--st-sky); }
   body.one .fh { font-size: 12.5px; line-height: 1.55; color: var(--st-mute); margin: 4px 0 6px; font-weight: 500; }
   body.one input[type=text], body.one input[type=tel], body.one input[type=email], body.one input[type=number],
   body.one input[type=date], body.one textarea, body.one select {
@@ -2656,16 +2654,22 @@ function ttOneBuild() {
   var b = document.createElement("div"); b.className = "one-b";
   wrap.appendChild(a); wrap.appendChild(b);
   form.insertBefore(wrap, form.firstChild);
-  // 直接入力が主役。Excelは連絡先の下に、折りたたんだ控えめな入口として置く(テンプレートと読み込みは残す)
+  // 直接入力が主役。Excelは「申込済みの方: 申込番号で追加・修正する」ボタンの横に、小さな専用エリアとして置く
+  // (テンプレートのダウンロードと読み込み。機能・ID は従来のまま)
   if (contact) a.appendChild(contact);
-  if (xl) {
-    var fold = document.createElement("details");
-    fold.className = "xl-fold";
-    var sm = document.createElement("summary");
-    sm.textContent = "人数が多いとき: Excelで入力する";
-    fold.appendChild(sm);
-    while (xl.firstChild) fold.appendChild(xl.firstChild);
-    xl.appendChild(fold);
+  var editLink = document.querySelector("a.st-link");
+  var editP = editLink ? editLink.closest("p") : null;
+  if (xl && editP && editP.parentNode) {
+    var top = document.createElement("div");
+    top.className = "one-top";
+    editP.parentNode.insertBefore(top, editP);
+    top.appendChild(editP);
+    var lb = document.createElement("div");
+    lb.className = "xl-label";
+    lb.textContent = "人数が多いとき: Excelで入力";
+    xl.insertBefore(lb, xl.firstChild);
+    top.appendChild(xl);
+  } else if (xl) {
     a.appendChild(xl);
   }
   secs.forEach(function (sec) { if (sec !== contact) b.appendChild(sec); });
