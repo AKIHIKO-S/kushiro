@@ -2,9 +2,9 @@
 //
 // 守らせる不変条件:
 //   ① チーム名の候補は、登録チームと選手DBの所属から前方一致→部分一致の順で返る
-//   ② 選手名の候補は氏名・ふりがな・所属だけ(学年・生年月日などを返さない)。2文字未満は返さない。最大5件
+//   ② 選手名の候補は氏名・ふりがな・所属・選手IDだけ(学年・生年月日などを返さない)。2文字未満は返さない。最大5件
 //   ③ 所属は並べ替えのヒントにだけ使い、絞り込まない(別のチームで出場する人も候補に出る)
-//   ④ 統合済みの選手は出ない。同じ氏名・ふりがな・所属は1件にまとめる(所属が違う同姓同名は別々に出る)
+//   ④ 統合済みの選手は出ない。同じ氏名・ふりがな・所属でも別IDは保持する(所属が違う同姓同名は別々に出る)
 //   ⑤ チケットは大会ごと・期限つき・回数つき。改ざん・別の大会・使い切りは通らない
 //   ⑥ 大会のスイッチは標準OFFで、保存できる
 //   ⑦ 申込フォームのHTMLが、候補の部品を含み、全スクリプトが構文として読める
@@ -40,12 +40,12 @@ test("① チーム名の候補: 前方一致が先、部分一致が後。空�
   assert.ok(inc.includes("鶴居クラブ"), "部分一致も出る: " + JSON.stringify(inc));
 });
 
-test("② 選手名の候補は氏名・ふりがな・所属だけ。2文字未満は返さない", () => {
+test("② 選手名の候補は氏名・ふりがな・所属・選手IDだけ。2文字未満は返さない", () => {
   _flush();
   assert.deepStrictEqual(db.suggestPlayers("釧", ""), [], "1文字は返さない");
   const r = db.suggestPlayers("釧路", "");
   assert.ok(r.length >= 3, JSON.stringify(r));
-  r.forEach(x => assert.deepStrictEqual(Object.keys(x).sort(), ["furigana", "name", "team"], "氏名・ふりがな・所属以外は返さない"));
+  r.forEach(x => assert.deepStrictEqual(Object.keys(x).sort(), ["furigana", "name", "player_id", "player_no", "team"], "氏名・ふりがな・所属・選手ID以外は返さない"));
   const byKana = db.suggestPlayers("くしろ", "");
   assert.ok(byKana.some(x => x.name === "釧路 太郎"), "ふりがなでも探せる");
   const kata = db.suggestPlayers("クシロ", "");
@@ -60,13 +60,13 @@ test("③ 所属は並べ替えのヒントだけ。絞り込まない", () => {
   assert.ok(r.some(x => x.name === "釧路 太郎") && r.some(x => x.name === "釧路 次郎"), "別のチームの人も出る");
 });
 
-test("④ 統合済みは出ない。同じ氏名・ふりがな・所属は1件にまとめ、所属が違う同姓同名は別々に出る", () => {
+test("④ 統合済みは出ない。同じ氏名・ふりがな・所属でも別IDなら別々に出る", () => {
   _flush();
   const same = db.suggestPlayers("同名", "");
   assert.deepStrictEqual(same.map(x => x.team).sort(), ["A卓球クラブ", "B卓球クラブ"], "所属が違えば2件: " + JSON.stringify(same));
   db.createPlayer({ name: "同名 太郎", furigana: "どうめい たろう", team: "A卓球クラブ" });
   _flush();
-  assert.strictEqual(db.suggestPlayers("同名", "").length, 2, "同じ所属の重複は1件にまとめる");
+  assert.strictEqual(db.suggestPlayers("同名", "").length, 3, "同じ所属でも別IDは選び分ける");
   const p = db.createPlayer({ name: "統合 済", furigana: "とうごう すみ", team: "X" });
   db.mergePlayers ? null : null;
   require("better-sqlite3")(process.env.DB_PATH).prepare("UPDATE players SET merged_into=? WHERE id=?").run("someone", p.id);

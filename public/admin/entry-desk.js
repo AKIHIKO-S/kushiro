@@ -87,7 +87,8 @@
          h("a", { href: "/viewer", target: "_blank", rel: "noopener" }, "観戦画面"),
          h("a", { href: "#more", "aria-current": active === "more" ? "page" : null }, "その他")]
       : [h("a", { href: "#list", "aria-current": active === "list" ? "page" : null }, "大会"),
-         h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付")];
+         h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付"),
+         h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計")];
     return h("header", { class: "ed-top" },
       h("a", { class: "ed-top__brand", href: "#list" },
         h("img", { class: "ed-top__logo", src: "/shared/assets/ktta-logo-256.png", alt: "" }),
@@ -1007,6 +1008,8 @@
     const parts = String(hash || "").replace(/^#/, "").split("/");
     const type = parts[0], id = parts[1];
     closeSheet(); closeDrawer(true);
+    if (root.EntryStatistics) root.EntryStatistics.stop();
+    if (type === "statistics") { showStatistics(id ? decodeURIComponent(id) : store.get("ktta.desk.last")); return true; }
     if (type === "list" || type === "" || type === "tournaments") { showList(); return true; }
     if (isFull()) {
       // 大会運営モード(ベータ版): 大会のページだけここで持つ。進行・選手DB・監督は既存の画面へ進む
@@ -1026,5 +1029,10 @@
     return false;
   }
 
-  root.EntryDesk = { route, hide, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : null), shortEventName };
+  function showStatistics(tid) {
+    S.view = "statistics"; S.tid = tid || "";
+    frame("statistics", root.EntryStatistics.mount({ tournamentId: S.tid }));
+  }
+
+  root.EntryDesk = { route, hide, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName };
 })(typeof window !== "undefined" ? window : globalThis);

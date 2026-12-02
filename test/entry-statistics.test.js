@@ -1,0 +1,60 @@
+// 合成データで、申込枠・実人数・参加費の粒度と修正の楽観ロックを検証する。
+process.env.DB_PATH = (process.env.TEST_TMP || '/tmp') + '/ktta_entry_stats_' + process.pid + '.db';
+const {test,after}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');
+const db=require('../db');const stats=require('../lib/entry-statistics');
+after(()=>{for(const x of['','-wal','-shm'])try{fs.rmSync(process.env.DB_PATH+x,{force:true});}catch(_){}});
+const EV=[{name:'男子シングルス',type:'singles',fee:700},{name:'男子ダブルス',type:'doubles',fee:1400}];
+function setup(year){const t=db.createTournament({name:'統計合成大会'+year,date:year+'-10-10'});db.updateEntrySettings(t.id,{entries_open:1,event_config:EV});return t;}
+function person(n){return db.createPlayer({name:'架空 '+n,team:'統計クラブ',furigana:'かくう'});}
+function entry(t,p,opts={}){return db.createEntrant({tournament_id:t.id,event:EV[0].name,name:p.name,team:p.team,player_id:p.id,status:'confirmed',fee:700,applied_at:t.date+'T10:00:00+09:00',...opts});}
+function settings(t,extra={}){return stats.saveSettings(db,t.id,{series_key:'統計テスト',data_status:'complete',...extra});}
+test('実人数は選手IDで重複排除。複と単の参加費は各枠で1回、取消は除外',()=>{
+ const t=setup(2024),a=person('統計一'),b=person('統計二');entry(t,a);entry(t,a,{event:EV[1].name,is_doubles:1,partner_name:b.name,partner_team:b.team,partner_player_id:b.id,fee:1400});entry(t,b,{status:'cancelled'});
+ const r=stats.buildStatistics(db,t.id);assert.equal(r.selected.entries,2);assert.equal(r.selected.unique_players,2);assert.equal(r.selected.person_slots,3);assert.equal(r.selected.known_fee,2100);assert.ok(!r.selected.comparable);assert.equal(r.comparisons.unique_players.delta,null);
+ assert.ok(r.people.every(p=>!('fee'in p)&&!('contact_email'in p)));assert.equal(r.selected.unmatched_players,0);
+});
+test('金額不明を0とせず、実ID未照合も実人数を確定させない',()=>{
+ const t=setup(2024),p=person('統計三');entry(t,p,{player_id:null,event:'料金未設定',fee:0});const r=stats.buildStatistics(db,t.id);assert.equal(r.selected.unique_players,null);assert.equal(r.selected.unmatched_players,1);assert.equal(r.selected.unknown_fee_entries,1);assert.equal(r.selected.known_fee,0);
+});
+test('同一シリーズ・原本確認済み・締切後だけを前年比と最高値に含める',()=>{
+ const a=setup(2024),b=setup(2025),p=person('統計四');entry(a,p);entry(b,p);entry(b,person('統計五'));settings(a);assert.equal(settings(b,{previous_tournament_id:a.id}).ok,true);
+ const r=stats.buildStatistics(db,b.id);assert.equal(r.selected.closed,true);assert.equal(r.comparisons.unique_players.delta,1);assert.equal(r.comparisons.unique_players.rate,1);assert.equal(r.records.unique_players.value,2);
+ stats.saveSettings(db,a.id,{data_status:'results_only'});const q=stats.buildStatistics(db,b.id);assert.match(q.comparisons.unique_players.reason,/全件確認/);
+ assert.equal(stats.saveSettings(db,a.id,{previous_tournament_id:b.id}).status,400);
+});
+test('実申込日をJSTの受付経過日で月跨ぎ累積。日付未確認は比較不可',()=>{
+ const t=setup(2025),p=person('統計六');entry(t,p,{applied_at:'2025-09-30 23:59:00'});entry(t,p,{applied_at:'2025-10-01 00:00:00'});settings(t,{series_key:'cumulative-only',registration_start:'2025-09-30',dates_verified:true});
+ const r=stats.buildStatistics(db,t.id);assert.equal(r.cumulative.available,true);const days=r.cumulative.series.find(s=>s.tournament_id===t.id).days;assert.equal(days[0].entries,1);assert.equal(days[1].entries,2);assert.equal(days[1].unique_players,1);
+ stats.saveSettings(db,t.id,{dates_verified:false});assert.equal(stats.buildStatistics(db,t.id).cumulative.available,false);
+ assert.equal(stats.saveSettings(db,t.id,{registration_start:'2026-99-99'}).status,400);
+});
+test('画面/Excel修正はプレビューで書き込まず、全行版照合後に適用。別大会と古い版を拒否',()=>{
+ const t=setup(2024),other=setup(2025),p=person('統計七'),e=entry(t,p);let source=db.getEntryStatisticsSource(t.id);const row=source.entries.find(x=>x.id===e.id),changes=[{entrant_id:e.id,slot:'player',version:row.version,fields:{furigana:'とうけいしゅうせい',region:'釧路'}}];
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,changes,{preview:true}).preview,true);assert.notEqual(db.getEntrant(e.id).furigana,'とうけいしゅうせい');assert.equal(db.applyEntryStatisticsCorrections(other.id,changes).status,409);
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,changes).ok,true);assert.equal(db.getEntrant(e.id).region,'釧路');assert.equal(db.applyEntryStatisticsCorrections(t.id,changes).status,409);
+});
+test('同姓同名以外のID誤指定を拒否し、氏名修正時は既存IDを外す',()=>{
+ const t=setup(2024),p=person('統計八'),q=person('統計九'),e=entry(t,p);const row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{player_id:q.id}}]).status,400);
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{name:'架空 修正後'}}]).ok,true);assert.equal(db.getEntrant(e.id).player_id,null);
+});
+test('修正の途中に不正な枠があれば、先行の正常行も保存しない',()=>{
+ const t=setup(2024),p=person('統計十'),a=entry(t,p),b=entry(t,p),source=db.getEntryStatisticsSource(t.id);const rows=source.entries;const changes=[{entrant_id:a.id,slot:'player',version:rows.find(x=>x.id===a.id).version,fields:{region:'札幌'}},{entrant_id:b.id,slot:'partner',version:rows.find(x=>x.id===b.id).version,fields:{region:'札幌'}}];assert.equal(db.applyEntryStatisticsCorrections(t.id,changes).status,400);assert.notEqual(db.getEntrant(a.id).region,'札幌');
+});
+test('0円は手動で確認した値を保持し、ダブルス相方と団体メンバーを別枠で修正する',()=>{
+ const t=setup(2024),p=person('統計十一'),q=person('統計十二');const e=entry(t,p,{is_doubles:1,event:EV[1].name,partner_name:q.name,partner_team:q.team,partner_player_id:q.id,fee:1400});let row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'partner',version:row.version,fields:{furigana:'あいかた'}}]).ok,true);assert.equal(db.getEntrant(e.id).partner_furigana,'あいかた');
+ row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{fee:0}}]).ok,true);assert.equal(db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id).saved_fee,0);
+ const team=db.createEntrant({tournament_id:t.id,event:'団体戦',name:'統計A',team:'統計クラブ',team_members:[p.name,q.name],extra_json:JSON.stringify({members:[{name:p.name,player_id:p.id},{name:q.name,player_id:q.id}]})});row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===team.id);
+ assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:team.id,slot:'member:1',version:row.version,fields:{furigana:'めんばー'}}]).ok,true);assert.equal(JSON.parse(db.getEntrant(team.id).extra_json).members[1].furigana,'めんばー');assert.equal(JSON.parse(db.getEntrant(team.id).team_members)[0],p.name);
+});
+
+test('参加費を空欄へ戻す操作は0円の保存と区別する',()=>{const t=setup(2024),p=person('統計十三'),e=entry(t,p);const row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);assert.equal(db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{fee:null}}]).ok,true);assert.equal(db.getEntrant(e.id).fee,null);const next=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);assert.equal(next.saved_fee,null);assert.equal(next.estimated_fee,700);});
+test('混合ダブルスは両選手を実人数へ数え、未保存の参加費を支部修正で0円へ変えない',()=>{
+ const t=setup(2024),p=person('混合一'),q=person('混合二');db.updateEntrySettings(t.id,{event_config:[{name:'混合ダブルス',type:'mixed',fee:1400}]});const e=entry(t,p,{event:'混合ダブルス',is_doubles:1,partner_name:q.name,partner_team:q.team,partner_player_id:q.id,fee:1400});
+ assert.equal(stats.buildStatistics(db,t.id).selected.unique_players,2);let row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{fee:null}}]);row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{region:'釧路'}}]);assert.equal(db.getEntrant(e.id).fee,null);assert.equal(stats.buildStatistics(db,t.id).selected.known_fee,1400);
+});
+test('人物変更で古いlinked状態を解除し、明示リンクと大会当時の所属を同期する',()=>{
+ const t=setup(2024),p=person('照合一'),q=person('照合二'),e=entry(t,p);let row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{name:q.name,furigana:'しゅうせい'}}]);assert.equal(JSON.parse(db.getEntrant(e.id).player_match).p1.status,'review');
+ db.addAffiliation(q.id,{team:'旧統計クラブ',start_date:'2020-01-01',end_date:'2025-01-01',is_primary:true});row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);const result=db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{team:'旧統計クラブ',player_id:q.id}}]);assert.equal(result.ok,true,JSON.stringify(result));assert.equal(JSON.parse(db.getEntrant(e.id).player_match).p1.player_id,q.id);
+});

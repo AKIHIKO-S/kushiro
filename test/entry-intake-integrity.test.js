@@ -160,8 +160,15 @@ test("実HTTPの確定出場数が台帳・Excel・各印刷名簿で揃い、�
     assert.equal(excel.status, 200);
     const book = XLSX.read(Buffer.from(await excel.arrayBuffer()), { type: "buffer" });
     assert.deepEqual(sheetRows(book, "集計用").at(-1).slice(3, 6), [3, 3, 2000]);
-    const roster = sheetRows(book, "選手名簿").filter(r => /^検証 /.test(r[2] || ""));
-    assert.deepEqual(Object.fromEntries(roster.map(r => [r[2], r[8]])), {
+    const rosterSheet = sheetRows(book, "選手名簿");
+    const rosterHead = rosterSheet[3];
+    const nameCol = rosterHead.indexOf("氏名"), idCol = rosterHead.indexOf("申込ID");
+    const roster = rosterSheet.slice(4).filter(r => /^検証 /.test(r[nameCol] || ""));
+    assert.equal(roster.length, 3, "確定出場の選手だけが1選手1行で載る");
+    assert.ok(!rosterHead.includes("参加費"), "個人名簿へ枠単位の参加費を複製しない");
+    const details = sheetRows(book, "申込明細"), detailHead = details[3];
+    const byId = new Map(details.slice(4).map(r => [r[detailHead.indexOf("申込ID")], r[detailHead.indexOf("確認できる参加費")]]));
+    assert.deepEqual(Object.fromEntries(roster.map(r => [r[nameCol], byId.get(r[idCol])])), {
       "検証 保存額": 500, "検証 免除": 0, "検証 旧データ": 1500,
     });
     const byEvent = sheetRows(book, EVENT);

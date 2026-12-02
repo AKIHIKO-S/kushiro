@@ -328,6 +328,8 @@ function _idempSweep(now) {
 }
 app.use((req, res, next) => {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+  // 統計の修正は版照合を正本とし、認証前の応答キャッシュへ個人明細を載せない。
+  if (/^\/api\/admin\/entry-statistics(?:\/|$)/i.test(req.path)) return next();
   const opId = (req.body && req.body.op_id) || req.get("X-Op-Id");
   if (!opId) return next();
   // キーは method+path+op_id に名前空間化する。op_id 単体だと、別ルート/別権限の要求が
@@ -1388,7 +1390,7 @@ app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), a
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   const b = req.body || {};
   const r = db.applicantReplaceEntrantBySubmission(req.auth.principal_id, String(req.params.id || ""), {
-    slot: b.slot, name: b.name, furigana: b.furigana, team: b.team,
+    slot: b.slot, name: b.name, furigana: b.furigana, team: b.team, player_id: b.player_id,
     grade: b.grade, birth_date: b.birth_date, answers: b.answers, reason: b.reason,
   });
   if (r.error) return res.status(400).json({ error: r.error });
@@ -3454,6 +3456,47 @@ app.post("/api/entrants/:id/resolve-branch", requireAdmin, (req, res) => {
   res.json(r);
 });
 
+// 申込統計は管理者専用。フォームの連絡先を統計レスポンスへ含めない。
+const entryStatistics = require("./lib/entry-statistics");
+app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
+  res.set("Cache-Control","no-store");
+  const r=entryStatistics.buildStatistics(db,String(req.query.tournament_id||""));res.status(r.error?r.status||400:200).json(r);
+});
+app.put("/api/admin/entry-statistics/:id/settings",requireAdmin,(req,res)=>{
+  const r=entryStatistics.saveSettings(db,req.params.id,req.body||{});res.status(r.error?r.status||400:200).json(r);
+});
+app.get("/api/admin/entry-statistics/:id/export.xlsx",requireAdmin,(req,res)=>{
+  try {
+    const statistics=entryStatistics.buildStatistics(db,req.params.id);if(statistics.error)return res.status(statistics.status||400).json(statistics);
+    const data=db.getEntryExport(req.params.id);data.statistics=statistics;data.normalized_entries=statistics.normalized_entries;data.people=statistics.people;
+    const byId=new Map(data.normalized_entries.map(e=>[e.id,e]));for(const row of [...data.groups.flatMap(g=>g.entries),...data.review])row.people=byId.get(row.id)?.people||[];
+    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-statistics.xlsx","Cache-Control":"no-store"}).end(entryWorkbook.buildEntryWorkbook(data));
+  }catch(e){res.status(500).json({error:"申込統計Excelを生成できませんでした"});}
+});
+app.get("/api/admin/entry-statistics/:id/corrections.xlsx",requireAdmin,(req,res)=>{
+  const source=db.getEntryStatisticsSource(req.params.id);if(source.error)return res.status(404).json(source);
+  source.normalized_entries=source.entries;
+  const {buildCorrectionWorkbook}=require("./lib/entry-correction-workbook");
+  res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-corrections.xlsx","Cache-Control":"no-store"}).end(buildCorrectionWorkbook(source));
+});
+const entryCorrectionsUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024}}).single("file");
+app.post("/api/admin/entry-statistics/:id/corrections/read",requireAdmin,entryCorrectionsUpload,(req,res)=>{
+  if(!req.file)return res.status(400).json({error:"修正Excelを選んでください"});
+  try{
+    const {parseCorrectionWorkbook}=require("./lib/entry-correction-workbook");
+    const parsed=parseCorrectionWorkbook(req.file.buffer);if(parsed.error)return res.status(400).json(parsed);
+    if(parsed.tournament_id!==req.params.id)return res.status(400).json({error:"別の大会の修正Excelです"});
+    const changes=parsed.changes||[];if(!changes.length)return res.json({ok:true,preview:true,count:0,changes:[]});const result=db.applyEntryStatisticsCorrections(req.params.id,changes,{preview:true});
+    res.status(result.error?result.status||400:200).json(result);
+  }catch(e){res.status(400).json({error:"修正Excelを読み取れませんでした。最新のテンプレートを使ってください"});}
+});
+app.post("/api/admin/entry-statistics/:id/corrections",requireAdmin,(req,res,next)=>{
+  if(req.body?.preview===true||req.body?.dry_run)return next();return backupBeforeBulk(req,res,next);
+},(req,res)=>{
+  const r=db.applyEntryStatisticsCorrections(req.params.id,req.body?.changes,{preview:req.body?.preview===true||!!req.body?.dry_run});
+  res.set("Cache-Control","no-store");res.status(r.error?r.status||400:200).json(r);
+});
+
 // ─── 集計表 Excel 出力 ───
 app.get("/api/tournaments/:id/aggregation.xlsx", requireAdmin, (req, res) => {
   try {
@@ -3463,6 +3506,10 @@ app.get("/api/tournaments/:id/aggregation.xlsx", requireAdmin, (req, res) => {
     const data = db.getEntryExport(req.params.id);
     if (data.error) return res.status(404).json(data);
     if (!data.groups.length && !data.review.length) return res.status(400).json({ error: "申込がまだありません" });
+    const statistics = entryStatistics.buildStatistics(db,req.params.id);
+    data.statistics=statistics;data.normalized_entries=statistics.normalized_entries;data.people=statistics.people;
+    const byId=new Map((data.normalized_entries||[]).map(e=>[e.id,e]));
+    for(const row of [...data.groups.flatMap(g=>g.entries),...data.review])row.people=byId.get(row.id)?.people||[];
     const buf = entryWorkbook.buildEntryWorkbook(data);
     // バイナリ転送用に厳格な設定 (圧縮無効・キャッシュ無効・正確な長さ)
     const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
@@ -5560,7 +5607,7 @@ app.post("/api/public/tournaments/:id/entry-template/read",
   });
 
 // ── 申込フォームの入力補助(チーム名・選手名の候補) ────────────────────
-// チーム名は個人情報ではないので出す。選手名は「氏名とふりがなだけ」を、大会ごとのスイッチがONのときだけ出す。
+// 選手候補の氏名・ふりがな・所属・選手IDは、大会ごとのスイッチがONのときだけ出す。連絡先は返さない。
 // 公開フォームから誰でも呼べるため、悪用(名簿の総当たり)を難しくする:
 //   ・受付中の大会のフォームからだけ(受付していない大会は404)
 //   ・フォームを開いたときに発行する短命チケット(30分・200回まで)が要る。チケットは再起動で無効になる

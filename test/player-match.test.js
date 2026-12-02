@@ -195,6 +195,8 @@ test("台帳統合: 漢字一致は更新、重複は統合、読み違いは保
   const B2 = mk("統合　二郎", "", "架空クラブ");
   const C = mk("統合 三郎", "とうごう さぶろ", "架空クラブ");
   const D = mk("統合 四郎", "", "架空クラブ");
+  // このケースは番号導入前の旧DBの取り込み。現行の新規登録は必ず採番される。
+  [A, B1, B2, C, D].forEach(p => sq.prepare("UPDATE players SET player_no='' WHERE id=?").run(p.id));
   [A, B1, B2, D].forEach(p => sq.prepare("UPDATE players SET furigana='' WHERE id=?").run(p.id));
   sq.close();
   const reg = { players: {
@@ -227,6 +229,9 @@ test("台帳統合: 漢字一致は更新、重複は統合、読み違いは保
 
 test("台帳取り込み: 漢字一字違いは新規登録せず保留し、同じ番号でも所属相違は反映しない", () => {
   const p = db.createPlayer({ name: "比較 和子", team: "第一卓球クラブ" });
+  const sq = new (require("better-sqlite3"))(process.env.DB_PATH);
+  sq.prepare("UPDATE players SET player_no='' WHERE id=?").run(p.id);   // 番号導入前の旧選手を再現
+  sq.close();
   const variant = { players: { "907900": { name: "比較 和美", main_team: "第一卓球クラブ" } } };
   const dry = db.syncPlayerRegistry(variant, { apply: true });
   assert.ok(dry.plan.hold.some(h => h.candidates.some(c => c.id === p.id && /一字違/.test(c.reason))));
