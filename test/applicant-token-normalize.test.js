@@ -44,7 +44,7 @@ test("② 新規発行は 0/O/1/I/L を含まない12桁。多数回でも出ず
   const seen = {};
   for (let i = 0; i < 20000; i++) {
     const t = db._genApplicantToken();
-    assert.match(t, /^[A-HJKMN-Z2-9]{12}$/, t);          // I, L, O を含まない
+    assert.match(t, /^[A-HJKMNP-Z2-9]{12}$/, t);          // I, L, O を含まない
     assert.ok(!/[0O1IL]/.test(t) && !/l/.test(t), t);
     for (const c of t) seen[c] = (seen[c] || 0) + 1;
   }
