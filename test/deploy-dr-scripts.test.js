@@ -165,6 +165,27 @@ test("③ 新サーバー構築: DRY_RUN で10手順が出て、何も作らな�
   assert.notStrictEqual(bad.status, 0);
 });
 
+test("③ アーキテクチャの自動判定: arm64・amd64 は通り、Node の配布名が変わる。armhf などは止まる。22.04 と 24.04 で通る書き方", () => {
+  const t = tmp(), bin = path.join(t, "bin"); fs.mkdirSync(bin);
+  const dpkg = (arch) => { fs.writeFileSync(path.join(bin, "dpkg"), `#!/usr/bin/env bash\necho ${arch}\n`, { mode: 0o755 }); };
+  const run = () => sh(`DRY_RUN=1 bash '${D}/new-server.sh' ktta.example.test`, { PATH: bin + ":" + process.env.PATH, KTTA_ENV_FILE: path.join(t, "e"), APP_DIR: path.join(t, "a"), DATA_DIR: path.join(t, "d") });
+  dpkg("arm64"); let r = run();
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /アーキテクチャ: arm64 → linux-arm64/); assert.match(r.stdout, /linux-arm64 の tar\.xz/);
+  dpkg("amd64"); r = run();
+  assert.strictEqual(r.status, 0); assert.match(r.stdout, /アーキテクチャ: amd64 → linux-x64/);
+  dpkg("armhf"); r = run();
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout, /未対応のアーキテクチャ/);
+  // 手順に: git init 方式(置き場が空でなくても失敗しない)・better-sqlite3 の確認・ファイアウォール
+  dpkg("arm64"); r = run();
+  assert.match(r.stdout, /git init/); assert.match(r.stdout, /better-sqlite3 が読めるか確認/); assert.match(r.stdout, /iptables があれば、80\/443/);
+  const src = fs.readFileSync(path.join(D, "new-server.sh"), "utf8");
+  assert.match(src, /xz-utils/); assert.match(src, /python3/); assert.match(src, /SHASUMS256/, "Node の配布物はハッシュ検査");
+  assert.ok(!src.includes('git clone "$REPO_URL" "$APP_DIR"'), "clone は使わない(空でない置き場で失敗するため)");
+  // nginx: 22.04(1.18)・24.04(1.24)は "http2 on;" を知らない。listen に http2 を書く
+  const ng = fs.readFileSync(path.join(D, "nginx-ktta-jp.conf"), "utf8");
+  assert.match(ng, /listen 443 ssl http2;/); assert.ok(!/^\s*http2 on;/m.test(ng), "http2 on; は新しい nginx(1.25.1以降)専用");
+});
+
 test("④ nginx 設定: 必須の指示が入り、秘密を含まない。置換の目印が残っている", () => {
   const c = fs.readFileSync(path.join(D, "nginx-ktta-jp.conf"), "utf8");
   for (const must of ["client_max_body_size 50M", "proxy_buffering off", "proxy_read_timeout 3600s", "proxy_pass http://127.0.0.1:3000", "proxy_cache ktta_cache", "return 301 https://", "ssl_certificate_key /etc/ssl/private/ktta-jp.key"]) {

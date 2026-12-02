@@ -15,6 +15,11 @@
 #   STANDBY=1          待機サーバー: ktta は起動せず、有効化もしない(夜間の standby-sync.sh で DB を取り込む)
 #   SKIP_RESTORE=1     R2 からの復元を飛ばす(DB が既にあるときは、指定しなくても上書きしない)
 #   REPO_URL=...       既定 https://github.com/AKIHIKO-S/kushiro.git
+# 対象: Ubuntu 24.04 LTS(aarch64=Oracle の Ampere A1.Flex など)を主に、22.04(x86_64・Oracle E2.1.Micro・さくらのVPS等)でも動く。
+#       アーキテクチャ(amd64/arm64)は自動判定する。それ以外(armhf・32bit)は止まる。
+# ネイティブ部品: better-sqlite3 12.x は Node 22(ABI 127)の linux-arm64 / linux-x64 の「ビルド済み」が配布されている(GitHub の公開一覧で確認)。
+#       npm install がそれを取る(GitHub への外向き通信が要る)。取れないときだけ、build-essential・python3 でコンパイルする(数分)。
+#       @napi-rs/canvas(PDF 取込の任意部品)も arm64/x64 の gnu 版がロックファイルにある。
 # 検証状況: 実際の Ubuntu では未実行(DRY_RUN と部品ごとのテストのみ)。初回は、使い捨てのサーバーで通すこと。
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 set -euo pipefail
@@ -22,6 +27,10 @@ set -euo pipefail
 DOMAIN="${1:-}"
 [ -n "$DOMAIN" ] || { echo "使い方: sudo bash $0 <ドメイン名>   (例: ktta.kushirotta.jp)"; exit 1; }
 DRY="${DRY_RUN:-0}"
+# アーキテクチャ: dpkg が使えれば amd64/arm64、無ければ uname から。Node の配布名(x64/arm64)も決める。
+ARCH="$(dpkg --print-architecture 2>/dev/null || true)"
+if [ -z "$ARCH" ]; then case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) ARCH="$(uname -m)" ;; esac; fi
+case "$ARCH" in amd64) NARCH=x64 ;; arm64) NARCH=arm64 ;; *) echo "[ERROR] 未対応のアーキテクチャです: $ARCH (amd64 か arm64 のみ)"; exit 1 ;; esac
 REPO_URL="${REPO_URL:-https://github.com/AKIHIKO-S/kushiro.git}"
 APP_DIR="${APP_DIR:-/opt/ktta}"; APP_USER="ktta"; DATA_DIR="${DATA_DIR:-/var/data}"
 CERT_MODE="${CERT_MODE:-origin}"; STANDBY="${STANDBY:-0}"
@@ -38,30 +47,55 @@ if [ "$DRY" != "1" ] && [ "$(id -u)" -ne 0 ]; then echo "[ERROR] root(sudo)で�
 case "$CERT_MODE" in origin|certbot) ;; *) echo "[ERROR] CERT_MODE は origin か certbot"; exit 1 ;; esac
 
 say "1/10 パッケージ"
-PKGS="curl git nginx sqlite3 build-essential openssl rclone"
+PKGS="curl git nginx sqlite3 build-essential python3 openssl rclone xz-utils ca-certificates"
 [ "$CERT_MODE" = "certbot" ] && PKGS="$PKGS certbot python3-certbot-nginx"
 run apt-get update -y
 run apt-get install -y $PKGS
 
-say "2/10 Node.js 22"
-if [ "$DRY" = "1" ]; then echo "[DRY] node が v22 以上でなければ NodeSource の setup_22.x から入れる"
+say "2/10 Node.js 22 (アーキテクチャ: $ARCH → linux-$NARCH)"
+if [ "$DRY" = "1" ]; then
+  echo "[DRY] node が v22 以上でなければ NodeSource の setup_22.x(apt。amd64/arm64 両対応)から入れる。入らなければ nodejs.org の linux-$NARCH の tar.xz を、SHASUMS256 で検査してから /usr/local に展開する"
 elif ! command -v node >/dev/null 2>&1 || ! node -v | grep -qE '^v(2[2-9]|[3-9][0-9])'; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-  apt-get install -y nodejs
+  if curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs; then :; else echo "   [警告] NodeSource から入りませんでした。nodejs.org の配布物で入れます。"; fi
+  if ! command -v node >/dev/null 2>&1 || ! node -v | grep -qE '^v(2[2-9]|[3-9][0-9])'; then
+    BASE="https://nodejs.org/dist/latest-v22.x"
+    FILE="$(curl -fsSL "$BASE/SHASUMS256.txt" | awk '{print $2}' | grep -E "^node-v22\.[0-9]+\.[0-9]+-linux-$NARCH\.tar\.xz$" | head -1)"
+    [ -n "$FILE" ] || { echo "[ERROR] nodejs.org に linux-$NARCH の Node 22 が見つかりません。"; exit 1; }
+    T="$(mktemp -d)"; curl -fsSL "$BASE/$FILE" -o "$T/$FILE"
+    WANT="$(curl -fsSL "$BASE/SHASUMS256.txt" | awk -v f="$FILE" '$2==f{print $1}')"
+    GOT="$(sha256sum "$T/$FILE" | awk '{print $1}')"
+    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || { echo "[ERROR] Node の配布物の SHA256 が一致しません。入れません。"; rm -rf "$T"; exit 1; }
+    tar -xJf "$T/$FILE" -C /usr/local --strip-components=1
+    rm -rf "$T"
+  fi
 fi
+[ "$DRY" = "1" ] || node -v
 
 say "3/10 ktta ユーザーとデータの置き場"
-if [ "$DRY" = "1" ]; then echo "[DRY] ユーザー $APP_USER が無ければ作る(useradd -r -s /bin/bash -d $APP_DIR)"
-elif ! id -u "$APP_USER" >/dev/null 2>&1; then useradd -r -s /bin/bash -d "$APP_DIR" -m "$APP_USER"; fi
+if [ "$DRY" = "1" ]; then echo "[DRY] ユーザー $APP_USER が無ければ作る(useradd -r -s /bin/bash -d $APP_DIR -M)"
+elif ! id -u "$APP_USER" >/dev/null 2>&1; then useradd -r -s /bin/bash -d "$APP_DIR" -M "$APP_USER"; fi
 run mkdir -p "$APP_DIR" "$DATA_DIR/seal" "$DATA_DIR/backups"
 run chown -R "$APP_USER:$APP_USER" "$APP_DIR" "$DATA_DIR"
 
 say "4/10 アプリ本体(git)と依存"
-if [ "$DRY" = "1" ]; then echo "[DRY] $APP_DIR/.git が無ければ $REPO_URL を clone。あれば fetch して origin/main に合わせる。npm install --omit=dev"
+if [ "$DRY" = "1" ]; then echo "[DRY] $APP_DIR/.git が無ければ git init + remote add($REPO_URL)。そのうえで fetch して origin/main に合わせる(置き場が空でなくても失敗しない)。npm install --omit=dev のあと、better-sqlite3 が読めるか確認(だめならソースからコンパイル)"
 else
-  if [ ! -d "$APP_DIR/.git" ]; then sudo -u "$APP_USER" git clone "$REPO_URL" "$APP_DIR"
-  else sudo -u "$APP_USER" git -C "$APP_DIR" fetch origin main && sudo -u "$APP_USER" git -C "$APP_DIR" reset --hard origin/main; fi
+  # 置き場に何か入っていても(ホームを作った場合など)失敗しないよう、clone ではなく init → fetch → checkout で合わせる
+  if [ ! -d "$APP_DIR/.git" ]; then
+    sudo -u "$APP_USER" git -C "$APP_DIR" init -q -b main
+    sudo -u "$APP_USER" git -C "$APP_DIR" remote add origin "$REPO_URL"
+  fi
+  sudo -u "$APP_USER" git -C "$APP_DIR" fetch origin main
+  sudo -u "$APP_USER" git -C "$APP_DIR" checkout -f -B main origin/main
   sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && npm install --omit=dev"
+  # ネイティブ部品(better-sqlite3)が読めるか。ビルド済みが取れず失敗したときは、コンパイルしてやり直す
+  if ! sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && node -e \"new (require('better-sqlite3'))(':memory:').close()\"" 2>/dev/null; then
+    echo "   [警告] better-sqlite3 が読めません。ソースからコンパイルします(数分)。"
+    sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && npm rebuild better-sqlite3 --build-from-source"
+    sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && node -e \"new (require('better-sqlite3'))(':memory:').close()\"" \
+      || { echo "[ERROR] better-sqlite3 を用意できませんでした(build-essential・python3 は入れてあります)。journal と npm のログを確認してください。"; exit 1; }
+  fi
+  echo "   better-sqlite3: OK"
 fi
 # 以降は、clone 済みのスクリプトを使う(手元から直接流したときは、いま実行中のものと同じ場所)
 DEPLOY_DIR="$APP_DIR/deploy"; [ "$DRY" = "1" ] && DEPLOY_DIR="$SELF_DIR"
@@ -86,6 +120,15 @@ fi
 say "6/10 systemd"
 run cp "$DEPLOY_DIR/ktta.service" /etc/systemd/system/ktta.service
 run systemctl daemon-reload
+
+say "6.5 ファイアウォール(Oracle の標準の Ubuntu は iptables で 80/443 を塞ぐ)"
+if [ "$DRY" = "1" ]; then echo "[DRY] iptables があれば、80/443 の ACCEPT を、無いときだけ先頭付近に入れて netfilter-persistent で保存(ufw には触らない)。Oracle のコンソール側のセキュリティリスト(入口80/443)の許可は別途必要"
+elif command -v iptables >/dev/null 2>&1; then
+  for port in 80 443; do
+    iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null || iptables -I INPUT 6 -m state --state NEW -p tcp --dport "$port" -j ACCEPT
+  done
+  command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
+fi
 
 say "7/10 nginx($CERT_MODE)"
 run mkdir -p /var/cache/nginx/ktta
