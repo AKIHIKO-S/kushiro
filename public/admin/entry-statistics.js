@@ -67,13 +67,19 @@
     }
     function controls() {
       const data = S.data;
-      const select = h("select", { id: "es-tournament", onchange: e => { root.location.hash = "#statistics/" + encodeURIComponent(e.target.value); } },
-        !data.tournaments.length ? h("option", { value: "" }, "大会がありません") : null,
-        data.tournaments.map(t => h("option", { value: t.id, selected: t.id === S.tid }, (t.year && !String(t.name).includes(String(t.year)) ? t.year + "年度 · " : "") + t.name)));
+      const selectedSeries = data.series.find(s => s.key === data.selected_series);
+      const seriesSelect = h("select", { id: "es-series-select", onchange: e => {
+        const chosen = data.series.find(s => s.key === e.target.value);
+        if (chosen) root.location.hash = "#statistics/" + encodeURIComponent(chosen.tournaments[0].id);
+      } }, data.series.map(s => h("option", { value: s.key, selected: s.key === data.selected_series }, s.name + "（" + s.tournaments.length + "回）")));
+      const yearSelect = h("select", { id: "es-tournament", onchange: e => { root.location.hash = "#statistics/" + encodeURIComponent(e.target.value); } },
+        (selectedSeries ? selectedSeries.tournaments : []).map(t => h("option", { value: t.id, selected: t.id === S.tid },
+          (t.year ? t.year + "年度" : "年度不明") + (t.date ? " · " + Number(t.date.slice(5, 7)) + "月" + Number(t.date.slice(8, 10)) + "日" : "") +
+          (selectedSeries.tournaments.filter(x => x.year === t.year && x.date === t.date).length > 1 ? " · " + t.name : ""))));
       const groupSelect = h("select", { id: "es-group", disabled: S.tab === "cumulative", onchange: e => { S.group = e.target.value; render(); } },
         h("option", { value: "all", selected: S.group === "all" }, "全体"),
         data.groups.map(g => h("option", { value: g.id, selected: g.id === S.group }, g.name)));
-      return h("div", { class: "es-controls" }, h("label", { for: "es-tournament" }, "対象大会・年度", select), h("label", { for: "es-group" }, "申込団体", groupSelect),
+      return h("div", { class: "es-controls" }, h("label", { for: "es-series-select" }, "大会名", seriesSelect), h("label", { for: "es-tournament" }, "年度・開催回", yearSelect), h("label", { for: "es-group" }, "申込団体", groupSelect),
         h("div", { class: "es-metrics", role: "group", "aria-label": "集計する指標" }, Object.keys(METRICS).map(key => button(METRIC_BUTTONS[key], () => { S.metric = key; render(); }, { "aria-pressed": S.metric === key, disabled: S.tab === "cumulative" && key === "person_slots", title: S.tab === "cumulative" && key === "person_slots" ? "延べ出場の受付推移は記録されていません" : null }))),
         button("再読み込み", load, { class: "es-button" }));
     }
@@ -87,7 +93,7 @@
       const scope = S.group === "all" ? "全体" : currentGroup().name;
       const record = S.data.records[S.metric];
       return h("section", {},
-        h("div", { class: "es-report-top" }, h("div", {}, text(scope + " · " + (m.year ? m.year + "年度 · " : "") + METRICS[S.metric][0]),
+        h("div", { class: "es-report-top" }, h("div", {}, text(m.name + " · " + scope + " · " + METRICS[S.metric][0]),
           h("p", { class: "es-big" }, h("strong", {}, value(m)), number(m[S.metric]) ? h("small", {}, unit()) : null),
           text(S.metric === "unique_players" ? "同じ人の複数種目を選手IDで重複除去。" : S.metric === "entries" ? "単は1人・複は1組・団体は1チームを各1件。" : S.metric === "person_slots" ? "確定申込の選手×出場枠の延べ人数。" : "保存額＋算出額。不明分は含みません。")),
           h("div", { class: "es-comparison" }, text("前年の比較大会からの増減"), h("strong", {}, comparison && number(comparison.delta) ? signed(comparison.delta) + unit() : "比較保留"),
@@ -136,7 +142,7 @@
       const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 720 290"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "受付開始からの経過日ごとの累積" + METRICS[S.metric][0]); svg.classList.add("es-curve");
       const max = Math.max(1, ...data.series.flatMap(s => s.days.map(d => number(d[S.metric]) ? d[S.metric] : 0)));
-      const colors = ["#14294a", "#657b97", "#9daebf"];
+      const colors = ["#07516b", "#b85d31", "#6a5ca5", "#18836f", "#9f4b69"];
       function element(tag, attrs, label) { const e = doc.createElementNS(svg.namespaceURI, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (label !== undefined) e.textContent = label; svg.append(e); }
       [0, .25, .5, .75, 1].forEach(n => { const y = 244 - n * 220; element("line", { x1: 64, y1: y, x2: 700, y2: y, stroke: "#cbd2db" }); element("text", { x: 57, y: y + 5, "text-anchor": "end", fill: "#5c6068", "font-size": 13 }, int(Math.round(max * n))); });
       const x = day => 64 + (day - days[0]) / Math.max(1, days[days.length - 1] - days[0]) * 636;
@@ -175,7 +181,8 @@
     function settings() {
       const values = S.data.settings || {}, t = S.data.tournament;
       const state = h("select", { id: "es-status" }, Object.entries(DATA_STATUS).map(([key, label]) => h("option", { value: key, selected: values.data_status === key }, label)));
-      const series = h("input", { id: "es-series", type: "text", maxlength: "100", value: values.series_key || "" });
+      const series = h("input", { id: "es-series", type: "text", maxlength: "100", list: "es-series-list", value: values.series_key || S.data.selected_series || "" });
+      const seriesOptions = h("datalist", { id: "es-series-list" }, S.data.series.filter(s => s.key !== S.data.selected_series).map(s => h("option", { value: s.key }, s.name)));
       const start = h("input", { id: "es-start", type: "date", value: values.registration_start || "" });
       const verified = h("input", { id: "es-verified", type: "checkbox", checked: values.dates_verified === true });
       const previous = h("select", { id: "es-previous" }, h("option", { value: "" }, "比較大会なし"), S.data.tournaments.filter(x => x.id !== S.tid && number(t.year) && x.year === t.year - 1).map(x => h("option", { value: x.id, selected: x.id === values.previous_tournament_id }, x.name)));
@@ -189,7 +196,8 @@
           S.saving = false; await load();
         } catch (err) { if (alive()) { message.textContent = err.message; message.setAttribute("role", "alert"); } }
         finally { S.saving = false; save.disabled = false; }
-      } }, h("label", { for: "es-status" }, "原資料の状態", state), h("label", { for: "es-series" }, "同じ大会の名称（年度を除く）", series), h("label", { for: "es-previous" }, "前年の比較大会", previous), h("label", { for: "es-start" }, "受付開始日", start), h("label", { class: "es-check", for: "es-verified" }, verified, "実際の申込日時を原資料で確認済み"));
+      } }, h("label", { for: "es-status" }, "原資料の状態", state), h("label", { for: "es-series" }, "大会名の紐づけ", series, seriesOptions,
+        h("small", {}, "名称が変わった大会は、既存の大会名と同じ名称を入力して保存します。")), h("label", { for: "es-previous" }, "前年度の比較大会", previous), h("label", { for: "es-start" }, "受付開始日", start), h("label", { class: "es-check", for: "es-verified" }, verified, "実際の申込日時を原資料で確認済み"));
       const save = h("button", { type: "submit", class: "es-button", disabled: S.saving }, "比較条件を保存"); form.append(save, message);
       return h("details", { class: "es-settings" }, h("summary", {}, "比較対象と原資料の確認設定"), text((t.closed ? "締切後" : "締切前") + " · " + (DATA_STATUS[values.data_status] || "原資料未確認")), text("全件確認済みへの変更は、申込原資料の全件性を実際に確認した大会だけに行ってください。結果資料だけの復元は比較に使いません。"), form);
     }

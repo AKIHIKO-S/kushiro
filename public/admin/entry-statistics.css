@@ -140,3 +140,74 @@
 @media (prefers-reduced-motion:reduce) {
   .es-page *, .es-page *::before, .es-page *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* 統計は一覧性を優先し、操作・比較・金額・注意を用途別の色で整理する。 */
+#entryDesk .es-page {
+  --es-teal: #07516b; --es-blue: #155fa0; --es-amber: #805d00;
+  --es-coral: #ad4529; --es-mint: #e6f3ef; --es-ice: #e8f3f8;
+  max-width: 1480px; padding-top: 16px; color: #202e39;
+}
+.es-page .es-heading { padding-bottom: 12px; border-bottom: 3px solid var(--es-teal); }
+.es-page h1 { font-size: 25px; line-height: 1.25; color: var(--es-teal); }
+.es-page h2 { font-size: 18px; margin-bottom: 10px; color: var(--es-teal); }
+.es-page .es-controls {
+  grid-template-columns: minmax(220px,1.35fr) minmax(220px,1.35fr) minmax(160px,.8fr) auto;
+  align-items: end; gap: 8px 12px; padding: 12px 0 8px;
+}
+.es-page .es-controls label { gap: 4px; color: #415664; font-weight: 700; }
+.es-page .es-controls select { min-height: 44px; border-color: #9fb5c0; background: #f9fcfd; font-weight: 600; }
+.es-page .es-controls > .es-button { grid-column: 4; grid-row: 1; min-height: 44px; }
+.es-page .es-metrics { grid-column: 1 / -1; gap: 6px; margin-top: 2px; }
+.es-page .es-metrics button { min-height: 44px; border: 1px solid #a9bec8; border-radius: 4px; padding: 5px 14px; color: var(--es-teal); font-weight: 700; }
+.es-page .es-metrics button[aria-pressed="true"] { background: var(--es-teal); border-color: var(--es-teal); color: #fff; }
+.es-page .es-metrics button[aria-pressed="true"]:nth-child(4) { background: #855e08; border-color: #855e08; }
+.es-page .es-subnav { gap: 4px; margin-bottom: 0; border-top: 0; border-bottom: 1px solid #b5c6cd; }
+.es-page .es-subnav button { min-height: 44px; padding: 7px 16px; color: #365163; }
+.es-page .es-subnav button[aria-current] { color: var(--es-teal); border-bottom-color: #0094b3; background: var(--es-ice); }
+.es-page .es-report-top { padding: 12px 0; gap: 24px; border-bottom: 1px solid #a9bec8; align-items: end; }
+.es-page .es-big { margin: 0 !important; color: var(--es-teal); }
+.es-page .es-big strong { font-size: 48px; line-height: 1.05; }
+.es-page .es-comparison { flex-basis: 34%; border-left: 1px solid #a9bec8; padding-left: 20px; }
+.es-page .es-comparison strong { font-size: 22px; line-height: 1.3; color: var(--es-blue); }
+.es-page .es-record { margin-top: 8px !important; background: var(--es-mint); color: #17644f; }
+.es-page .es-money { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 0; padding: 10px 0; }
+.es-page .es-money p { padding: 2px 12px; border-right: 1px solid #c6d3d9; line-height: 1.35; }
+.es-page .es-money p:first-child { padding-left: 0; }
+.es-page .es-money p:last-child { border-right: 0; }
+.es-page .es-money b { font-size: 18px; color: var(--es-teal); }
+.es-page .es-money p:nth-child(1) b, .es-page .es-money p:nth-child(2) b { color: var(--es-amber); }
+.es-page .es-money p:nth-child(3) b, .es-page .es-money p:nth-child(6) b { color: var(--es-coral); }
+.es-page .es-grid { gap: 24px; margin-top: 16px; }
+.es-page .es-year-bar { padding: 7px 0; gap: 10px; font-size: 14px; }
+.es-page .es-track { height: 13px; background: var(--es-ice); }
+.es-page .es-fill { background: #167e9a; }
+.es-page .es-team-list li { min-height: 44px; }
+.es-page .es-team-link { min-height: 44px; padding-block: 3px; }
+.es-page .es-team-list li > strong { color: var(--es-blue); }
+.es-page .es-table th { background: var(--es-ice); color: var(--es-teal); }
+.es-page .es-table td { padding: 8px 10px; }
+.es-page .es-warning { background: #fff0e9; color: #8e361f; }
+.es-page .es-settings-grid label small { font-size: 12px; font-weight: 400; line-height: 1.5; }
+@media (max-width: 850px) {
+  .es-page .es-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .es-page .es-controls > .es-button { grid-column: 2; grid-row: 2; }
+  .es-page .es-metrics { grid-column: 1 / -1; }
+  .es-page .es-money { grid-template-columns: repeat(3,minmax(0,1fr)); row-gap: 8px; }
+  .es-page .es-money p:nth-child(3) { border-right: 0; }
+}
+@media (max-width: 700px) {
+  #entryDesk .es-page { padding: 12px 24px 48px; }
+  .es-page h1 { font-size: 20px; }
+  .es-page .es-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .es-page .es-controls > label:nth-child(1), .es-page .es-controls > label:nth-child(2) { grid-column: 1 / -1; }
+  .es-page .es-controls > .es-button { grid-column: 2; grid-row: 3; }
+  .es-page .es-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .es-page .es-metrics button { padding: 5px 2px; font-size: 12px; }
+  .es-page .es-report-top { display: block; }
+  .es-page .es-big strong { font-size: 42px; }
+  .es-page .es-comparison { margin-top: 10px; border-left: 0; border-top: 1px solid #a9bec8; padding: 8px 0 0; }
+  .es-page .es-money { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .es-page .es-money p:nth-child(2), .es-page .es-money p:nth-child(4) { border-right: 0; }
+  .es-page .es-money p:nth-child(3) { border-right: 1px solid #c6d3d9; }
+  .es-page .es-grid { gap: 20px; margin-top: 16px; }
+}

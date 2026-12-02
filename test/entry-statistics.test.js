@@ -22,6 +22,30 @@ test('同一シリーズ・原本確認済み・締切後だけを前年比と�
  stats.saveSettings(db,a.id,{data_status:'results_only'});const q=stats.buildStatistics(db,b.id);assert.match(q.comparisons.unique_players.reason,/全件確認/);
  assert.equal(stats.saveSettings(db,a.id,{previous_tournament_id:b.id}).status,400);
 });
+test('年度を除いた大会名で開催回をまとめ、改称回は手動の系列名で接続できる',()=>{
+ const a=db.createTournament({name:'2024年度 第16回 釧路ジュニア杯',date:'2024-11-01'});
+ const b=db.createTournament({name:'2025年度 第17回 釧路ジュニア杯',date:'2025-11-01'});
+ const c=db.createTournament({name:'2026年度 第18回 新ジュニア杯',date:'2026-11-01'});
+ assert.equal(stats.seriesName(a.name),'釧路ジュニア杯');
+ let r=stats.buildStatistics(db,b.id);
+ assert.equal(r.selected_series,'釧路ジュニア杯');
+ assert.deepEqual(r.series.find(s=>s.key===r.selected_series).tournaments.map(t=>t.id),[b.id,a.id]);
+ assert.deepEqual(r.history.map(x=>x.tournament_id),[a.id,b.id]);
+ assert.equal(stats.saveSettings(db,c.id,{series_key:'釧路ジュニア杯',previous_tournament_id:b.id}).ok,true);
+ r=stats.buildStatistics(db,c.id);
+ assert.deepEqual(r.series.find(s=>s.key===r.selected_series).tournaments.map(t=>t.id),[c.id,b.id,a.id]);
+ assert.deepEqual(r.history.map(x=>x.tournament_id),[a.id,b.id,c.id]);
+});
+test('大会の年度は4月開始で、3月開催の前年大会との比較指定を受け付ける',()=>{
+ const a=db.createTournament({name:'春季大会 2024年度',date:'2025-03-10'});
+ const b=db.createTournament({name:'春季大会 2025年度',date:'2026-03-10'});
+ assert.equal(stats.fiscalYear(a.date),2024);
+ assert.equal(stats.fiscalYear(b.date),2025);
+ assert.equal(stats.saveSettings(db,b.id,{previous_tournament_id:a.id}).ok,true);
+ const r=stats.buildStatistics(db,b.id);
+ assert.equal(r.selected.year,2025);
+ assert.equal(r.previous.year,2024);
+});
 test('実申込日をJSTの受付経過日で月跨ぎ累積。日付未確認は比較不可',()=>{
  const t=setup(2025),p=person('統計六');entry(t,p,{applied_at:'2025-09-30 23:59:00'});entry(t,p,{applied_at:'2025-10-01 00:00:00'});settings(t,{series_key:'cumulative-only',registration_start:'2025-09-30',dates_verified:true});
  const r=stats.buildStatistics(db,t.id);assert.equal(r.cumulative.available,true);const days=r.cumulative.series.find(s=>s.tournament_id===t.id).days;assert.equal(days[0].entries,1);assert.equal(days[1].entries,2);assert.equal(days[1].unique_players,1);
