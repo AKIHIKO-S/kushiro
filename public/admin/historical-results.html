@@ -83,7 +83,7 @@
       <div class="pending"><strong id="sPending">-</strong><span>確認待ち</span></div><div><strong id="sAbsent">-</strong><span>欠場・取消</span></div>
     </div>
     <div class="layout">
-      <section aria-labelledby="pendingTitle"><div class="section-head"><h2 id="pendingTitle">確認待ちの枠</h2><span id="pendingCount" class="sub"></span></div><div id="pendingList" class="pending-list"></div></section>
+      <section aria-labelledby="pendingTitle"><div class="section-head"><h2 id="pendingTitle">確認待ちの枠</h2><span id="pendingCount" class="sub"></span></div><div id="pendingList" class="pending-list"></div><div id="absenceReview" class="hidden"><h2 style="margin-top:22px">欠場・取消の記録</h2><div id="absenceList" class="pending-list"></div></div></section>
       <section id="entrySection" aria-labelledby="entryTitle">
         <h2 id="entryTitle">結果を登録</h2>
         <div class="mode"><button type="button" id="matchMode" class="active" aria-pressed="true">試合結果</button><button type="button" id="absenceMode" aria-pressed="false">欠場・取消</button></div>
@@ -151,6 +151,23 @@
         const button=document.createElement("button"); button.type="button"; button.textContent="入力";
         button.addEventListener("click",()=>{ $("loser").value=String(s.slot); $("entrySection").scrollIntoView({behavior:"smooth",block:"start"}); $("round").focus({preventScroll:true}); });
         row.append(no,person,button); list.append(row);
+      }
+      const absent = ledger.slots.filter(s=>s.result==="欠場・取消");
+      $("absenceReview").classList.toggle("hidden",absent.length===0);
+      const absenceList=$("absenceList"); absenceList.replaceChildren();
+      for (const s of absent) {
+        const row=document.createElement("div"); row.className="row";
+        const no=document.createElement("span"); no.className="slot"; no.textContent=s.slot;
+        const person=document.createElement("span"); person.className="person"; person.textContent=s.name;
+        const detail=document.createElement("small"); detail.textContent=`${s.team} / ${s.evidence}`; person.append(detail);
+        const undo=document.createElement("button"); undo.type="button"; undo.textContent="判定を戻す";
+        undo.addEventListener("click",async()=>{
+          if(!confirm(`${s.name} の欠場・取消の判定を戻しますか？`))return;
+          undo.disabled=true;
+          try {ledger=await request(`${base}/decisions`,"POST",{event,slot:s.slot,disposition:"",evidence:""});render();message("確認待ちの枠に戻しました","ok");}
+          catch(e){message(e.message,"error");undo.disabled=false;}
+        });
+        row.append(no,person,undo); absenceList.append(row);
       }
       fillSelect($("winner"),ledger.slots.filter(s=>s.result!=="欠場・取消"),"勝者を選択");
       fillSelect($("loser"),ledger.pending,"確認待ちの枠を選択");
