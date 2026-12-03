@@ -13,16 +13,21 @@
   const head = (title, extra) => h("div", { style: { display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap",
     borderBottom: "2px solid #1c1917", paddingBottom: "3px", margin: "16px 0 8px" } }, h("span", { style: { fontWeight: 800, fontSize: "13.5px" } }, title), extra || null);
 
-  async function open() {
+  async function open(options) {
     // 表が広がってもモーダルを押し広げない(幅は親に合わせ、表の中だけ横スクロール)
     const box = () => h("div", { style: { minWidth: "0", maxWidth: "100%", width: "100%" } });
     const body = h("div", { style: { display: "block", minWidth: "0", maxWidth: "100%", overflow: "hidden" } });
-    const importBox = box(), listBox = box(), statsBox = box();
+    const importBox = box(), listBox = box(), linkBox = box(), statsBox = box();
     body.append(
       h("p", { className: "text-sm text-sub", style: { lineHeight: 1.7 } },
         "大会に参加した記録だけを取り込みます。試合結果・勝敗・レーティング・公開ページの戦績は変わりません。同じ大会をもう一度取り込むと、その大会の記録を置き換えます(増えません)。"),
-      head("1. 取り込む"), importBox, head("2. 取り込み済みの大会"), listBox, head("3. 年度の参加状況(管理画面だけ)"), statsBox);
+      head("1. 取り込む"), importBox, head("2. 取り込み済みの大会"), listBox, head("3. アプリの大会との対応づけ"), linkBox, head("4. 年度の参加状況(管理画面だけ)"), statsBox);
     const bg = T.openModal("年度の参加記録", body, h("button", { type: "button", className: "btn btn-ghost", onClick: () => bg.remove() }, "閉じる"));
+    // 閉じ方(ボタン・背景・Esc)を問わず、呼び出し元の画面に読み直させる
+    if (options && options.onClose) {
+      const watch = new MutationObserver(() => { if (!bg.isConnected) { watch.disconnect(); options.onClose(); } });
+      watch.observe(document.body, { childList: true, subtree: true });
+    }
 
     let payload = null;
     const file = h("input", { type: "file", accept: ".json,application/json", "aria-label": "参加記録の取り込みファイル" });
@@ -64,8 +69,38 @@
       result.append(h("div", { style: { marginTop: "8px" } }, go), confirmBox);
     });
 
+    // 対応づけは運営が選ぶ(大会名からは決めない)。選んだ内容はその場で保存する
+    async function refreshLinks() {
+      clear(linkBox);
+      let data;
+      try { data = await api.get("/api/participation/list"); }
+      catch (e) { return linkBox.append(h("div", { className: "text-sm" }, "対応づけを読めません: " + e.message)); }
+      if (!data.records.length) return linkBox.append(h("div", { className: "text-sm text-sub" }, "まだ取り込まれていません。"));
+      linkBox.append(h("div", { className: "text-sm text-sub", style: { marginBottom: "8px", lineHeight: 1.7 } },
+        "同じ大会がアプリの大会一覧にあるときは、選んでください。申込の統計では、その大会に確定申込があれば申込だけを数え、無ければ参加記録を数えます(二重には数えません)。選ばない大会は「(集計表)」の大会として統計に出ます。"));
+      data.records.forEach((r) => {
+        const sel = h("select", { className: "input", "aria-label": r.name + " の対応先", style: { width: "100%", minWidth: "0" } },
+          h("option", { value: "" }, "対応づけない"),
+          ...data.tournaments.map((t) => h("option", { value: t.id }, (t.date ? t.date + " " : "") + t.name)));
+        sel.value = r.tournament_id || "";
+        sel.addEventListener("change", async () => {
+          sel.disabled = true;
+          try {
+            const res = await api.post("/api/participation/link", { ext_id: r.ext_id, tournament_id: sel.value });
+            if (res.error) toast(res.error, "err"); else toast(sel.value ? "対応づけを保存しました" : "対応づけを外しました", "ok");
+          } catch (e) { toast("保存に失敗: " + e.message, "err"); }
+          await refreshLinks();
+        });
+        linkBox.append(h("div", { style: { padding: "8px 0", borderBottom: "1px solid #e2e0db", minWidth: "0" } },
+          h("div", { style: { fontWeight: 700, fontSize: "13px" } }, r.name),
+          h("div", { className: "text-sm text-sub", style: { marginBottom: "4px", wordBreak: "break-all" } }, r.date + " / 実人数 " + r.people + "人・延べ " + r.entries + "件 / 固定ID " + r.ext_id),
+          sel));
+      });
+    }
+
     async function refresh() {
       clear(listBox); clear(statsBox);
+      await refreshLinks();
       let seasons;
       try { seasons = (await api.get("/api/participation/seasons")).seasons || []; }
       catch (e) { return listBox.append(h("div", { className: "text-sm" }, "一覧を読めません: " + e.message)); }

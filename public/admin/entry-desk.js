@@ -78,7 +78,8 @@
 
   const isFull = () => !app().entryOnly;   // 大会運営モード(ベータ版)
   function top(active) {
-    const last = S.tid || store.get("ktta.desk.last");
+    // 統計だけにある「集計表の大会」は受付の画面を持たないので、受付の行き先にしない
+    const last = (S.tid && !S.tid.startsWith("participation:") ? S.tid : "") || store.get("ktta.desk.last");
     const nav = isFull()
       ? [h("a", { href: "#list", "aria-current": active === "list" || active === "tour" ? "page" : null }, "大会"),
          h("a", { href: "#operations", "aria-current": active === "operations" ? "page" : null }, "進行"),

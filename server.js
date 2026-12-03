@@ -1816,6 +1816,15 @@ app.post("/api/participation/remove", requireAdmin, backupBeforeBulk, (req, res)
   auditOwner(req, "participation_remove " + r.removed + "件", "");
   res.json(withBackup(req, r));
 });
+app.get("/api/participation/list", requireAdmin, (req, res) => res.json({ records: db.participation.list(),
+  tournaments: db.getTournaments().map((t) => ({ id: t.id, name: t.name, date: t.date || "" })) }));
+// 参加記録の大会とアプリの大会の対応づけ(画面で運営が選ぶ。tournament_id が空なら外す)
+app.post("/api/participation/link", requireAdmin, (req, res) => {
+  const r = db.participation.link((req.body || {}).ext_id, (req.body || {}).tournament_id);
+  if (r.error) return res.status(400).json(r);
+  auditOwner(req, "participation_link " + (r.tournament_id ? "対応づけ" : "解除"), "");
+  res.json(r);
+});
 app.get("/api/participation/seasons", requireAdmin, (req, res) => res.json({ seasons: db.participation.seasons() }));
 app.get("/api/participation/stats", requireAdmin, (req, res) => res.json(db.participation.stats(req.query.season)));
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。

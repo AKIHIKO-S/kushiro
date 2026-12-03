@@ -262,3 +262,5 @@
   .es-page .es-mode button { flex: 1; }
   .es-page .es-annual-list .es-table-wrap { margin-right: -24px; }
 }
+.es-page .es-source { font-size: 13px; line-height: 1.7; color: #07516b; font-weight: 700; margin-block: 4px; }
+.es-page .es-records .es-actions { margin: 8px 0; }
