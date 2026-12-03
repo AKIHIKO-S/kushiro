@@ -989,7 +989,7 @@ app.post("/api/owner/operators/:id/reject", requireSameOrigin, requireOwnerStric
   auditOwner(req, "運営アカウント:登録を却下 " + accountAuditCode(req.params.id));
   res.json({ ok: true });
 });
-// ナビの鈴(通知)。「前に見た時刻」より後の申込・申込者による変更と、直るまで出す要対応(メール送信失敗・控えの未送信)を返す。
+// ナビの鈴(通知)。申込・申込者による変更(未読と、一覧用の最新分)と、直るまで出す要対応(メール送信失敗・控えの未送信)を返す。
 // 役員の登録申請(承認待ち)の件数は、オーナーにだけ返す。個人情報は載せない。
 app.get("/api/admin/notifications", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");

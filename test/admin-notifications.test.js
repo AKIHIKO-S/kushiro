@@ -57,9 +57,55 @@ test("③ 初回・不正な since は、いまから数える", () => {
   assert.strictEqual(db.listAdminNotifications(undefined).items.length, 0);
 });
 
+// 時刻をずらして過去の申込を作る(同じ秒に作ると新旧が決まらないため)
+function age(submissionId, at) {
+  const sqlite = require("better-sqlite3")(process.env.DB_PATH);
+  sqlite.prepare("UPDATE entry_submissions SET created_at=? WHERE id=?").run(at, submissionId);
+  sqlite.close();
+}
+
+// これまでのテストで作った分を消して、件数を数えられるようにする
+function clearNotices() {
+  const sqlite = require("better-sqlite3")(process.env.DB_PATH);
+  sqlite.exec("DELETE FROM entry_changes; DELETE FROM entry_submissions");
+  sqlite.close();
+}
+
+test("⑤ 既読になっても、recent には最新5件が新しい順で残る(数字の元の items は空)", () => {
+  clearNotices();
+  for (let i = 1; i <= 7; i++) age(setup().r.submission_id, `2001-01-0${i} 10:00:00`);
+  const n = db.listAdminNotifications("2001-12-31 00:00:00");
+  assert.strictEqual(n.items.length, 0);
+  assert.deepStrictEqual(n.recent.map(i => i.at.slice(0, 10)), ["2001-01-07", "2001-01-06", "2001-01-05", "2001-01-04", "2001-01-03"]);
+  assert.ok(n.recent.every(i => i.unread === false));
+  const first = db.listAdminNotifications("");
+  assert.strictEqual(first.items.length, 0, "初回は数えない");
+  assert.strictEqual(first.recent.length, 5, "初回でも最新5件は出る");
+});
+
+test("⑥ 未読が5件より少なければ既読で5件まで埋め、多ければ未読を全部出す", () => {
+  const few = db.listAdminNotifications("2001-01-05 10:00:00");
+  assert.strictEqual(few.items.length, 2);
+  assert.deepStrictEqual(few.recent.map(i => i.unread), [true, true, false, false, false]);
+  const many = db.listAdminNotifications("2001-01-00 00:00:00");
+  assert.strictEqual(many.items.length, 7);
+  assert.strictEqual(many.recent.length, 7);
+  assert.ok(many.recent.every(i => i.unread));
+});
+
+test("⑦ 削除した大会の分は recent にも出ない", () => {
+  const { t, r } = setup();
+  age(r.submission_id, "2002-01-01 10:00:00");
+  assert.strictEqual(db.listAdminNotifications("").recent[0].tournament_id, t.id);
+  db.deleteTournament(t.id);
+  assert.ok(db.listAdminNotifications("").recent.every(i => i.tournament_id !== t.id));
+});
+
 test("④ 通知に連絡先などの個人情報を載せない", () => {
   setup();
-  const json = JSON.stringify(db.listAdminNotifications(LONG_AGO));
+  const n = db.listAdminNotifications(LONG_AGO);
+  assert.ok(n.recent.length >= 1);
+  const json = JSON.stringify(n);
   assert.ok(!/tsuuchi@example|連絡 太郎|0154-00-0000|通知 一郎|つうち/.test(json), "連絡先・選手名・ふりがなは載せない");
 });
 
