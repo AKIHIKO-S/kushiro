@@ -1515,6 +1515,7 @@ html body .toast { z-index: 100001; }
  <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openTidyDialog()" title="所属(学校名)からカテゴリを判定し、支部名を正規化。変更内容をプレビューで確認してから一括適用します">支部・カテゴリを整える</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openInferDialog()" title="空欄の支部を同じ所属の選手から、空欄のふりがなを名字辞書から推測して補完(プレビュー確認あり)">空欄を推測で補完</button>
+ <button class="btn btn-sm btn-ghost" onclick="ParticipationUI.open()" title="大会に参加した記録の取り込み・取り消し・年度の集計(試合や戦績には影響しません)">年度の参加記録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openEntryFuriganaDialog()" title="申込フォームに入力されたふりがなを、氏名(漢字)が同じ選手のふりがなとして登録(選手DBにふりがながある人は変えません。個別・一括)">申込のふりがなを登録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openTeamBranchDialog()">チームごとに支部を登録</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openRenameTeamDialog()" title="所属名の表記ゆれを一括で統一(例: 鳥取中学 → 鳥取中学校)。対象件数を確認してから適用します">所属名を統一</button>
@@ -1603,6 +1604,7 @@ html body .toast { z-index: 100001; }
 <script src="/shared/submission-editor.js"></script>
 <script src="/admin/entry-desk.js?v=20261203b"></script>
 <script src="/admin/entry-statistics.js?v=20261203d"></script>
+<script src="/admin/participation.js"></script>
 <script>
 const { h, esc, api, toast, fmtDate, fmtDateShort, clear,
  parsePaste, downloadCSV, downloadJSON, openModal, EV_TYPES, ROUNDS, CATS } = TT;

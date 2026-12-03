@@ -1798,6 +1798,26 @@ app.post("/api/players/entry-furigana/apply", requireAdmin, backupBeforeBulk, (r
   auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
   res.json(withBackup(req, r));
 });
+// 年度の参加記録(運営・管理画面): 取込ファイルの確認 → 取り込み(大会ごとに置き換え=冪等) → 大会ごとの取り消し・集計。
+// 試合・Elo・公開ページには影響しない。取り込み・取り消しの直前に自動バックアップ。監査は件数と担当コードだけ。
+app.post("/api/participation/preview", requireAdmin, (req, res) => {
+  const r = db.participation.preview(req.body || {});
+  res.status(r.error ? 400 : 200).json(r);
+});
+app.post("/api/participation/apply", requireAdmin, backupBeforeBulk, (req, res) => {
+  const r = db.participation.apply(req.body || {});
+  if (r.error) return res.status(400).json(r);
+  auditOwner(req, "participation_import " + r.tournaments.length + "大会 " + r.inserted + "件", "");
+  res.json(withBackup(req, r));
+});
+app.post("/api/participation/remove", requireAdmin, backupBeforeBulk, (req, res) => {
+  const r = db.participation.remove((req.body || {}).ext_id);
+  if (r.error) return res.status(404).json(r);
+  auditOwner(req, "participation_remove " + r.removed + "件", "");
+  res.json(withBackup(req, r));
+});
+app.get("/api/participation/seasons", requireAdmin, (req, res) => res.json({ seasons: db.participation.seasons() }));
+app.get("/api/participation/stats", requireAdmin, (req, res) => res.json(db.participation.stats(req.query.season)));
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
 app.post("/api/players/infer-furigana", requireAdmin, (req, res) => {
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));

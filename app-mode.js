@@ -82,6 +82,7 @@ const ENTRY_MODE_API = [
   [new RegExp(`^${E}/(link|suggest-player|create-player|resolve-branch|member-from-player|player-match)$`)],
   // 選手データベース(名寄せ用)
   [/^\/api\/players$/],
+  [/^\/api\/participation\/(preview|apply|remove|seasons|stats)$/],
   [/^\/api\/players\/(cleanup-invalid|normalize-categories|normalize-branches|infer-branches|infer-furigana|apply-fill|entry-furigana\/preview|entry-furigana\/apply|rename-team|rename-teams|rename-teams\/read|teams-without-branch|branches-by-team)$/],
   [/^\/api\/players\/[^/]+$/],
   [/^\/api\/players\/[^/]+\/(merge|affiliations)$/],
