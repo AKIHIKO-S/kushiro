@@ -1201,7 +1201,15 @@ app.get("/api/public/tournaments/:id/matches", requirePublicTournament, (req, re
     return o;
   }));
 });
-app.get("/api/public/stats", (req, res) => { res.json(db.getStats()); });
+// 件数は誰にでも返す。選手名・所属・選手IDを含む上位一覧は、選手DBの公開スイッチがオンのときと、ログイン中の運営にだけ返す。
+// 非公開に戻したあとに古い一覧が残らないよう、キャッシュには置かせない。
+function sendStats(req, res) {
+  const stats = db.getStats();
+  if (!pubPlayersEnabled() && !isAdminAuthed(req)) { stats.topPlayers = []; stats.ratingRanking = []; }
+  res.setHeader("Cache-Control", "no-store");
+  res.json(stats);
+}
+app.get("/api/public/stats", sendStats);
 // 全試合の平均値 (選手プロフィールの相対比較用 #243)。60秒キャッシュ。
 app.get("/api/public/stats/match-averages", (req, res) => {
   try { res.set("Cache-Control", "public, max-age=60").json(db.getGlobalMatchAverages()); }
@@ -5407,7 +5415,7 @@ app.post("/api/import/players", requireAdmin, (req, res) => {
 });
 
 // ═══ 統計 ═══════════════════════════════════════════════
-app.get("/api/stats", (req, res) => { res.json(db.getStats()); });
+app.get("/api/stats", sendStats);
 app.get("/api/last-updated", (req, res) => { res.json({ t: db.getLastUpdated() }); });
 app.get("/api/health", (req, res) => {
   // 公開ヘルスチェックは最小限のみ (M1: バージョン/メモリ/環境などの内部情報は出さない)。
