@@ -1409,6 +1409,12 @@ body{ background:#fbfaf7; }
 /* 選手名鑑(2026-12-02): 申込集計モードでは「選手データベース」だけを出す / 公開前の確認帯 / もっと見る / 選手ページ */
 body.entry-only .tab:not([data-tab="search"]), body.entry-only #vBnavMore, body.entry-only #vBurger, body.entry-only #vBnav { display:none !important; }
 body.entry-only { padding-bottom: 0 !important; }
+
+/* メニューを絞る(2026-12-03 オーナー指示): 大会進行・マイ番号・ランキング・観戦ビューの入口を出さない。
+   画面とコードは残してある。戻すときは <body> の class="menu-lite" を外す(URL・#ハッシュで直接開くのは今も可)。 */
+body.menu-lite .tab[data-tab="live"], body.menu-lite .tab[data-tab="myportal"], body.menu-lite .tab[data-tab="ranking"],
+body.menu-lite .tab[href^="/viewer/live"], body.menu-lite .st-more[href="#ranking"] { display:none !important; }
+body.menu-lite .v-bnav { grid-template-columns:repeat(3,1fr); }
 .pdb-preview { margin:0 0 12px; padding:10px 14px; background:#fff4d6; color:#5b3a00; border:1px solid #e6c36a; font-size:15px; text-align:center; }
 .pdb-more { display:block; width:100%; min-height:56px; margin:14px 0 24px; border:1.5px solid var(--tc-ink, #1d1d1f); background:#fff; color:var(--tc-ink, #1d1d1f); font:700 17px/1.2 inherit; font-family:inherit; border-radius:10px; cursor:pointer; }
 .pdb-more:disabled { opacity:.5; }
@@ -1423,7 +1429,7 @@ body.entry-only { padding-bottom: 0 !important; }
 .pp-mates a { display:inline-flex; align-items:center; min-height:44px; padding:0 14px; border:1px solid var(--tc-line, #d8d6d0); border-radius:999px; background:#fff; color:inherit; text-decoration:none; font-size:15px; }
 </style>
 </head>
-<body>
+<body class="menu-lite">
 
 <!-- KTTA Platform ヒーロー -->
 <div class="hero">
@@ -1454,9 +1460,9 @@ body.entry-only { padding-bottom: 0 !important; }
 <div class="tabs">
  <button class="v-burger" id="vBurger" aria-label="メニューを開く">メニュー</button>
  <div class="tabs-in" id="tabsIn">
- <button class="tab active" data-tab="live">大会進行</button>
+ <button class="tab" data-tab="live">大会進行</button>
  <button class="tab" data-tab="myportal">マイ番号</button>
- <button class="tab" data-tab="search">選手データベース</button>
+ <button class="tab active" data-tab="search">選手データベース</button>
  <button class="tab" data-tab="ranking">ランキング</button>
  <button class="tab" data-tab="stats">統計</button>
  <button class="tab" data-tab="tournaments">大会一覧</button>
@@ -1504,7 +1510,7 @@ body.entry-only { padding-bottom: 0 !important; }
  </div>
 
  <!-- 選手データベース (検索のみ) -->
- <div class="tab-panel hidden" id="tab-search">
+ <div class="tab-panel" id="tab-search">
  <div class="pdb-masthead">
    <div class="k">KUSHIRO TABLE TENNIS · 選手名鑑</div>
    <h2><span class="crane"></span>選手名鑑</h2>
@@ -1514,8 +1520,8 @@ body.entry-only { padding-bottom: 0 !important; }
  <div id="playerList" class="player-list"></div>
  </div>
 
- <!-- 大会進行 (Live - デフォルト) -->
- <div class="tab-panel" id="tab-live">
+ <!-- 大会進行 (Live) -->
+ <div class="tab-panel hidden" id="tab-live">
  <div class="card">
  <div class="card-head">
  <div class="card-title">大会進行</div>
@@ -1561,7 +1567,7 @@ body.entry-only { padding-bottom: 0 !important; }
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg><span>進行</span></button>
  <button class="tab v-bnav-btn" data-tab="myportal" aria-label="マイ番号">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 7 20M17 4l-2 16M5 9h15M4 15h15"/></svg><span>マイ番号</span></button>
- <button class="tab v-bnav-btn" data-tab="search" aria-label="選手">
+ <button class="tab v-bnav-btn active" data-tab="search" aria-label="選手">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg><span>選手</span></button>
  <button class="tab v-bnav-btn" data-tab="tournaments" aria-label="大会">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v5a4 4 0 0 1-8 0V4zM8 5H5v1a3 3 0 0 0 3 3M16 5h3v1a3 3 0 0 0-3 3M10 20h4M12 13v4"/></svg><span>大会</span></button>
@@ -1660,7 +1666,7 @@ const V = {
  }
  V._lastHash = h;
  V._navBack = false;
- if (!h) return V.showTab(V.entryOnly ? "search" : "tournaments", true);
+ if (!h) return V.showTab("search", true);   // 既定の画面は選手名鑑
  const [type, id] = h.split("/");
  if (V.entryOnly && type !== "search" && type !== "player") return V.showTab("search", true);
  if (type === "tournament" && id) V.openTournament(id, false);
@@ -1715,7 +1721,7 @@ const V = {
    V._navBack = true;                  // 戻り操作はスタックに積まない
    const prev = V._navStack.pop();
    location.hash = prev || "";         // hashchange → 直前のページを復元
-   if (!prev) V.showTab(V.entryOnly ? "search" : "tournaments", true);
+   if (!prev) V.showTab("search", true);
    return;
  }
  if (history.length > 1) history.back();
