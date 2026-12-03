@@ -61,7 +61,7 @@ test("申込・後日修正・選手DBの API は通す", () => {
     ["PUT", "/api/tournaments/t1/entry-settings"], ["POST", "/api/tournaments/t1/entry-settings/copy"],
     ["GET", "/api/tournaments/t1/applicants.xlsx"], ["GET", "/api/tournaments/t1/aggregation.xlsx"],
     ["GET", "/api/tournaments/t1/entry-form-config"],
-    ["POST", "/api/public/tournaments/t1/submit-team-entry"], ["POST", "/api/public/tournaments/t1/entry"], ["GET", "/api/public/open-tournaments"],
+    ["POST", "/api/public/tournaments/t1/submit-team-entry"], ["GET", "/api/public/open-tournaments"],
     ["GET", "/api/applicant/edit-view"], ["POST", "/api/applicant/submission"], ["GET", "/api/applicant/me"],
     ["GET", "/api/submissions/s1/edit-view"], ["PUT", "/api/submissions/s1"],
     ["POST", "/api/submissions/s1/mail-resend"],
@@ -91,6 +91,7 @@ test("公開画面: 閲覧・観戦・審判・埋込・トップは閉じ、申
 
 test("申込者の画面と修正部品が呼ぶ API はすべて通る", () => {
   assert.ok(M.isApiAllowedInEntryMode("POST", "/api/public/tournaments/abc/submit-team-entry"));
+  assert.equal(M.isApiAllowedInEntryMode("POST", "/api/public/tournaments/abc/entry"), false);
   ["entry_form.js", "public/shared/submission-editor.js"].forEach(f => {
     const urls = read(f).match(/\/api\/[a-z][a-zA-Z0-9_\-/]*/g) || [];
     urls.filter(u => !u.endsWith("/")).forEach(u => {
@@ -98,6 +99,12 @@ test("申込者の画面と修正部品が呼ぶ API はすべて通る", () => 
       assert.ok(M.isApiAllowedInEntryMode("POST", concrete) || M.isApiAllowedInEntryMode("GET", concrete), f + ": " + u);
     });
   });
+});
+
+test("公開閲覧の大会申込は受付番号付きフォームだけへ進む", () => {
+  const viewer = read("public/viewer/index.html");
+  assert.match(viewer, /href: `\/entry\/\$\{encodeURIComponent\(t\.id\)\}`/);
+  assert.doesNotMatch(viewer, /EN\.openForm|api\.post\(`\/api\/public\/tournaments\/\$\{t\.id\}\/entry`/);
 });
 
 test("server.js の全 API を分類: 申込集計モードで通る入口は承認済みの一覧と一致する", () => {
@@ -158,6 +165,9 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   const es = await fetch(BASE + `/api/tournaments/${c.id}/entry-settings`, { method: "PUT", headers: adm,
     body: JSON.stringify({ entries_open: 1, event_config: [{ name: "男子シングルス", type: "singles", fee: 700 }] }) });
   assert.strictEqual(es.status, 200);
+  const oldEndpoint = `/api/public/tournaments/${c.id}/entry`;
+  assert.strictEqual((await fetch(BASE + oldEndpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "旧経路 太郎", events: ["男子シングルス"] }) })).status, 404,
+    "旧公開申込APIは受付しない");
   const land = await fetch(BASE + "/entry").then(r => r.text());
   assert.match(land, /モード検証大会/);
   assert.ok(land.includes(`/entry/${c.id}`));
@@ -182,6 +192,8 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);
   assert.strictEqual((await noFollow("/viewer")).status, 200, "大会運営モードでは閲覧画面に戻る");
+  assert.strictEqual((await fetch(BASE + oldEndpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "旧経路 太郎", events: ["男子シングルス"] }) })).status, 404,
+    "大会運営モードでも旧公開申込APIは受付しない");
   assert.strictEqual((await noFollow("/entry")).headers.get("location"), "/viewer");
   const pub = await fetch(BASE + "/api/public/tournaments");
   assert.strictEqual(pub.status, 200);

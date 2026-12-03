@@ -1231,16 +1231,6 @@ app.all("/api/public/players/:id/event-stats", (req, res) => res.status(404).jso
 app.get("/api/public/open-tournaments", (req, res) => {
   res.json(db.getOpenTournaments().map(sanitizeTournamentPublic));
 });
-app.post("/api/public/tournaments/:id/entry", entryRateLimit, async (req, res) => {
-  const payload = req.body || {};
-  if (isHoneypotTripped(payload)) return res.status(201).json({ ok: true, screened: true });
-  const ts = await verifyTurnstile(payload.cf_turnstile_token, clientIp(req));
-  if (!ts.ok) return res.status(403).json({ error: "認証(Turnstile)に失敗しました。ページを再読み込みしてお試しください。", captcha: true });
-  const r = db.createEntry(req.params.id, payload);
-  if (r.error) return res.status(400).json(r);
-  res.status(201).json(r);
-});
-
 // 新方式: 申込フォーム (entry_form.js) からの team-style POST 受け口
 // ── スパム対策: Cloudflare Turnstile 検証 + ハニーポット (無償・無人運用) ──
 // TURNSTILE_SECRET を設定した瞬間に有効化。未設定なら素通り(他の対策=スクリーニング/レート制限/承認は機能)。

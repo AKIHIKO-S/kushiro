@@ -428,7 +428,7 @@ admin の進行管理タブ → 「📥 JSON 読込」ボタンから利用可�
 - `GET /api/public/matches?player_name=&year=&event=&...` **JTTA風試合検索**
 - `GET /api/public/matches/filters` 検索フィルタ選択肢
 - `GET /api/public/open-tournaments` 申込受付中の大会
-- `POST /api/public/tournaments/:id/entry` **公開申込** (no auth)
+- `POST /api/public/tournaments/:id/submit-team-entry` **公開申込** (受付番号と控えメール付き)
 - `GET /api/public/stats` 集計
 - `GET /api/public/last-updated` 最終更新時刻(ポーリング用)
 

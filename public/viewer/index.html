@@ -3397,7 +3397,7 @@ const MS = {
 };
 
 // ═══════════════════════════════════════════════════════
-// 大会申込 (Entry) モジュール - 公開フォーム
+// 大会申込 (Entry) モジュール - 受付番号付きの現行フォームへ案内
 // ═══════════════════════════════════════════════════════
 const EN = {
  async init() {
@@ -3423,7 +3423,7 @@ const EN = {
  "申込締切: " + fmtDate(t.entry_deadline)) : null,
  t.description ? h("div", { className: "text-sm mt-2" }, t.description) : null,
  ),
- h("button", { className: "btn", onClick: () => EN.openForm(t) }, "申込フォーム"),
+ h("a", { className: "btn", href: `/entry/${encodeURIComponent(t.id)}` }, "申込フォーム"),
  ),
  h("div", { className: "text-xs text-sub" },
  "申込可能種目: ",
@@ -3433,85 +3433,6 @@ const EN = {
  );
  el.appendChild(card);
  });
- },
-
- openForm(t) {
- const events = t.entry_events || ["男子シングルス", "女子シングルス"];
- let selected = new Set();
- const eventChips = h("div", { className: "entry-events-list" });
- events.forEach(e => {
- const chip = h("div", { className: "entry-event-chip", "aria-pressed": "false", ...V._kbtn(() => {
- if (selected.has(e)) { selected.delete(e); chip.classList.remove("selected"); chip.setAttribute("aria-pressed", "false"); }
- else { selected.add(e); chip.classList.add("selected"); chip.setAttribute("aria-pressed", "true"); }
- }) }, e);
- eventChips.appendChild(chip);
- });
-
- const body = h("div", {},
- h("div", { className: "text-sm text-sub mb-3" },
- `${t.name} (${fmtDate(t.date) || ""})`),
- h("div", { className: "entry-form-grid" },
- h("div", { className: "field" },
- h("label", { className: "field-label" }, "氏名 *"),
- h("input", { className: "input", id: "enName", placeholder: "山田 太郎",
- onInput: (e) => {
- // ふりがな自動入力
- const f = document.getElementById("enFurigana");
- if (!f.value) {
- const auto = TT.lookupFurigana(e.target.value);
- if (auto) f.placeholder = auto + "(自動推測)";
- }
- } })),
- h("div", { className: "field" },
- h("label", { className: "field-label" }, "ふりがな"),
- h("input", { className: "input", id: "enFurigana", placeholder: "やまだ たろう" })),
- h("div", { className: "field" },
- h("label", { className: "field-label" }, "所属"),
- h("input", { className: "input", id: "enTeam", placeholder: "高校" })),
- h("div", { className: "field" },
- h("label", { className: "field-label" }, "性別"),
- h("select", { className: "input", id: "enGender" },
- h("option", { value: "male" }, "男子"),
- h("option", { value: "female" }, "女子"))),
- h("div", { className: "field" },
- h("label", { className: "field-label" }, "カテゴリ"),
- h("select", { className: "input", id: "enCat" },
- h("option", { value: "general" }, "一般"),
- h("option", { value: "high" }, "高校"),
- h("option", { value: "middle" }, "中学"),
- h("option", { value: "elementary" }, "小学"),
- h("option", { value: "senior" }, "シニア"))),
- ),
- h("div", { className: "field mt-3" },
- h("label", { className: "field-label" }, "出場種目 *（複数選択可）"),
- eventChips,
- ),
- h("div", { className: "field mt-2" },
- h("label", { className: "field-label" }, "備考"),
- h("textarea", { id: "enNote", rows: 2, placeholder: "ダブルスペア、連絡事項など（任意）" }),
- ),
- h("div", { className: "text-xs text-sub mt-2" },
- "※ 既に登録されている選手の場合、氏名と所属が一致すると既存データに紐付きます。"),
- );
- const foot = h("button", { className: "btn", onClick: async () => {
- const name = document.getElementById("enName").value.trim();
- if (!name) return toast("氏名を入力してください", "err");
- if (!selected.size) return toast("出場種目を選択してください", "err");
- const data = {
- name,
- furigana: document.getElementById("enFurigana").value.trim() || TT.lookupFurigana(name),
- team: document.getElementById("enTeam").value.trim(),
- gender: document.getElementById("enGender").value,
- category: document.getElementById("enCat").value,
- events: [...selected],
- note: document.getElementById("enNote").value.trim(),
- };
- const r = await api.post(`/api/public/tournaments/${t.id}/entry`, data);
- if (r.error) return toast(r.error, "err");
- toast(`申込を送信しました（${r.events.length}種目）`, "ok");
- document.querySelector(".modal-bg")?.remove();
- } }, "申込送信");
- TT.openModal("大会申込フォーム", body, foot);
  },
 };
 
