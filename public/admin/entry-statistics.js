@@ -40,7 +40,7 @@
   function stop() { generation++; }
   function mount(options) {
     const token = ++generation;
-    const S = { tid: options.tournamentId || "", data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
+    const S = { tid: options.tournamentId || "", mode:"tournament", annualYear:"", requestId:0, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
     const box = h("section", { class: "es-page", "aria-label": "申込統計", "aria-busy": "true" }, text("統計を読み込んでいます…", "es-loading"));
     const alive = () => token === generation && box.isConnected;
     const path = tail => "/api/admin/entry-statistics/" + encodeURIComponent(S.tid) + tail;
@@ -52,16 +52,18 @@
     const value = (m, metric = S.metric) => m && number(m[metric]) ? int(m[metric]) : "未確定";
     const unit = () => METRICS[S.metric][1];
     async function load() {
+      const requestId = ++S.requestId;
       box.setAttribute("aria-busy", "true");
       try {
-        const data = await root.TT.api.get("/api/admin/entry-statistics" + (S.tid ? "?tournament_id=" + encodeURIComponent(S.tid) : ""));
-        if (!alive()) return;
+        const data = await root.TT.api.get("/api/admin/entry-statistics" + (S.mode === "annual" ? "?scope=annual" + (S.annualYear ? "&year=" + encodeURIComponent(S.annualYear) : "") : S.tid ? "?tournament_id=" + encodeURIComponent(S.tid) : ""));
+        if (!alive() || requestId !== S.requestId) return;
         if (!data || data.error) throw new Error(data && data.error || "統計を取得できませんでした。");
         S.data = data; S.tid = data.selected_id || S.tid;
-        S.group = data.groups.some(g => g.id === S.group) ? S.group : "all";
+        if (S.mode === "annual") S.annualYear = String(data.year);
+        else S.group = data.groups.some(g => g.id === S.group) ? S.group : "all";
         S.preview = null; render();
       } catch (e) {
-        if (!alive()) return;
+        if (!alive() || requestId !== S.requestId) return;
         box.replaceChildren(h("h1", {}, "申込・参加費の統計"), text(e.message || "通信できませんでした。", "es-warning"), button("もう一度読み込む", load, { class: "es-button" }));
       } finally { if (alive()) box.setAttribute("aria-busy", "false"); }
     }
@@ -298,8 +300,23 @@
     }
     function render() {
       const data = S.data;
+      const switcher = h("div", { class:"es-mode", role:"group", "aria-label":"統計の範囲" },
+        button("大会別", () => { if(S.mode !== "tournament") { S.mode="tournament"; load(); } }, { "aria-pressed":S.mode === "tournament" }),
+        button("年度全体", () => { if(S.mode !== "annual") { S.mode="annual"; load(); } }, { "aria-pressed":S.mode === "annual" }));
+      if (S.mode === "annual") {
+        const total=data.totals;
+        box.replaceChildren(...[h("header", {class:"es-heading"}, h("h1", {}, "申込・参加費の統計")), switcher,
+          h("label", {class:"es-annual-select"}, "年度", h("select", {"aria-label":"集計する年度", onchange:e=>{ S.annualYear=e.target.value; load(); }}, data.years.map(y=>h("option", {value:y,selected:y===data.year}, y+"年度")))),
+          text("4月から翌年3月まで。確定申込を集計し、同じ選手の複数大会出場は年度の実人数で1人として数えます。参加費は入金額ではありません。"),
+          h("section", {class:"es-money", "aria-label":"年度の集計"}, [["大会数",total.tournaments,"大会"],["確定申込",total.entries,"件"],["選手実人数",total.unique_players,"人"],["延べ出場",total.person_slots,"人"],["確認できる参加費",total.known_fee,"円"],["金額不明",total.unknown_fee_entries,"件"]].map(([label,n,unit])=>h("p", {},label,h("b", {},number(n)?int(n)+unit:"未確定")))),
+          total.unmatched_players ? text("選手ID未照合 " + int(total.unmatched_players) + "枠があるため、年度の実人数は未確定です。", "es-warning") : null,
+          total.unknown_fee_entries ? text("参加費不明の申込があるため、表示額は確認できる分のみです。", "es-warning") : null,
+          total.unverified_tournaments ? text("原資料の全件確認前の大会が " + int(total.unverified_tournaments) + "件あります。", "es-warning") : null,
+          h("section", {class:"es-annual-list"}, h("h2", {}, "大会別の内訳"), text("表は横にスクロールできます。"), table("年度内の大会別申込統計", ["開催日", "大会名", "資料", "申込件数", "実人数", "延べ出場", "参加費既知額", "不明"], data.tournaments.map(t=>[t.date, button(t.name,()=>{S.tid=t.tournament_id;S.mode="tournament";load();},{class:"es-button"}), DATA_STATUS[t.data_status]||"未確認",int(t.entries),number(t.unique_players)?int(t.unique_players):"未確定",int(t.person_slots),int(t.known_fee)+"円",int(t.unknown_fee_entries)])))].filter(Boolean));
+        box.setAttribute("aria-busy", "false"); return;
+      }
       box.replaceChildren(h("header", { class: "es-heading" }, h("h1", {}, "申込・参加費の統計"),
-        data.tournament ? h("div", { class:"es-actions" }, button("大会全体のExcel", () => download("/export.xlsx", "申込統計_" + data.tournament.name), { class: "es-button" }), S.group !== "all" ? button("表示中の団体のExcel", () => download("/group/" + encodeURIComponent(S.group) + "/export.xlsx", "申込統計_" + currentGroup().name), { class:"es-button" }) : null) : null), controls());
+        data.tournament ? h("div", { class:"es-actions" }, button("大会全体のExcel", () => download("/export.xlsx", "申込統計_" + data.tournament.name), { class: "es-button" }), S.group !== "all" ? button("表示中の団体のExcel", () => download("/group/" + encodeURIComponent(S.group) + "/export.xlsx", "申込統計_" + currentGroup().name), { class:"es-button" }) : null) : null), switcher, controls());
       if (!data.tournament || !data.selected) { box.append(text("統計を表示する大会を選んでください。申込がない場合もサンプルデータは表示しません。", "es-empty")); return; }
       box.append(...[nav(), S.tab === "overview" ? overview() : S.tab === "teams" ? teams() : cumulative(),
         data.comparison_moved ? text("設定済みの前年大会が別の大会系列に移動しました。比較対象と原資料の確認設定で、前年度の比較大会を指定し直してください。", "es-warning") : null,

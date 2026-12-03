@@ -3480,7 +3480,7 @@ app.post("/api/entrants/:id/resolve-branch", requireAdmin, (req, res) => {
 const entryStatistics = require("./lib/entry-statistics");
 app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
   res.set("Cache-Control","no-store");
-  const r=entryStatistics.buildStatistics(db,String(req.query.tournament_id||""));res.status(r.error?r.status||400:200).json(r);
+  const r=req.query.scope==="annual" ? entryStatistics.buildAnnualStatistics(db,req.query.year) : entryStatistics.buildStatistics(db,String(req.query.tournament_id||""));res.status(r.error?r.status||400:200).json(r);
 });
 app.put("/api/admin/entry-statistics/:id/settings",requireAdmin,(req,res)=>{
   const r=entryStatistics.saveSettings(db,req.params.id,req.body||{});res.status(r.error?r.status||400:200).json(r);

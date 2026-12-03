@@ -8,6 +8,22 @@ function setup(year){const t=db.createTournament({name:'統計合成大会'+year
 function person(n){return db.createPlayer({name:'架空 '+n,team:'統計クラブ',furigana:'かくう'});}
 function entry(t,p,opts={}){return db.createEntrant({tournament_id:t.id,event:EV[0].name,name:p.name,team:p.team,player_id:p.id,status:'confirmed',fee:700,applied_at:t.date+'T10:00:00+09:00',...opts});}
 function settings(t,extra={}){return stats.saveSettings(db,t.id,{series_key:'統計テスト',data_status:'complete',...extra});}
+test('年度全体は4月始まりで複数大会を合算し、選手ID・取消・参加費不明を区別する',()=>{
+ const a=db.createTournament({name:'年度集計A',date:'2035-04-01'}),b=db.createTournament({name:'年度集計B',date:'2036-03-31'}),next=db.createTournament({name:'翌年度大会',date:'2036-04-01'});
+ for(const t of [a,b,next])db.updateEntrySettings(t.id,{event_config:EV});
+ const p=person('年度集計一'),q=person('年度集計二');
+ entry(a,p);entry(a,p);entry(b,p);entry(b,q,{event:'料金未設定',player_id:null,fee:0});entry(b,q,{status:'cancelled'});entry(next,q);
+ settings(a);
+ const r=stats.buildAnnualStatistics(db,2035);
+ assert.deepEqual(r.tournaments.map(t=>t.tournament_id),[a.id,b.id]);
+ assert.equal(r.totals.tournaments,2);assert.equal(r.totals.entries,4);assert.equal(r.totals.person_slots,4);
+ assert.equal(r.totals.unique_players,null);assert.equal(r.totals.unmatched_players,1);
+ assert.equal(r.totals.known_fee,2100);assert.equal(r.totals.unknown_fee_entries,1);
+ assert.equal(r.totals.unverified_tournaments,1);
+ assert.equal(stats.buildAnnualStatistics(db,2036).totals.unique_players,1);
+ assert.equal(stats.buildAnnualStatistics(db,2040).status,404);
+ assert.ok(!JSON.stringify(r).includes('contact_email'));
+});
 test('同大会の出場回数は選手IDと開催回で重複除去し、取消・未照合・将来回を加算しない',()=>{
  const a=setup(2022),b=setup(2023),future=setup(2024),p=person('出場回数'),q=person('相方回数');
  for(const t of [a,b,future])settings(t,{series_key:'出場回数専用'});
