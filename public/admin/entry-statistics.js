@@ -46,7 +46,7 @@
   function stop() { generation++; }
   function mount(options) {
     const token = ++generation;
-    const S = { tid: options.tournamentId || "", mode:"tournament", annualYear:"", requestId:0, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
+    const S = { tid: options.tournamentId || "", mode:"tournament", annualYear:"", requestId:0, pendingEdit:null, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
     const box = h("section", { class: "es-page", "aria-label": "申込統計", "aria-busy": "true" }, text("統計を読み込んでいます…", "es-loading"));
     const alive = () => token === generation && box.isConnected;
     const path = tail => "/api/admin/entry-statistics/" + encodeURIComponent(S.tid) + tail;
@@ -261,7 +261,7 @@
     }
     const FIELD_LABELS = { name: "氏名", furigana: "かな", team: "出場所属", region: "支部", gender: "性別", division: "料金区分", player_id: "選手ID", fee: "保存額（円）" };
     const SLOT_LABELS = { player: "選手", partner: "相方", "member:0": "団体メンバー1" };
-    function editPerson(p) {
+    function editPerson(p, linkOnly = false) {
       const area = box.querySelector("#es-correction-preview");
       const entry = S.data.normalized_entries.find(e => e.id === p.entrant_id || e.id === p.entry_id);
       if (!entry || !p.slot) { area.replaceChildren(text("修正対象の枠を特定できません。再読み込みしてください。", "es-warning")); return; }
@@ -277,6 +277,7 @@
         showCorrectionPreview([{ entrant_id: entry.id, slot: p.slot, version: entry.version, fields }], area);
       } });
       Object.entries(FIELD_LABELS).forEach(([key, label]) => {
+        if (linkOnly && key !== "player_id") return;
         if (p.player_id && (key === "name" || key === "furigana")) return;
         // 申込全体に属する項目は、同じ料金を複数の選手から編集させない。
         if ((key === "fee" || key === "division") && p.slot !== "player" && p.slot !== "member:0") return;
@@ -285,8 +286,32 @@
         inputs[key] = input; form.append(h("label", { for: id }, label, input));
       });
       form.append(h("button", { class: "es-button", type: "submit" }, "変更内容を確認"), button("閉じる", () => area.replaceChildren(), { class: "es-button" }));
-      area.replaceChildren(h("h3", {}, (p.name || "選手") + "の修正"), p.player_id ? text("紐づけ済み選手の氏名・かなは選手DBで修正してください。変更はこの選手IDに紐づく過去の統計明細にも反映されます。") : null, text("金額は申込単位です。ダブルス・団体でも1申込に1つの保存額を設定します。"), form);
-      (inputs.name || inputs.team).focus();
+      let searchPanel = null;
+      if (linkOnly) {
+        const query = h("input", { type:"search", value:p.name || "", "aria-label":"氏名または選手番号で候補を検索" });
+        const message = h("p", { class:"es-note", role:"status" });
+        const hits = h("ul", { class:"es-link-candidates" });
+        searchPanel = h("section", { class:"es-link-search" }, h("label", {}, "選手候補を探す", query), button("検索", async () => {
+          const q = query.value.trim();
+          if (q.length < 2) { message.textContent = "氏名または選手番号を2文字以上入力してください。"; hits.replaceChildren(); return; }
+          message.textContent = "候補を検索しています。"; hits.replaceChildren();
+          try {
+            const results = await root.TT.api.get("/api/players?search=" + encodeURIComponent(q));
+            if (!alive() || !area.contains(searchPanel)) return;
+            if (!Array.isArray(results)) throw new Error(results && results.error || "検索できませんでした。");
+            const candidates = results.filter(x => !x.merged_into).slice(0, 20);
+            message.textContent = candidates.length ? "氏名と所属を確認して選んでください。" : "候補がありません。選手DBの登録内容を確認してください。";
+            hits.replaceChildren(...candidates.map(x => h("li", {}, button((x.name || "氏名未登録") + " / " + (x.team || "所属未登録") + " / No." + (x.player_no || "なし"), () => {
+              inputs.player_id.value = x.player_no || x.id;
+              message.textContent = (x.name || "選手") + "（No." + (x.player_no || "なし") + "）を選択しました。変更内容を確認してから適用してください。";
+            }, { class:"es-button" }))));
+          } catch (err) { if (alive() && area.contains(searchPanel)) message.textContent = err.message; }
+        }, { class:"es-button" }), message, hits);
+      }
+      area.replaceChildren(...[h("h3", {}, (p.name || "選手") + (linkOnly ? "の選手IDを紐づける" : "の修正")),
+        linkOnly ? text("氏名と大会当時の所属が一致する選手だけ紐づけできます。候補が違う場合は選手DBと申込内容を確認してください。") : p.player_id ? text("紐づけ済み選手の氏名・かなは選手DBで修正してください。変更はこの選手IDに紐づく過去の統計明細にも反映されます。") : null,
+        linkOnly ? searchPanel : text("金額は申込単位です。ダブルス・団体でも1申込に1つの保存額を設定します。"), form].filter(Boolean));
+      (linkOnly ? searchPanel.querySelector("input") : inputs.name || inputs.team).focus();
     }
     function correctionTools() {
       const file = h("input", { type: "file", accept: ".xlsx", "aria-label": "修正用Excelを選ぶ", onchange: async e => {
@@ -318,6 +343,19 @@
       notes.push(h("p", { class: "es-actions" }, button("年度の参加記録（取り込み・対応づけ）", openRecords, { class: "es-button" })));
       return h("div", { class: "es-records" }, notes);
     }
+    function annualUnmatched(data) {
+      const rows = data.unmatched_entries || [];
+      if (!rows.length) return null;
+      const content = h("div", {});
+      const panel = h("details", { class:"es-annual-unmatched", ontoggle:() => {
+        if (!panel.open || content.childNodes.length) return;
+        content.append(text("確定申込の未照合枠です。対象を選ぶと大会別の修正画面へ移ります。"),
+          table("選手ID未照合の申込枠", ["大会", "申込ID", "種目", "氏名", "かな", "出場所属", "対象"], rows.map(r => [r.tournament_name, r.entrant_id, r.event,
+            h("strong", { class:"es-player-name" }, r.name || "氏名未登録"), r.furigana, r.team,
+            button("紐づける", () => { S.pendingEdit = { entrant_id:r.entrant_id, slot:r.slot }; S.tid = r.tournament_id; S.mode = "tournament"; load(); }, { class:"es-button", "aria-label":r.name + "・" + r.tournament_name + "の選手IDを紐づける" })])));
+      } }, h("summary", {}, "選手ID未照合の一覧（" + int(rows.length) + "枠）"), content);
+      return panel;
+    }
     function render() {
       const data = S.data;
       const switcher = h("div", { class:"es-mode", role:"group", "aria-label":"統計の範囲" },
@@ -333,6 +371,8 @@
           total.participation_ignored ? text("申込がある大会に対応づけた参加記録 " + int(total.participation_ignored) + "件は、二重に数えないため含めていません。") : null,
           h("p", {class:"es-actions"}, button("年度の参加記録（取り込み・対応づけ）", openRecords, {class:"es-button"})),
           total.unmatched_players ? text("選手ID未照合 " + int(total.unmatched_players) + "枠があるため、年度の実人数は未確定です。", "es-warning") : null,
+          annualUnmatched(data),
+          data.excluded_tournaments ? text("全道大会 " + int(data.excluded_tournaments) + "件は、この統計に含めていません。", "es-note") : null,
           total.unknown_fee_entries ? text("参加費不明の申込があるため、表示額は確認できる分のみです。", "es-warning") : null,
           total.unverified_tournaments ? text("原資料の全件確認前の大会が " + int(total.unverified_tournaments) + "件あります。", "es-warning") : null,
           h("section", {class:"es-annual-list"}, h("h2", {}, "大会別の内訳"), text("表は横にスクロールできます。"), table("年度内の大会別申込統計", ["開催日", "大会名", "資料", "申込件数", "実人数", "延べ出場", "参加費既知額", "不明"], data.tournaments.map(t=>[t.date, button(t.name,()=>{S.tid=t.tournament_id;S.mode="tournament";load();},{class:"es-button"}), fromRecords(t)?SOURCE_LABEL:DATA_STATUS[t.data_status]||"未確認",amount(t,"entries"),number(t.unique_players)?int(t.unique_players):"未確定",int(t.person_slots),amount(t,"known_fee","円"),amount(t,"unknown_fee_entries")])))].filter(Boolean));
@@ -348,6 +388,11 @@
         current().entries === 0 ? text("確定申込は0件です。実データだけを表示しています。", "es-empty") : null,
         // 参加記録の大会には申込明細が無いので、明細・修正・比較設定は出さない
         appearances(), ...(records ? [] : [details(), correctionTools(), settings()]), definitions()].filter(node => node !== null));
+      if (S.pendingEdit) {
+        const target = data.people.find(p => (p.entrant_id || p.entry_id) === S.pendingEdit.entrant_id && p.slot === S.pendingEdit.slot);
+        S.pendingEdit = null;
+        if (target && !records) { editPerson(target, true); box.querySelector("#es-correction-preview").scrollIntoView({ block:"center" }); }
+      }
       box.setAttribute("aria-busy", "false");
     }
     root.queueMicrotask(load);

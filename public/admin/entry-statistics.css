@@ -236,6 +236,14 @@
 .es-page .es-annual-list .es-button { text-align: left; justify-content: flex-start; }
 .es-page .es-annual-list .es-table td:first-child { white-space: nowrap; }
 .es-page .es-annual-list .es-table td:nth-child(2) { min-width: 220px; }
+.es-page .es-annual-unmatched { margin-top: 10px; background: var(--es-ice); padding: 8px 12px; }
+.es-page .es-annual-unmatched .es-table-wrap { background: #fff; }
+.es-page .es-link-search { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px 12px; max-width: 700px; margin: 14px 0; }
+.es-page .es-link-search label { display: grid; gap: 5px; font-size: 13px; font-weight: 700; }
+.es-page .es-link-search > .es-note, .es-page .es-link-candidates { grid-column: 1 / -1; }
+.es-page .es-link-candidates { list-style: none; padding: 0; margin: 0; max-height: 270px; overflow: auto; }
+.es-page .es-link-candidates li { border-bottom: 1px solid #c6d3d9; }
+.es-page .es-link-candidates .es-button { width: 100%; justify-content: flex-start; text-align: left; border: 0; }
 @media (max-width: 850px) {
   .es-page .es-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .es-page .es-controls > .es-button { grid-column: 2; grid-row: 2; }

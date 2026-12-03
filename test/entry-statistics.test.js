@@ -24,6 +24,28 @@ test('年度全体は4月始まりで複数大会を合算し、選手ID・取�
  assert.equal(stats.buildAnnualStatistics(db,2040).status,404);
  assert.ok(!JSON.stringify(r).includes('contact_email'));
 });
+test('年度の未照合枠から既存の確認付き修正で選手IDを紐づけ、全道大会は除外する',()=>{
+ const district=db.createTournament({name:'地区の合成大会',date:'2045-05-10',level:'district'});
+ const hokkaido=db.createTournament({name:'全道の合成大会',date:'2045-08-10',level:'hokkaido'});
+ db.updateTournament(hokkaido.id,{level:'hokkaido'});
+ for(const t of [district,hokkaido])db.updateEntrySettings(t.id,{event_config:EV});
+ const p=person('年度未照合'),q=person('全道除外');
+ const pending=entry(district,p,{player_id:null});entry(hokkaido,q);
+ db.participation.apply({format:'ktta-participation-v1',season:'2045',tournaments:[{id:'princess-stats-2045',name:'北海道プリンセス卓球大会',date:'2045-09-26',records:[{name:q.name,event:'一般女子シングルス',team:q.team,type:'singles'}]}]});
+ const before=stats.buildAnnualStatistics(db,2045);
+ assert.deepEqual(before.tournaments.map(t=>t.tournament_id),[district.id]);
+ assert.equal(before.excluded_tournaments,2);
+ assert.equal(before.totals.entries,1);assert.equal(before.totals.unmatched_players,1);
+ assert.deepEqual(before.unmatched_entries.map(x=>[x.tournament_id,x.entrant_id,x.slot,x.name]),[[district.id,pending.id,'player',p.name]]);
+ assert.equal(stats.buildStatistics(db,hokkaido.id).status,404);
+ const row=db.getEntryStatisticsSource(district.id).entries.find(x=>x.id===pending.id);
+ const change={entrant_id:pending.id,slot:'player',version:row.version,fields:{player_id:p.player_no}};
+ assert.equal(db.applyEntryStatisticsCorrections(district.id,[change],{preview:true}).preview,true);
+ assert.equal(db.applyEntryStatisticsCorrections(district.id,[change]).ok,true);
+ const after=stats.buildAnnualStatistics(db,2045);
+ assert.equal(after.totals.unmatched_players,0);assert.equal(after.totals.unique_players,1);
+ assert.equal(after.unmatched_entries.length,0);
+});
 test('同大会の出場回数は選手IDと開催回で重複除去し、取消・未照合・将来回を加算しない',()=>{
  const a=setup(2022),b=setup(2023),future=setup(2024),p=person('出場回数'),q=person('相方回数');
  for(const t of [a,b,future])settings(t,{series_key:'出場回数専用'});
