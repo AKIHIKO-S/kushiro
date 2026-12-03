@@ -158,7 +158,7 @@
       return [day + "・受付を終えました"];
     };
     // 大会の一覧: 名前で探す・状態で絞る・並べ替え(既定は受付中→受付前→終了の順)
-    const LSORTS = [["", "標準の順(受付中が先)"], ["date_desc", "大会日が新しい順"], ["date_asc", "大会日が古い順"], ["deadline", "締切が近い順"],
+    const LSORTS = [["", "標準（受付中を優先）"], ["date_desc", "大会日が新しい順"], ["date_asc", "大会日が古い順"], ["deadline", "締切が近い順"],
       ["name", "大会名の順"], ["entries", "出場が多い順"]];
     const listBox = h("div", {});
     const renderTl = () => {
