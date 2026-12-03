@@ -1415,6 +1415,8 @@ body.entry-only { padding-bottom: 0 !important; }
 body.menu-lite .tab[data-tab="live"], body.menu-lite .tab[data-tab="myportal"], body.menu-lite .tab[data-tab="ranking"],
 body.menu-lite .tab[href^="/viewer/live"], body.menu-lite .st-more[href="#ranking"] { display:none !important; }
 body.menu-lite .v-bnav { grid-template-columns:repeat(3,1fr); }
+/* メニューのシートで、選択中の行が薄い地に白文字になって読めなかったのを直す */
+body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important; }
 .pdb-preview { margin:0 0 12px; padding:10px 14px; background:#fff4d6; color:#5b3a00; border:1px solid #e6c36a; font-size:15px; text-align:center; }
 .pdb-more { display:block; width:100%; min-height:56px; margin:14px 0 24px; border:1.5px solid var(--tc-ink, #1d1d1f); background:#fff; color:var(--tc-ink, #1d1d1f); font:700 17px/1.2 inherit; font-family:inherit; border-radius:10px; cursor:pointer; }
 .pdb-more:disabled { opacity:.5; }
