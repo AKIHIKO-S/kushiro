@@ -10,6 +10,7 @@
  "GET /api/admin/entry-statistics",
  "GET /api/admin/entry-statistics/:id/corrections.xlsx",
  "GET /api/admin/entry-statistics/:id/export.xlsx",
+ "GET /api/admin/entry-statistics/:id/group/:groupId/export.xlsx",
  "GET /api/admin/historical-ledgers/:id",
  "GET /api/admin/notifications",
  "GET /api/admin/qr",

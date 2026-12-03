@@ -3473,6 +3473,15 @@ app.get("/api/admin/entry-statistics/:id/export.xlsx",requireAdmin,(req,res)=>{
     res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-statistics.xlsx","Cache-Control":"no-store"}).end(entryWorkbook.buildEntryWorkbook(data));
   }catch(e){res.status(500).json({error:"申込統計Excelを生成できませんでした"});}
 });
+app.get("/api/admin/entry-statistics/:id/group/:groupId/export.xlsx",requireAdmin,(req,res)=>{
+  try {
+    const statistics=entryStatistics.buildStatistics(db,req.params.id);
+    if(statistics.error)return res.status(statistics.status||400).json(statistics);
+    const workbook=entryWorkbook.buildGroupStatisticsWorkbook(statistics,req.params.groupId);
+    if(!workbook)return res.status(404).json({error:"申込団体が見つかりません"});
+    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-statistics-group.xlsx","Cache-Control":"no-store"}).end(workbook);
+  }catch(e){res.status(500).json({error:"団体別統計Excelを生成できませんでした"});}
+});
 app.get("/api/admin/entry-statistics/:id/corrections.xlsx",requireAdmin,(req,res)=>{
   const source=db.getEntryStatisticsSource(req.params.id);if(source.error)return res.status(404).json(source);
   source.normalized_entries=source.entries;

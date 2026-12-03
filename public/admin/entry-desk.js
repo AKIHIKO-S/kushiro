@@ -173,11 +173,16 @@
       }[S.lsort];
       if (by) items = items.slice().sort(by);
       listBox.textContent = "";
-      listBox.append(items.length
-        ? h("div", { class: "ed-tl" }, items.map(t => h("a", { class: "ed-tl__row", href: (isFull() ? "#t/" : "#desk/") + encodeURIComponent(t.id) },
+      const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 1);
+      const old = items.filter(t => t.state === "closed" && t.date && new Date(t.date + "T00:00:00") < cutoff);
+      const recent = items.filter(t => !old.includes(t));
+      const row = t => h("a", { class: "ed-tl__row", href: (isFull() ? "#t/" : "#desk/") + encodeURIComponent(t.id) },
           h("span", { class: "ed-tl__name" }, t.name || "(名前なし)"),
           h("span", { class: "ed-tl__meta" }, meta(t)),
-          h("span", { class: "ed-tl__count" }, h("b", { class: "ed-num" }, t.entries), "出場確定・" + t.teams + "団体"))))
+          h("span", { class: "ed-tl__count" }, h("b", { class: "ed-num" }, t.entries), "出場確定・" + t.teams + "団体"));
+      const years = [...new Set(old.map(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0)))].sort((a,b)=>b-a);
+      listBox.append(items.length
+        ? h("div", { class: "ed-tl" }, recent.map(row), years.map(y => h("details", { class: "ed-archive", open: !!q }, h("summary", {}, y + "年度の大会（" + old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).length + "件）"), old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).map(row))))
         : h("div", { class: "ed-tl" }, h("p", { class: "ed-empty" }, d.items.length ? "条件に合う大会は見つかりません。" : (isFull() ? "まだ大会がありません。大会は「申込集計」モードでつくります。" : "まだ大会がありません。「大会をつくる」から始めてください。"))));
     };
     const count = (st) => d.items.filter(t => st === "all" || t.state === st).length;
@@ -512,8 +517,8 @@
 
   // 申込の流れ(準備→受付中→締切後)ごとの区切り。いまの段階(大会の状態)を濃く出す
   function phase(n, title, note, now, kids) {
-    return h("section", { class: "ed-phase" + (now ? " is-now" : ""), "aria-label": title },
-      h("div", { class: "ed-phase__head" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
+    return h("details", { class: "ed-phase" + (now ? " is-now" : ""), "aria-label": title, open: now },
+      h("summary", { class: "ed-phase__head" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
         note ? h("span", { class: "ed-phase__note" }, note) : null, now ? h("span", { class: "ed-phase__now" }, "いまここ") : null),
       kids);
   }
@@ -551,6 +556,10 @@
     const st = d.tournament.state;
     frame("desk", [
       headBox(),
+      h("nav", { class: "ed-alerts", "aria-label": "受付の確認事項" },
+        h("button", { class: "ed-chip", type: "button", onclick: () => { S.only = "warn"; renderDesk(); } }, "要確認 " + d.rows.filter(r => r.issues.length).length + "件"),
+        h("button", { class: "ed-chip", type: "button", onclick: () => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
+        h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
       phase(1, "準備", "申込フォームを用意して、URLを配る", st === "before", prepButtons()),
       phase(2, "受付中", "届いた申込を見て、要確認を直す", st === "open", [
         h("div", { class: "ed-tools" },

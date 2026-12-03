@@ -16,7 +16,7 @@ function resolveMode(envValue, storedValue) {
 const T = "/api/tournaments/[^/]+";
 const E = "/api/entrants/[^/]+";
 const ENTRY_MODE_API = [
-  [/^\/api\/admin\/entry-statistics(\/[^/]+\/(settings|export\.xlsx|corrections(\.xlsx|\/read)?))?$/],
+  [/^\/api\/admin\/entry-statistics(\/[^/]+\/(settings|export\.xlsx|group\/[^/]+\/export\.xlsx|corrections(\.xlsx|\/read)?))?$/],
   // 認証(監督・選手・審判の入口は閉じる)と本体の保守
   [/^\/api\/auth\/session$/],
   [/^\/api\/auth\/(admin|owner|applicant)\/session$/],

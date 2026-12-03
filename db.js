@@ -11376,6 +11376,7 @@ function applyEntryStatisticsCorrections(tournamentId, changes, opts) {
       if(!p || seen.has(key))return {error:"修正枠が存在しないか、同じ枠が重複しています",status:400};seen.add(key);
       const fields=change.fields||{}, allowed=["name","furigana","team","region","gender","division","player_id","fee"];
       if(Object.keys(fields).some(k=>!allowed.includes(k)))return {error:"修正できない項目が含まれます",status:400};
+      if(p.player_id && (fields.name!==undefined || fields.furigana!==undefined) && fields.player_id===undefined)return {error:"紐づけ済み選手の氏名・ふりがなは選手DBで修正してください",status:400};
       const next={...p};for(const k of ["name","furigana","team","region","gender"])if(fields[k]!==undefined)next[k]=String(fields[k]??"").trim().slice(0,200);
       if(!next.name)return {error:"氏名を空欄にはできません",status:400};
       if(fields.gender!==undefined&&!['','male','female','mixed'].includes(next.gender))return {error:"性別の値が正しくありません",status:400};
