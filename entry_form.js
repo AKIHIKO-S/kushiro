@@ -1089,6 +1089,7 @@ function buildEntryFormHTML(tournament, events, opts) {
   .first-time.zendo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
   .zendo-lb { font-size: 13px; font-weight: 700; flex: 1 0 100%; }
   .tt-dupwarn { grid-column: 1 / -1; font-size: 13px; line-height: 1.6; color: #7a4300; background: #fff4e0; border: 1px solid #e8c48a; border-radius: 4px; padding: 8px 10px; margin: 2px 0; }
+  .tt-dupwarn a, .duplicate-action { display: inline-block; margin-top: 6px; color: #153a64; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
   .tt-dupwarn[hidden] { display: none; }
   @media (prefers-reduced-motion: reduce) {
     #ttRail .bar { transition-duration: .01ms; }
@@ -2651,7 +2652,8 @@ async function submitForm(e) {
       };
       ttScrollTop();
     } else {
-      showMessage(result?.error
+      if (result?.code === "duplicate_entry") showDuplicateEntryMessage(result.error);
+      else showMessage(result?.error
         ? "送信できませんでした: " + result.error
         : "受付できたか確認できませんでした。入力は残っています。控えを確認し、必要なら同じ内容で再送してください。", "err");
     }
@@ -2675,6 +2677,17 @@ function showMessage(text, type) {
   box.innerHTML = '<div class="message ' + type + '">' + escapeHtml(text) + '</div>';
   window.scrollTo({ top: box.offsetTop - 100, behavior: "smooth" });
   if (type === "ok") setTimeout(() => box.innerHTML = "", 8000);
+}
+function showDuplicateEntryMessage(text) {
+  showMessage(text, "err");
+  const box = document.querySelector("#messageBox .message");
+  box.setAttribute("role", "alert");
+  const link = document.createElement("a");
+  link.className = "duplicate-action";
+  link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
+  link.textContent = "申込番号で内容を確認・修正する";
+  box.appendChild(document.createElement("br"));
+  box.appendChild(link);
 }
 
 // 確認/完了の表示に切り替えた時、フォーム先頭へスクロールする。
@@ -3562,7 +3575,7 @@ try {
 // 同じ種目に、同じ名前の選手が既に申込まれていそうなときだけ、その欄に注意を出す。警告だけで送信は止めない(同姓同名の別人がいるため)。
 // サーバーには「種目と名前」を送り、「いる/いない」だけを受け取る。誰の申込か・何人かは分からない。
 var TT_DUP = { cache: {}, timers: {} };
-var TT_DUP_MSG = "同じ名前の選手が、この種目に既に申込されている可能性があります。二重申込でないか確認してください";
+var TT_DUP_MSG = "同じ名前の選手が、この種目に既に申込されている可能性があります。既に申し込んだ方は申込番号から内容を確認・修正してください。別人である場合は大会本部へご連絡ください。";
 function ttDupEvent(inp) {
   var n = inp.getAttribute("data-join") || inp.name || "";
   var m = /^ev(\\d+)_/.exec(n);
@@ -3576,6 +3589,10 @@ function ttDupWarnEl(inp) {
   if (!el) {
     el = document.createElement("div"); el.className = "tt-dupwarn"; el.setAttribute("data-for", key);
     el.setAttribute("role", "status"); el.hidden = true; el.textContent = TT_DUP_MSG;
+    var link = document.createElement("a");
+    link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
+    link.textContent = "申込番号で確認・修正する";
+    el.appendChild(document.createElement("br")); el.appendChild(link);
     anchor.insertAdjacentElement("afterend", el);
   }
   return el;

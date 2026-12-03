@@ -39,7 +39,15 @@ test("再送信の拒否・確認APIの出力・本人の自己除外", async t 
   assert.ok(token);
   const again = await submit("架空　クラブ", "検証　担当", F, "架空 花子", "2");
   assert.equal(again.status, 400);
-  assert.match((await again.json()).error, /この団体・申込者の申込は既にあります/);
+  const againBody = await again.json();
+  assert.match(againBody.error, /この団体・申込者の申込は既にあります/);
+  assert.equal(againBody.code, "duplicate_entry", "修正画面への誘導を判別できる");
+  const duplicatePlayer = await submit("別の架空クラブ", "別の 検証者", M, "架空 太郎", "same-player");
+  assert.equal(duplicatePlayer.status, 400, "同じ大会・同じ種目の選手を別申込で登録しない");
+  const duplicateBody = await duplicatePlayer.json();
+  assert.equal(duplicateBody.code, "duplicate_entry");
+  assert.match(duplicateBody.error, /申込番号から行ってください/);
+  assert.ok(!JSON.stringify(duplicateBody).includes("架空クラブ"), "既存申込の団体名を返さない");
   assert.equal((await submit("架空クラブ", "別の 担当", F, "架空 花子", "3")).status, 201, "申込者が違えば通る");
 
   // ② 確認API

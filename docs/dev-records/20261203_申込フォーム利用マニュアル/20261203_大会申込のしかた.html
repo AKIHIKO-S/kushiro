@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>大会申込のしかた | 釧路卓球協会</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html { color: #20262e; background: #fff; font-family: "BIZ UDPGothic", "Hiragino Sans", "Yu Gothic", sans-serif; }
+  body { margin: 0; }
+  .page { position: relative; width: 210mm; height: 297mm; padding: 15mm 17mm 16mm; overflow: hidden; page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+  .topline { display: flex; align-items: center; gap: 3mm; padding-bottom: 4mm; border-bottom: .55mm solid #182d51; font-size: 8.8pt; font-weight: 700; color: #182d51; }
+  .topline img { width: 10mm; height: 10mm; object-fit: contain; }
+  .topline .series { margin-left: auto; color: #5b6470; font-size: 8pt; font-weight: 500; }
+  .eyebrow { margin: 7mm 0 1.5mm; color: #46586d; font-size: 9pt; font-weight: 700; }
+  h1 { margin: 0; font-size: 23pt; line-height: 1.28; color: #182d51; }
+  h2 { margin: 0 0 3mm; font-size: 17pt; line-height: 1.3; color: #182d51; }
+  h3 { margin: 0 0 2mm; font-size: 11.5pt; color: #182d51; }
+  p { margin: 0 0 3mm; font-size: 10pt; line-height: 1.65; }
+  strong { font-weight: 800; }
+  .lead { margin-top: 4mm; font-size: 11pt; line-height: 1.65; }
+  .stepbar { display: grid; grid-template-columns: repeat(3, 1fr); margin: 7mm 0 8mm; border-block: .25mm solid #738398; }
+  .stepbar div { display: flex; align-items: baseline; gap: 2mm; padding: 3mm 1mm; border-right: .2mm solid #ccd1d6; font-size: 9pt; font-weight: 700; }
+  .stepbar div:last-child { border-right: 0; }
+  .stepbar b { color: #182d51; font: 700 15pt/1 "Arial", sans-serif; }
+  .split { display: grid; grid-template-columns: 76mm 1fr; gap: 10mm; align-items: start; }
+  .split.wide { grid-template-columns: 80mm 1fr; }
+  figure { margin: 0; }
+  .screen { display: block; width: 100%; border: .28mm solid #c7cdd5; box-shadow: 0 1.5mm 4mm rgba(20,40,65,.12); }
+  figcaption { margin-top: 2mm; color: #5b6470; font-size: 7.8pt; line-height: 1.35; }
+  .num { display: inline-flex; width: 7mm; height: 7mm; align-items: center; justify-content: center; border-radius: 50%; background: #182d51; color: #fff; font: 800 10pt/1 Arial,sans-serif; margin-right: 2mm; vertical-align: middle; }
+  .instructions { margin: 0; padding: 0; list-style: none; }
+  .instructions li { padding: 4mm 0; border-bottom: .22mm solid #cdd5dd; font-size: 10pt; line-height: 1.55; }
+  .instructions li:first-child { padding-top: 0; }
+  .instructions li b { display: block; margin-bottom: 1mm; color: #182d51; font-size: 11pt; }
+  .instructions li small { display: block; color: #53606b; font-size: 8.5pt; line-height: 1.5; }
+  .note, .warn, .success { margin-top: 5mm; padding: 3mm 4mm; background: #f3f5f7; color: #263849; border: .2mm solid #cbd4dd; font-size: 9pt; line-height: 1.55; }
+  .warn { background: #faf5f1; border-color: #d4b2aa; }
+  .success { background: #f2f6f4; border-color: #acc7b7; }
+  .minihead { margin: 6mm 0 3mm; padding-bottom: 2mm; border-bottom: .25mm solid #cbd4dd; font-size: 11pt; font-weight: 800; color: #182d51; }
+  .compact { margin: 0; padding-left: 5mm; font-size: 9.5pt; line-height: 1.65; }
+  .compact li { margin-bottom: 1.5mm; }
+  .two-screens { display: grid; grid-template-columns: 76mm 76mm; justify-content: space-between; gap: 8mm; margin-top: 7mm; }
+  .two-screens figure { width: 76mm; }
+  .two-screens .screen { width: 76mm; }
+  .cap-title { margin: 0 0 3mm; color: #182d51; font-size: 11pt; font-weight: 800; }
+  .cap-title em { font-style: normal; color: #182d51; }
+  .point { color: #963039; font-weight: 700; }
+  .checklist { margin: 6mm 0 0; display: grid; grid-template-columns: repeat(2,1fr); gap: 3mm 8mm; }
+  .checklist div { border-top: .25mm solid #a9b8c4; padding-top: 2mm; font-size: 9.3pt; line-height: 1.45; }
+  .checklist b { color: #182d51; }
+  .help { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm 9mm; margin-top: 5mm; }
+  .help div { padding-top: 2.5mm; border-top: .25mm solid #cdd5dd; font-size: 9pt; line-height: 1.55; }
+  .help b { display: block; color: #182d51; margin-bottom: 1mm; }
+  .page:nth-of-type(2) .two-screens { grid-template-columns: 69mm 69mm; }
+  .page:nth-of-type(2) .two-screens figure, .page:nth-of-type(2) .two-screens .screen { width: 69mm; }
+  .page:nth-of-type(3) .two-screens { grid-template-columns: 68mm 68mm; }
+  .page:nth-of-type(3) .two-screens figure, .page:nth-of-type(3) .two-screens .screen { width: 68mm; }
+  .page:nth-of-type(3) .two-screens > div:last-child .screen { height: 112mm; object-fit: cover; object-position: top; }
+  .page:nth-of-type(4) .split.wide { grid-template-columns: 72mm 1fr; }
+  .page:nth-of-type(4) .split.wide .screen { height: 134mm; object-fit: cover; object-position: top; }
+  .page:nth-of-type(4) .minihead { margin-top: 4mm; }
+  .page:nth-of-type(4) .help { gap: 3mm 9mm; margin-top: 3mm; }
+  .footer { position: absolute; left: 17mm; right: 17mm; bottom: 8mm; display: flex; justify-content: space-between; padding-top: 2mm; border-top: .2mm solid #cfd4d9; color: #737b84; font-size: 7.5pt; }
+  a { color: #183b61; text-decoration: underline; }
+</style>
+</head>
+<body>
+<section class="page">
+  <div class="topline"><img src="../../../public/shared/assets/ktta-logo-256.png" alt=""><span>釧路卓球協会</span><span class="series">大会申込ガイド / 2026年12月版</span></div>
+  <div class="eyebrow">大会参加申込　操作案内</div>
+  <h1>大会申込のしかた</h1>
+  <p class="lead">この案内は、釧路卓球協会の大会申込フォームを初めて利用する方に向けて、入力から受付完了までの操作を説明するものです。</p>
+  <div class="stepbar"><div><b>1</b>連絡先を入力</div><div><b>2</b>種目と選手を入力</div><div><b>3</b>確認して送信</div></div>
+  <div class="split">
+    <figure><img class="screen" src="01_入口.png" alt="大会申込フォームの入口"><figcaption>実際の申込画面。大会名・開催日・締切を最初に確認できます。</figcaption></figure>
+    <div>
+      <h3>申込みの前にご用意ください</h3>
+      <ul class="compact"><li>申し込む大会の案内</li><li>申込者の電話番号とメールアドレス</li><li>選手の氏名、所属（学校・クラブ名）、出場種目</li></ul>
+      <div class="minihead">申込フォームの開き方</div>
+      <p>釧路卓球協会ウェブサイトの大会案内から、参加する大会の<strong>申込ボタン</strong>を選択してください。<span class="point">→ 画面上部の大会名・開催日・申込締切をご確認ください。</span></p>
+      <div class="note"><strong>スマートフォンでの操作</strong><br>入力欄は画面を下に動かして表示します。パソコンでも操作手順は同じです。</div>
+      <div class="warn"><strong>画面例について</strong><br>掲載画像には説明用の架空大会・架空の氏名を使用しています。実際の申込条件は、各大会の案内をご確認ください。</div>
+    </div>
+  </div>
+  <div class="footer"><span>釧路卓球協会 / 画面例は架空データ</span><span>1 / 4</span></div>
+</section>
+
+<section class="page">
+  <div class="topline"><img src="../../../public/shared/assets/ktta-logo-256.png" alt=""><span>釧路卓球協会</span><span class="series">大会申込ガイド / 2026年12月版</span></div>
+  <div class="eyebrow">STEP 1 + STEP 2</div>
+  <h2>連絡先と選手を入力する</h2>
+  <p>申込者の連絡先を入力した後、出場する種目を開いて選手の情報を入力してください。</p>
+  <div class="two-screens">
+    <div>
+      <div class="cap-title"><em>1.</em> 申込者・連絡先</div>
+      <figure><img class="screen" src="02_連絡先.png" alt="団体名、申込者氏名、電話番号、メールアドレスの入力欄"><figcaption><span class="point">☞「必須」表示のある欄</span>を入力してください。</figcaption></figure>
+    </div>
+    <div>
+      <div class="cap-title"><em>2.</em> 出場種目・選手</div>
+      <figure><img class="screen" src="03_種目.png" alt="種目を開いて選手名と所属を入力した画面"><figcaption><span class="point">→「選手を1つ追加」</span>で入力欄を増やせます。</figcaption></figure>
+    </div>
+  </div>
+  <div class="checklist">
+    <div><b>団体名</b><br>申込みを行う学校名またはクラブ名を入力します。</div>
+    <div><b>選手名</b><br>姓と名の間に空白を入れて入力します。</div>
+    <div><b>連絡先</b><br>連絡の取れる電話番号とメールアドレスを入力します。</div>
+    <div><b>所属</b><br>選手の学校名・クラブ名を入力します。申込団体名と異なる場合は、実際の所属を入力してください。</div>
+  </div>
+  <div class="note">ダブルスは1組につき2人を入力してください。大会によっては、学年や年齢などの入力欄が表示されます。</div>
+  <div class="footer"><span>釧路卓球協会 / 画面例は架空データ</span><span>2 / 4</span></div>
+</section>
+
+<section class="page">
+  <div class="topline"><img src="../../../public/shared/assets/ktta-logo-256.png" alt=""><span>釧路卓球協会</span><span class="series">大会申込ガイド / 2026年12月版</span></div>
+  <div class="eyebrow">STEP 3</div>
+  <h2>確認して、送信する</h2>
+  <p>画面下部の「この内容で送信する」を選択すると、申込内容の確認画面が表示されます。内容を確認した後、確認画面の送信ボタンをもう一度選択してください。</p>
+  <div class="two-screens">
+    <div>
+      <div class="cap-title"><em>確認画面</em>　この時点では未送信です</div>
+      <figure><img class="screen" src="04_確認.png" alt="送信前の確認画面"><figcaption><span class="point">☞「この内容で送信する」</span>を選択します。誤りがある場合は「戻って修正」を選択してください。</figcaption></figure>
+    </div>
+    <div>
+      <div class="cap-title"><em>受付完了画面</em>　申込番号を控えます</div>
+      <figure><img class="screen" src="05_受付完了.png" alt="申込を受け付けましたと申込番号が表示された画面"><figcaption><span class="point">→ 申込番号</span>が表示されたことを確認してください。</figcaption></figure>
+    </div>
+  </div>
+  <div class="warn"><strong>ご注意</strong><br>確認画面が表示されただけでは、申込みは完了していません。確認画面の「この内容で送信する」を選択し、受付完了画面まで進んでください。</div>
+  <div class="success"><strong>申込番号の保管</strong><br>受付完了画面に表示された申込番号を控えてください。控えメールも保管してください。後日の内容確認・修正・種目追加に必要です。</div>
+  <div class="footer"><span>釧路卓球協会 / 画面例は架空データ</span><span>3 / 4</span></div>
+</section>
+
+<section class="page">
+  <div class="topline"><img src="../../../public/shared/assets/ktta-logo-256.png" alt=""><span>釧路卓球協会</span><span class="series">大会申込ガイド / 2026年12月版</span></div>
+  <div class="eyebrow">申込のあと</div>
+  <h2>内容の確認・修正</h2>
+  <p>申込フォーム上部の「申込済みの方：申込番号で追加・修正する」を選択するか、<a href="https://ktta.kushirotta.jp/entry/status">申込内容の確認ページ</a>を開いてください。</p>
+  <div class="split wide">
+    <figure><img class="screen" src="07_申込確認.png" alt="申込番号を入力して申込内容を確認する画面"><figcaption><span class="point">→ 申込番号を入力して「確認する」</span>を選択します。内容が表示されたら「申込内容を追加・修正する」へ進みます。</figcaption></figure>
+    <div>
+      <ul class="instructions">
+        <li><b><span class="num">1</span>申込番号を入力します</b>控えメールまたは受付完了画面に記載された番号を入力してください。</li>
+        <li><b><span class="num">2</span>申込内容を確認します</b>大会名、出場種目、選手、連絡先を確認してください。<small>「受付済」は申込受付済み、「確認中」は大会本部による確認中を示します。</small></li>
+        <li><b><span class="num">3</span>修正後は保存します</b>申込締切前かつ組合せ作成前は、選手・種目・連絡先の修正と種目追加ができます。<small>締切後は連絡先のみ修正できます。その他の変更は大会本部へご連絡ください。</small></li>
+      </ul>
+    </div>
+  </div>
+  <div class="minihead">よくあるお問い合わせ</div>
+  <div class="help">
+    <div><b>送信できたか分からない場合</b>受付完了画面と申込番号の表示をご確認ください。表示されていない場合は、連続して送信せず、入力内容と通信状態をご確認ください。</div>
+    <div><b>控えメールが届かない場合</b>迷惑メールフォルダをご確認ください。メールが届かなくても、受付完了画面の申込番号で内容を確認できます。</div>
+    <div><b>重複申込の表示が出た場合</b>新規申込は行わず、控えメールに記載された申込番号から既存の申込内容を確認・修正してください。同姓同名の別人である場合は大会本部へご連絡ください。</div>
+    <div><b>申込番号が分からない場合</b>控えメールをご確認ください。見つからない場合は大会本部へご相談ください。申込番号を他人に知らせないでください。</div>
+  </div>
+  <div class="footer"><span>釧路卓球協会 / 画面例は架空データ</span><span>4 / 4</span></div>
+</section>
+</body>
+</html>

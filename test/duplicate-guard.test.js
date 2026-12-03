@@ -88,7 +88,9 @@ test("⑤ 警告の文面は一般的で、団体名・人数・申込番号の�
   assert.ok(/res\.json\(\{ duplicate:/.test(block), "公開の確認APIは duplicate だけを返す");
   assert.ok(!/team_name|submission_id|count/.test(block.replace(/_dupBudget/g, "")), "団体名・申込番号・件数を返す処理がない");
   const form = fs.readFileSync(require("path").join(__dirname, "..", "entry_form.js"), "utf8");
-  assert.ok(form.includes("同じ名前の選手が、この種目に既に申込されている可能性があります。二重申込でないか確認してください"));
+  assert.ok(form.includes("同じ名前の選手が、この種目に既に申込されている可能性があります。"));
+  assert.ok(form.includes("申込番号で確認・修正する"), "入力中の注意から修正へ進める");
+  assert.ok(form.includes('result?.code === "duplicate_entry"'), "送信時の拒否から修正へ進める");
 });
 
 test("修正画面: 全道出場意思の欄と、団体メンバーの二重申込確認が組み込まれている", () => {

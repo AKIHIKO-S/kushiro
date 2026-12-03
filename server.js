@@ -1362,7 +1362,8 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
 
       // Platformで成立していない受付はシートへ送らない。
       if (r.error) {
-        return res.status(400).json({ error: r.error });
+        return res.status(400).json({ error: r.error,
+          code: r.duplicate_applicant || r.already_entered ? "duplicate_entry" : undefined });
       }
       const created = r.entrant_ids && r.entrant_ids.length > 0;
       if (created) { scheduleEntryMail(r.submission_id); backupSubmission(r.submission_id, "新規"); }
