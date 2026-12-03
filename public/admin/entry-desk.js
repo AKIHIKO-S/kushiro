@@ -183,7 +183,7 @@
           h("span", { class: "ed-tl__count" }, h("b", { class: "ed-num" }, t.entries), "出場確定・" + t.teams + "団体"));
       const years = [...new Set(old.map(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0)))].sort((a,b)=>b-a);
       listBox.append(items.length
-        ? h("div", { class: "ed-tl" }, recent.map(row), years.map(y => h("details", { class: "ed-archive", open: !!q }, h("summary", {}, y + "年度の大会（" + old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).length + "件）"), old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).map(row))))
+        ? h("div", { class: "ed-tl" }, recent.map(row), years.map(y => h("details", { class: "ed-archive ed-fold", open: !!q }, h("summary", {}, y + "年度の大会（" + old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).length + "件）"), old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).map(row))))
         : h("div", { class: "ed-tl" }, h("p", { class: "ed-empty" }, d.items.length ? "条件に合う大会は見つかりません。" : (isFull() ? "まだ大会がありません。大会は「申込集計」モードでつくります。" : "まだ大会がありません。「大会をつくる」から始めてください。"))));
     };
     const count = (st) => d.items.filter(t => st === "all" || t.state === st).length;
@@ -518,7 +518,7 @@
 
   // 申込の流れ(準備→受付中→締切後)ごとの区切り。いまの段階(大会の状態)を濃く出す
   function phase(n, title, note, now, kids) {
-    return h("details", { class: "ed-phase" + (now ? " is-now" : ""), "aria-label": title, open: now },
+    return h("details", { class: "ed-phase ed-fold" + (now ? " is-now" : ""), "aria-label": title, open: now },
       h("summary", { class: "ed-phase__head" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
         note ? h("span", { class: "ed-phase__note" }, note) : null, now ? h("span", { class: "ed-phase__now" }, "いまここ") : null),
       kids);
@@ -658,7 +658,7 @@
           h("label", { class: "ed-check" }, other, " 別の大会のファイルだと分かっていて、この大会へ読み込む")) : null,
         h("p", { class: "ed-sub", style: "margin:8px 0 4px" }, "まだ何も変わっていません。内容を確かめてから、「この内容で復元する」を押してください。"),
         h("table", { class: "ed-rtab" }, h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "新規で入る"), h("th", {}, "すでにあるので飛ばす"), h("th", {}, "内容が違うので飛ばす"))), h("tbody", {}, rows)),
-        p.differs.length ? h("details", {}, h("summary", {}, "内容が違うもの(" + p.differs.length + "件・上書きしません)"),
+        p.differs.length ? h("details", { class: "ed-fold" }, h("summary", {}, "内容が違うもの(" + p.differs.length + "件・上書きしません)"),
           h("ul", { class: "ed-sub" }, p.differs.slice(0, 20).map(d => h("li", {}, d.table + " " + (d.label || d.id) + "(違う項目: " + d.fields.join("、") + ")")))) : null,
         p.warnings.length ? h("ul", { class: "ed-sub" }, p.warnings.map(w => h("li", {}, w))) : null,
         p.settings_differ.length ? h("label", { class: "ed-check" }, setting, " 大会の申込設定(" + p.settings_differ.length + "項目: 種目・参加費・項目など)も、保存した内容に戻す") : null,

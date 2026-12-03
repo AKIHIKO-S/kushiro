@@ -137,3 +137,15 @@ test("取り消しは「元に戻す」で復元できる(確認ダイアログ�
   assert.ok(!r.error, r.error);
   assert.strictEqual(db.getEntryDesk(t.id).totals.entries, 2, "戻すと出場数が元に戻る");
 });
+
+test("開閉できる見出しは、右向き・下向きの矢印を持ち、標準の三角を消す", () => {
+  const read = (f) => require("node:fs").readFileSync(require("node:path").join(__dirname, "../public/admin", f), "utf8");
+  const css = read("entry-desk.css"), js = read("entry-desk.js");
+  const details = js.match(/h\("details",\s*\{[^}]*\}/g) || [];
+  assert.ok(details.length >= 3);
+  details.forEach(d => assert.match(d, /ed-fold/, "矢印の無い開閉がある: " + d));
+  assert.match(css, /\.ed-fold > summary::before[^}]*rotate\(45deg\)/);
+  assert.match(css, /\.ed-fold\[open\] > summary::before[^}]*rotate\(135deg\)/);
+  assert.match(css, /\.ed-fold > summary::-webkit-details-marker \{ display: none; \}/);
+  assert.match(css, /\.ed-fold > summary \{[^}]*min-height: 44px[^}]*list-style: none/);
+});
