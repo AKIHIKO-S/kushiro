@@ -1044,5 +1044,5 @@
     frame("statistics", root.EntryStatistics.mount({ tournamentId: S.tid }));
   }
 
-  root.EntryDesk = { route, hide, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName };
+  root.EntryDesk = { route, hide, close: () => { closeSheet(); closeDrawer(true); }, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName };
 })(typeof window !== "undefined" ? window : globalThis);

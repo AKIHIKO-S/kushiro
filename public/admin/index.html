@@ -1602,7 +1602,8 @@ html body .toast { z-index: 100001; }
 <script src="/shared/tie-order.js"></script>
 <script src="/shared/bracket-layout.js"></script>
 <script src="/shared/submission-editor.js"></script>
-<script src="/admin/entry-desk.js?v=20261203f"></script>
+<script src="/admin/session-guard.js?v=20261203h"></script>
+<script src="/admin/entry-desk.js?v=20261203h"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -1728,6 +1729,9 @@ const A = {
    if (A.entryOnly) document.querySelector('#tab-players option[value="rating"]')?.remove();
  } catch (e) {}
 
+ // ログインが切れた操作(401)は、どの画面からでもログイン画面を出す
+ A.installSessionGuard();
+
  // HttpOnlyセッションを先に復元する。管理キーはブラウザへ保存しない。
  let session = null;
  try { session = await api.refreshSession(); } catch (e) {}
@@ -1766,13 +1770,62 @@ const A = {
  A.handleHash();
  },
 
+ // ── ログインの有効期限切れ ──
+ installSessionGuard() {
+   A.inputWatch = window.AdminSessionGuard.watchInput(document);
+   let keepScreen = false, loginModal = null, lastAction = 0, opening = false;
+   // ログイン画面の中の操作(閉じる等)は数えない
+   const touch = (e) => { if (!loginModal || !loginModal.contains(e.target)) lastAction = Date.now(); };
+   document.addEventListener("pointerdown", touch, true);
+   document.addEventListener("keydown", touch, true);
+   A.sessionGuard = window.AdminSessionGuard.create({ win: window, api, onExpired: (message, again) => {
+     if (opening || (loginModal && loginModal.isConnected) || document.querySelector(".modal-bg .operator-auth-field")) return;
+     if (again) {
+       // 背後の自動更新では出し直さない。利用者が操作した直後だけ
+       if (Date.now() - lastAction > 10000) return;
+       loginModal = A.openLogin(null, message);
+       return;
+     }
+     keepScreen = A.inputWatch.hasUnsaved();
+     const waiting = api.pendingCount ? api.pendingCount() : 0;
+     const notes = [message + "。"];
+     if (keepScreen) notes.push("入力中の内容は残しています。ログイン後に、もう一度保存してください。");
+     if (waiting) notes.push("送信待ちの操作は、ログイン後に自動で送ります。");
+     // 呼び出し元の後片づけ(モーダルを閉じる等)が済んでから出す
+     opening = true;
+     setTimeout(() => {
+       opening = false;
+       if (!keepScreen) {
+         window.EntryDesk?.close?.();
+         document.querySelectorAll(".modal-bg").forEach(el => el.remove());
+         A.showAuthGate(true);
+       }
+       loginModal = A.openLogin(null, notes.join(""));
+     }, 0);
+   } }).install();
+   // ログインし直せたとき。入力を残した画面なら、再読み込みせずに続きから使う
+   A.resumeSession = async () => {
+     if (!A.sessionGuard.expired || !keepScreen) return false;
+     const session = await api.refreshSession();
+     if (!api.adminKey) return false;
+     A.sessionGuard.restore();
+     loginModal?.remove();
+     document.querySelectorAll("[data-login-form]").forEach(el => el.closest(".modal-bg")?.remove());
+     A.renderWho(session);
+     toast("ログインしました。内容を確かめて、もう一度保存してください", "ok");
+     api.flushQueue?.();
+     return true;
+   };
+ },
+
  // 未ログインの案内画面
- showAuthGate() {
+ showAuthGate(keepHash) {
    const root = document.documentElement;
    root.classList.remove("auth-pending", "desk-on");
    root.classList.add("auth-gate");
    document.getElementById("authGate").hidden = false;
-   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+   // 期限切れのときはハッシュを残し、ログイン後に同じ画面へ戻る
+ if (location.hash && !keepHash) history.replaceState(null, "", location.pathname + location.search);
  },
  // 右上に「誰で入っているか」と役割を出す
  // ヘッダーのモード切替。運営アカウントの通常権限で切り替えられる(オーナー確認は要らない)。データは消えない
@@ -2112,7 +2165,7 @@ const A = {
        : await api.post("/api/auth/admin/password", { email: email.value, password: password.value });
      if (!result?.ok) { feedback.textContent = result?.error || "操作を完了できませんでした。"; return; }
      if (inviteToken) { modal.remove(); A.openLogin(null, "パスワードを設定しました。ログインしてください。"); }
-     else location.reload();
+     else if (!(await A.resumeSession?.())) location.reload();
    } catch { feedback.textContent = "通信できませんでした。もう一度お試しください。"; }
    finally { busy = submit.disabled = legacySubmit.disabled = false; }
  };
@@ -2129,7 +2182,7 @@ const A = {
        h("input", { className: "input", id: "legacyLoginOperator", maxlength: 32, autocomplete: "off" })),
      legacySubmit));
  modal = openModal(askName ? "運営アカウントの登録" : inviteToken ? "パスワードを設定" : "運営ログイン",
-   h("div", {}, form, legacy, feedback,
+   h("div", { "data-login-form": "" }, form, legacy, feedback,
      inviteToken ? null : h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openPasswordReset(email.value); } }, "パスワードを忘れた場合"),
@@ -2137,6 +2190,7 @@ const A = {
          onClick: () => { modal.remove(); A.openRegister(email.value); } }, "役員登録"))),
    null, { trapFocus: true });
  (askName ? fullName : inviteToken ? password : email).focus();
+ return modal;
  },
  // 役員の自己登録。送ると「承認待ち」で作られ、オーナーが承認するまでログインできない
  openRegister(prefill) {
@@ -2425,7 +2479,7 @@ const A = {
      body.appendChild(card);
    });
    body.appendChild(h("div", { className: "text-xs text-sub" },
-     "※ 運営端末は『運営』URLで管理キーを入力。大画面はコート表示、観戦は選手・観客向け。"));
+     "※ 運営端末は『運営』URLでログイン。大画面はコート表示、観戦は選手・観客向け。"));
  }
  openModal("会場の他の端末をつなぐ", body, null);
  },
@@ -2718,8 +2772,8 @@ const A = {
  // 1. 管理キー設定
  items.push({
  ok: !!api.adminKey,
- label: "管理キーが設定されている",
- detail: api.adminKey ? "OK" : "「管理設定」→「管理キー」を入力してください",
+ label: "ログインしている",
+ detail: api.adminKey ? "OK" : "ログインし直してください",
  });
 
  // 2. 公開URL (HTTPS)
@@ -4696,7 +4750,7 @@ const A = {
  try {
    const r = await api.get("/api/used-events");
    // api.get は HTTP 401 でも例外を投げず {error} を返す。実績ゼロと誤報しないよう明示分岐する
-   if (r && r.error) return toast("実績取得失敗: " + r.error + " (管理キーを確認してください)", "err");
+   if (r && r.error) return toast("実績取得失敗: " + r.error + "", "err");
    catalog = r.events || [];
  } catch (e) {
    return toast("実績取得失敗: " + e.message, "err");
@@ -5866,7 +5920,7 @@ const A = {
  try {
  const resp = await fetch(url, { credentials: "same-origin" });
  if (!resp.ok) {
- let msg = "HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (管理キーを確認してください)" : "");
+ let msg = "HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (ログインし直してください)" : "");
  try { const j = await resp.json(); if (j && j.error) msg = j.error; } catch (e) {}
  return toast("生成失敗: " + msg, "err");
  }
@@ -5884,7 +5938,7 @@ const A = {
  if (!api.adminKey) return toast("ログインが必要です（右上の「管理設定」からログインしてください）", "err");
  try {
  const resp = await fetch(url, { credentials: "same-origin" });
- if (!resp.ok) return toast("取得失敗: HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (管理キーを確認してください)" : ""), "err");
+ if (!resp.ok) return toast("取得失敗: HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (ログインし直してください)" : ""), "err");
  const html = await resp.text();
  if (!html || html.length < 50) return toast("データを受け取れませんでした", "err");
  const blob = new Blob([html], { type: "text/html; charset=utf-8" });
@@ -5904,7 +5958,7 @@ const A = {
  if (!api.adminKey) return toast("ログインが必要です（右上の「管理設定」からログインしてください）", "err");
  try {
  const resp = await fetch(A._receiptsUrl(t, team), { credentials: "same-origin" });
- if (!resp.ok) return toast("取得失敗: HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (管理キーを確認)" : ""), "err");
+ if (!resp.ok) return toast("取得失敗: HTTP " + resp.status + (resp.status === 401 || resp.status === 503 ? " (ログインし直してください)" : ""), "err");
  const html = await resp.text();
  if (!html || html.length < 100) return toast("データを受け取れませんでした", "err");
  const blob = new Blob([html], { type: "text/html; charset=utf-8" });
@@ -9592,6 +9646,7 @@ const A = {
        return false;
      }
    } catch (e) {}
+   if (!api.adminKey) return false;   // ログイン切れのときは、鍵の入力ではなくログイン画面が先
    return await new Promise((resolve) => {
      const keyInput = h("input", { className: "input", type: "password", placeholder: "オーナーキー", autocomplete: "off" });
      const opInput = h("input", { className: "input", placeholder: "操作担当コード（氏名は入力しない）" });
@@ -9783,7 +9838,7 @@ const A = {
      h("div", { className: "text-xs text-sub", style: { marginTop: "8px", display: "flex", gap: "8px", alignItems: "center" } },
        "実施者: ", h("b", {}, A.ownerOperator() || "(未設定)"),
        h("button", { className: "btn btn-sm btn-ghost", style: { marginLeft: "auto" },
-         onClick: async () => { await fetch("/api/auth/session", { method:"DELETE", credentials:"same-origin" }); document.querySelector(".modal-bg")?.remove(); toast("オーナー権限をロックしました", "ok"); } }, "ロックする")));
+         onClick: async () => { await fetch("/api/auth/session", { method:"DELETE", credentials:"same-origin" }); document.querySelector(".modal-bg")?.remove(); A.sessionGuard.expire("オーナー権限をロックしました。続けるには、ログインし直してください"); } }, "ロックする")));
    openModal("システム管理（オーナー）", body, null);
  },
  // DB全体を .db でダウンロード(=全PII)。サーバ側で一貫スナップショットを生成して返す。

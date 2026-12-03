@@ -208,6 +208,8 @@
             q = loadQ(); q.shift(); saveQ(q); delivered++;   // 適用成功 or 既適用 → 除去
           } else if (res.status >= 500) {
             break;                        // サーバ一時障害: 残して次回再試行
+          } else if (res.status === 401 && (item.keep401 || api.keepOn401)) {
+            break;                        // 管理のログイン切れ: ログインし直せば送れるので残す
           } else {
             // 4xx(検証/認可/競合)は再送しても通らない。先頭で詰まらせないよう除去し記録。
             q = loadQ(); const dropped = q.shift(); saveQ(q);
@@ -229,6 +231,7 @@
       const op_id = opts.op_id || uuid();
       const body = Object.assign({}, data || {}, { op_id });
       const item = { op_id, method, url, body, tag: opts.tag || "", ts: Date.now() };
+      if (api.keepOn401) item.keep401 = true;   // 管理画面で作った操作
       let res;
       try {
         res = await deliver(item);        // オンライン: 即時送信
@@ -241,6 +244,10 @@
       if (res.status >= 500) {                         // サーバ一時障害: キューへ積み再試行(取りこぼし防止)
         const q = loadQ(); q.push(item); saveQ(q); notify();
         return { queued: true, op_id, retry: true };
+      }
+      if (res.status === 401 && item.keep401) {        // ログイン切れ: 送信待ちに残し、ログイン後に自動で送る
+        const q = loadQ(); q.push(item); saveQ(q); notify();
+        return { queued: true, op_id, auth: true };
       }
       // 同時編集の衝突(他端末が先に確定): 再送しても通らないので通知して呼出側へ返す
       if (res.status === 409 && res.json && res.json.conflict && typeof api.onConflict === "function") {
