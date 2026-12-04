@@ -833,7 +833,9 @@ app.get("/api/app-mode", (req, res) => {
 app.get("/api/auth/session", (req, res) => {
   res.set("Cache-Control", "no-store");
   const s = sessionOf(req);
-  if (!s) return res.json({ authenticated: false });
+  // 認証コードのメールを送れないサーバー(会場のオフライン版など)では、他の端末が専用アドレスなしでも
+  // 入れるように、管理キーの画面を最初に出させる(出し分けは画面だけ。認証の条件は変わらない)
+  if (!s) return res.json(mailer.isEnabled() ? { authenticated: false } : { authenticated: false, key_login_first: true });
   // kind: account=メールで入った運営アカウント / key=管理キー・オーナーの鍵で入ったセッション
   // label: 画面右上に出す名前(アカウントは氏名、未登録ならメールアドレス。鍵は操作担当コード)
   const kind = s.kind === "account" ? "account" : "key";
@@ -855,6 +857,45 @@ app.post("/api/auth/admin/session", rateLimit({ windowMs: 60000, max: 8, message
   res.json({ ok: true, principal_type: "admin", principal_id: actor });
 });
 
+// ── 運営アカウントのログイン(2段階認証とパスキー) ──
+// パスワードだけではログインできない。メールの認証コード(届かないときは予備コード)で確認するか、
+// 「30日間コードを聞かない」端末であること。パスキーは端末の指紋・顔認証などで本人確認まで済む。
+const TRUSTED_COOKIE = "ktta_trusted";
+const trustedCookieOptions = () => ({ httpOnly: true, secure: IS_PROD, sameSite: "strict", path: "/api/auth/admin" });
+const RECENT_LOGIN_MS = 15 * 60_000;   // パスキーの登録と予備コードの作成は、ログインして15分以内だけ
+// パスキーが結び付くドメイン。本番は PUBLIC_BASE_URL(HTTPS)だけを使う。
+function passkeySite(req) {
+  const url = operatorLinkBase(req);
+  return url ? { rpID: url.hostname, origin: url.origin } : null;
+}
+function maskEmail(address) {
+  const [local, domain] = String(address).split("@");
+  return local.slice(0, 2) + "****@" + domain;
+}
+function passkeyDeviceName(ua) {
+  const s = String(ua || "");
+  return /iPhone/.test(s) ? "iPhone" : /iPad/.test(s) ? "iPad" : /Android/.test(s) ? "Android"
+    : /Macintosh/.test(s) ? "Mac" : /Windows/.test(s) ? "Windows" : "端末";
+}
+function finishOperatorLogin(req, res, accountId, passwordHash) {
+  const login = db.operatorAccounts.createSession(accountId, passwordHash);
+  if (!login) return null;
+  const previous = cookieValue(req, SESSION_COOKIE);
+  if (previous) {
+    if (sessionOf(req)?.id) db.destroyAuthSession(previous);
+    else db.operatorAccounts.logout(previous);
+  }
+  setSessionCookie(res, login.token, login.expires_at);
+  setPrincipal(req, "admin", login.id);
+  return { ok: true, principal_type: "admin", principal_id: login.id };
+}
+async function sendLoginCode(address, code) {
+  if (!mailer.isEnabled()) return false;
+  try { await mailer.sendOperatorLoginCode(address, code); return true; }
+  // 送信先を含みうるエラー文はログに出さない
+  catch (error) { console.error("[login-code] 認証コードのメールを送れませんでした:", error.code || "", error.responseCode || ""); return false; }
+}
+
 const operatorLoginLimit = rateLimit({ windowMs: 60_000, max: 8 });
 const operatorEmailLimit = rateLimit({ windowMs: 5 * 60_000, max: 15, keyFor: req =>
   crypto.createHash("sha256").update(normalizeEmail(req.body?.email).slice(0, 254)).digest("hex") });
@@ -865,19 +906,153 @@ app.post("/api/auth/admin/password", requireSameOrigin, operatorLoginLimit, oper
   const denied = () => res.status(401).json({ error: "メールアドレスまたはパスワードを確認してください" });
   if (!validEmail(address) || !boundedPassword(password) || !password) return denied();
   try {
-    const login = await db.operatorAccounts.login(address, password);
-    if (login.busy) return res.status(429).json({ error: "時間をおいて、もう一度お試しください" });
-    if (login.pending) return res.status(403).json({ error: "登録は承認待ちです。オーナーが承認すると、ログインできるようになります", pending: true });
-    if (!login.id) return denied();
-    const previous = cookieValue(req, SESSION_COOKIE);
-    if (previous) {
-      if (sessionOf(req)?.id) db.destroyAuthSession(previous);
-      else db.operatorAccounts.logout(previous);
+    const checked = await db.operatorAccounts.checkPassword(address, password);
+    if (checked.busy) return res.status(429).json({ error: "時間をおいて、もう一度お試しください" });
+    if (checked.pending) return res.status(403).json({ error: "登録は承認待ちです。オーナーが承認すると、ログインできるようになります", pending: true });
+    if (!checked.id) return denied();
+    const security = db.operatorAccounts.security;
+    if (security.isTrusted(checked.id, cookieValue(req, TRUSTED_COOKIE))) {
+      const done = finishOperatorLogin(req, res, checked.id, checked.passwordHash);
+      return done ? res.json(done) : denied();
     }
-    setSessionCookie(res, login.token, login.expires_at);
-    setPrincipal(req, "admin", login.id);
-    res.json({ ok: true, principal_type: "admin", principal_id: login.id });
+    const started = security.begin(checked.id, checked.passwordHash);
+    // メールを送れなくても認証は省かない(予備コードは使える)
+    const sent = started.code ? await sendLoginCode(address, started.code) : false;
+    if (started.code && !sent) security.sendFailed(started.challenge);
+    res.json({ need_code: true, challenge: started.challenge, to: maskEmail(address), sent, limited: !!started.limited });
   } catch (error) { next(error); }
+});
+
+const operatorCodeLimit = rateLimit({ windowMs: 60_000, max: 20 });
+const CODE_ERRORS = {
+  expired: [401, "時間が切れました。もう一度、メールアドレスとパスワードからログインしてください"],
+  locked: [429, "間違いが続いたため、受け付けを止めました。15分ほどおいて、はじめからログインしてください"],
+  code_expired: [401, "認証コードの有効期限が切れています。コードを送り直してください"],
+};
+function codeLogin(backup) {
+  return (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const { challenge, code, remember } = req.body || {};
+      const security = db.operatorAccounts.security;
+      const result = security.verify(challenge, code, { backup });
+      if (result.error === "format") return res.status(400).json({ error: backup ? "予備コードは8桁の数字です" : "認証コードは6桁の数字です" });
+      if (result.error === "invalid") return res.status(401).json({ error: (backup ? "予備コード" : "認証コード") + "が違います。あと" + result.left + "回まで入力できます" });
+      if (result.error) {
+        const [status, message] = CODE_ERRORS[result.error];
+        return res.status(status).json({ error: message, restart: result.error !== "code_expired" });
+      }
+      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash);
+      if (!done) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
+      if (backup) db.logOwnerAction({ action: "運営アカウント:予備コードでログイン " + accountAuditCode(result.accountId) });
+      else if (remember === true) {
+        const trusted = security.trust(result.accountId);
+        res.cookie(TRUSTED_COOKIE, trusted.token, { ...trustedCookieOptions(), expires: new Date(trusted.expires) });
+      }
+      res.json(done);
+    } catch (error) { next(error); }
+  };
+}
+app.post("/api/auth/admin/code", requireSameOrigin, operatorCodeLimit, codeLogin(false));
+app.post("/api/auth/admin/backup-code", requireSameOrigin, operatorCodeLimit, codeLogin(true));
+app.post("/api/auth/admin/code/resend", requireSameOrigin, operatorCodeLimit, async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const security = db.operatorAccounts.security;
+    const result = security.resend(req.body?.challenge);
+    if (result.error === "wait") return res.status(429).json({ error: "あと" + result.wait + "秒で送り直せます", wait: result.wait });
+    if (result.error === "limited") return res.status(429).json({ error: "認証コードを送れる回数の上限です。予備コードを使うか、しばらくしてからお試しください" });
+    if (result.error) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
+    if (!(await sendLoginCode(result.email, result.code))) {
+      security.sendFailed(req.body.challenge);
+      return res.status(502).json({ error: "メールを送れませんでした。時間をおくか、予備コードを使ってください" });
+    }
+    res.json({ ok: true });
+  } catch (error) { next(error); }
+});
+
+const passkeyLimit = rateLimit({ windowMs: 60_000, max: 20 });
+const PASSKEY_UNAVAILABLE = "このサーバーではパスキーを使えません";
+app.post("/api/auth/admin/passkey/options", requireSameOrigin, passkeyLimit, async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const site = passkeySite(req);
+    if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
+    res.json({ ok: true, ...(await db.operatorAccounts.security.authenticationOptions(site)) });
+  } catch (error) { next(error); }
+});
+app.post("/api/auth/admin/passkey/verify", requireSameOrigin, passkeyLimit, async (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const site = passkeySite(req);
+    if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
+    const result = await db.operatorAccounts.security.authenticate(req.body?.flow, req.body?.response, site);
+    const done = result.accountId && finishOperatorLogin(req, res, result.accountId);
+    if (!done) return res.status(401).json({ error: "このパスキーではログインできません。メールアドレスとパスワードでログインしてください" });
+    db.logOwnerAction({ action: "運営アカウント:パスキーでログイン " + accountAuditCode(result.accountId) });
+    res.json(done);
+  } catch (error) { next(error); }
+});
+
+// 本人の「ログインの設定」。メールのアカウントで入った本人だけ(管理キーで入った画面には無い)。
+function requireAccount(req, res, next) {
+  res.set("Cache-Control", "no-store");
+  const s = sessionOf(req);
+  if (!s || !["admin", "owner"].includes(s.principal_type)) return res.status(401).json({ error: "ログインが必要です" });
+  if (s.kind !== "account") return res.status(403).json({ error: "メールアドレスでログインしたときに使える設定です" });
+  setPrincipal(req, s.principal_type, s.principal_id, s.scope);
+  return requireSameOrigin(req, res, next);
+}
+function requireRecentLogin(req, res, next) {
+  if (Date.now() - sessionOf(req).signed_in_at > RECENT_LOGIN_MS) {
+    return res.status(403).json({ error: "安全のため、一度ログアウトして、ログインし直してから操作してください", relogin: true });
+  }
+  next();
+}
+const accountAction = (req, action) => db.logOwnerAction({ action: "運営アカウント:" + action + " " + accountAuditCode(sessionOf(req).principal_id) });
+app.get("/api/auth/admin/security", requireAccount, (req, res) => {
+  res.json({ ...db.operatorAccounts.security.status(sessionOf(req).principal_id), passkey_available: !!passkeySite(req) });
+});
+app.post("/api/auth/admin/passkeys/options", requireAccount, requireRecentLogin, passkeyLimit, async (req, res, next) => {
+  try {
+    const site = passkeySite(req);
+    if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
+    const account = db.operatorAccounts.profile(sessionOf(req).principal_id);
+    const made = await db.operatorAccounts.security.registrationOptions(account, site);
+    if (made.error) return res.status(409).json({ error: "パスキーは10個までです。使わないものを削除してください" });
+    res.json({ ok: true, ...made });
+  } catch (error) { next(error); }
+});
+app.post("/api/auth/admin/passkeys", requireAccount, requireRecentLogin, passkeyLimit, async (req, res, next) => {
+  try {
+    const site = passkeySite(req);
+    if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
+    const result = await db.operatorAccounts.security.register(sessionOf(req).principal_id, req.body?.flow, req.body?.response,
+      site, passkeyDeviceName(req.get("user-agent")));
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error === "duplicate" ? "この端末は、すでに登録されています" : "パスキーを登録できませんでした。もう一度お試しください" });
+    }
+    accountAction(req, "パスキーを登録");
+    res.status(201).json({ ok: true });
+  } catch (error) { next(error); }
+});
+app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
+  if (!db.operatorAccounts.security.removePasskey(sessionOf(req).principal_id, req.params.id)) {
+    return res.status(404).json({ error: "パスキーが見つかりません" });
+  }
+  accountAction(req, "パスキーを削除");
+  res.json({ ok: true });
+});
+app.post("/api/auth/admin/backup-codes", requireAccount, requireRecentLogin, rateLimit({ windowMs: 60_000, max: 6 }), (req, res) => {
+  const codes = db.operatorAccounts.security.regenerateBackupCodes(sessionOf(req).principal_id);
+  accountAction(req, "予備コードを作成");
+  res.json({ ok: true, codes });
+});
+app.delete("/api/auth/admin/trusted-devices", requireAccount, (req, res) => {
+  db.operatorAccounts.security.forgetTrusted(sessionOf(req).principal_id);
+  res.clearCookie(TRUSTED_COOKIE, trustedCookieOptions());
+  accountAction(req, "コードを聞かない端末を解除");
+  res.json({ ok: true });
 });
 // 役員の自己登録。メールアドレス・氏名・パスワードを送ると「承認待ち」で作られ、オーナーが承認するまでログインできない。
 // 既に登録のあるアドレスは、はっきり断る(オーナー指示 2026-11-20)。アドレスの登録有無が分かってしまう代わりに、

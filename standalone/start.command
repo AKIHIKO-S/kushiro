@@ -45,7 +45,7 @@ export NODE_ENV=production
 export PORT="${PORT:-3000}"
 
 # 4) 起動 + ブラウザを開く
-( sleep 2; (open "http://localhost:${PORT}/admin/" 2>/dev/null || xdg-open "http://localhost:${PORT}/admin/" 2>/dev/null) ) &
+( sleep 2; (open "http://localhost:${PORT}/admin/#kanri-key" 2>/dev/null || xdg-open "http://localhost:${PORT}/admin/#kanri-key" 2>/dev/null) ) &
 echo ""
 echo "起動中... ブラウザで以下を開きます:"
 echo "  管理:   http://localhost:${PORT}/admin/"

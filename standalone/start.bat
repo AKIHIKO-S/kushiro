@@ -54,5 +54,5 @@ echo   大画面: http://localhost:%PORT%/viewer/live/
 echo.
 echo 終了するには この画面で Ctrl+C を押すか、ウィンドウを閉じてください。
 echo ===============================================
-start "" "http://localhost:%PORT%/admin/"
+start "" "http://localhost:%PORT%/admin/#kanri-key"
 node server.js

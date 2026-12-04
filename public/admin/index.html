@@ -1148,6 +1148,42 @@
  .es-stat, .ach-item, .ev-progress, .card, .modal-box{ background:#eef2f7; border-color:var(--border); }
  .operator-auth-field { margin: 0 0 14px; }
  .operator-auth-field .input { min-height: 44px; font-size: 16px; }
+ /* ログインの2段階目・パスキー・ログインの設定 */
+ .ls-wide { width: 100%; min-height: 48px; justify-content: center; }
+ .btn.ls-passkey { border: 2px solid currentColor; font-weight: 700; }
+ .ls-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--st-mute, #55606e); }
+ .ls-or::before, .ls-or::after { content: ""; flex: 1; border-top: 1px solid #c9c9c4; }
+ /* ログイン画面の `.auth-gate p` に余白を上書きされないよう、段落は .modal-box から指定する */
+ .modal-box .ls-note { margin: 8px 0 0; font-size: 12px; line-height: 1.7; text-align: center; color: var(--st-mute, #55606e); }
+ .modal-box .ls-note--left { text-align: left; margin: 0 0 14px 30px; }
+ .modal-box .ls-lead { margin: 0 0 14px; line-height: 1.8; }
+ .modal-box .ls-feedback { margin: 10px 0 0; overflow-wrap: anywhere; line-height: 1.7; }
+ .modal-box .ls-feedback:empty { margin: 0; }
+ .operator-auth-field .input.ls-code { min-height: 56px; font-size: 24px; text-align: center; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+ .ls-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 13px; cursor: pointer; }
+ .ls-check input { width: 20px; height: 20px; flex: none; }
+ .ls-links { display: flex; flex-direction: column; align-items: center; margin-top: 8px; }
+ .ls-link { min-height: 44px; padding: 0 8px; background: none; border: 0; color: inherit; font: inherit; font-size: 13px; font-weight: 700; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+ .ls-link:disabled { cursor: default; opacity: .65; }
+ .ls-stack { display: flex; flex-direction: column; gap: 8px; }
+ .ls-section { padding: 16px 0; border-top: 1px solid #d6d6d0; text-align: left; }
+ .ls-section:first-child { padding-top: 0; border-top: 0; }
+ .ls-section h3 { margin: 0 0 10px; font-size: 15px; }
+ .modal-box .ls-text { margin: 0 0 12px; font-size: 13px; line-height: 1.8; }
+ .ls-keys { list-style: none; margin: 0 0 12px; padding: 0; }
+ .ls-key { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
+ .ls-key .btn { flex: none; min-height: 44px; min-width: 88px; justify-content: center; }
+ .ls-key__text { display: flex; flex-direction: column; min-width: 0; }
+ .ls-key__text span { font-size: 12px; line-height: 1.6; color: var(--st-mute, #55606e); }
+ .ls-codes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 8px; list-style: none; margin: 0 0 16px; padding: 16px 8px; background: #fff; border: 1px solid #d6d6d0; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums; }
+ .ls-print-title { display: none; }
+ @media print {
+   body.ls-printing > *:not(.ls-codes-modal) { display: none !important; }
+   body.ls-printing .ls-codes-modal { position: static !important; display: block !important; background: none !important; padding: 0 !important; }
+   body.ls-printing .ls-codes-modal .modal-box { box-shadow: none !important; background: #fff !important; max-height: none !important; overflow: visible !important; }
+   body.ls-printing .ls-codes-modal .modal-head, body.ls-printing .ls-codes-modal .ls-lead, body.ls-printing .ls-codes-modal .ls-stack { display: none !important; }
+   body.ls-printing .ls-codes-modal .ls-print-title { display: block; font-weight: 700; }
+ }
  .pdb-acc-head:hover, .player-row:hover, .tournament-row:hover, .match-list-item:hover{ background:#e6ebf2; }
  .es-chip, .table-chip, .table-chips, .autoc-item{ background:#f4f7fb; border-color:var(--border); }
  .autoc-item:hover, .es-chip:hover, .table-chip:hover{ background:#e6ebf2; }
@@ -1295,7 +1331,10 @@ html.auth-gate .admin-actions, html.auth-gate #connBadge { display: none !import
 .admin-who { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; max-width: 260px; min-width: 0; }
 .admin-who__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-who__role { flex: none; font-size: 11px; padding: 1px 7px; border: 1px solid currentColor; border-radius: 3px; }
-@media (max-width: 600px) { .admin-who__name { display: none; } }
+.admin-who__btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 0; padding: 0 4px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.admin-who__btn .admin-who__name { text-decoration: underline; text-underline-offset: 4px; }
+.admin-who__cfg { display: none; text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
+@media (max-width: 600px) { .admin-who__name { display: none; } .admin-who__cfg { display: inline; } }
 /* ダイアログは読み込み中の白い膜(z 9999)より必ず前に出す。本体は不透明な紙色で、背面の表の文字を透かさない。
    名前候補の吹き出し(z 100000)はダイアログの中でも使うので、それより下に置く。お知らせ(toast)はさらに前 */
 html body .modal-bg { z-index: 99990; }
@@ -1311,7 +1350,7 @@ html body .toast { z-index: 100001; }
 <link rel="stylesheet" href="/shared/site-tokens.css">
 <script src="/shared/event-gender.js"></script>
 <link rel="stylesheet" href="/shared/site-tone.css">
-<link rel="stylesheet" href="/admin/entry-desk.css?v=20261203i">
+<link rel="stylesheet" href="/admin/entry-desk.css?v=20261204a">
 <link rel="stylesheet" href="/admin/entry-statistics.css?v=20261203g">
 </head>
 <body>
@@ -1604,7 +1643,8 @@ html body .toast { z-index: 100001; }
 <script src="/shared/bracket-layout.js"></script>
 <script src="/shared/submission-editor.js"></script>
 <script src="/admin/session-guard.js?v=20261203h"></script>
-<script src="/admin/entry-desk.js?v=20261203i"></script>
+<script src="/admin/login-security.js?v=20261204a"></script>
+<script src="/admin/entry-desk.js?v=20261204a"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -1735,7 +1775,11 @@ const A = {
 
  // HttpOnlyセッションを先に復元する。管理キーはブラウザへ保存しない。
  let session = null;
+ // 管理キーの入口はログイン画面に出さず、専用のアドレスでだけ開く(案内画面がハッシュを消す前に覚える)
+ A.keyEntry = location.hash === "#kanri-key";
  try { session = await api.refreshSession(); } catch (e) {}
+ // メールを送れないサーバー(オフライン版)は、認証コードを受け取れないので管理キーの画面を先に出す
+ if (session?.key_login_first) A.keyEntry = true;
  if (!api.adminKey) {
    // 未ログイン: 画面の中身は組み立てず、ログインの案内だけを出す。#players 等の直接指定も通さない
    A.showAuthGate();
@@ -1743,8 +1787,10 @@ const A = {
    else A.openLogin();
    window.addEventListener("hashchange", () => {
      const token = takeOperatorInvite();
-     if (token) { document.querySelector(".modal-bg")?.remove(); A.openLogin(token); }
-     else if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+     if (token) { document.querySelector(".modal-bg")?.remove(); A.openLogin(token); return; }
+     const keyEntry = location.hash === "#kanri-key";
+     if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+     if (keyEntry) { A.keyEntry = true; document.querySelector(".modal-bg")?.remove(); A.openLogin(); }
    });
    return;
  }
@@ -1752,6 +1798,7 @@ const A = {
  A.renderWho(session);
  A.startBell();
  if (initialOperatorInvite) A.openLogin(initialOperatorInvite);
+ else window.LoginSecurity?.prompt(session);
 
  document.querySelectorAll(".tab").forEach(t => {
  t.addEventListener("click", () => A.showTab(t.dataset.tab));
@@ -1949,7 +1996,13 @@ const A = {
    const role = session.principal_type === "owner" ? "オーナー" : "運営";
    const name = session.label || (session.kind === "account" ? "運営アカウント" : "管理キー");
    box.textContent = "";
-   box.append(h("span", { className: "admin-who__name", title: name }, name), h("span", { className: "admin-who__role" }, role));
+   const parts = [h("span", { className: "admin-who__name", title: name }, name), h("span", { className: "admin-who__role" }, role)];
+   // 管理キーで入った画面は、期限切れのあとも管理キーの入口を出す
+   A.keyEntry = session.kind !== "account";
+   if (session.kind === "account" && window.LoginSecurity) {
+     box.append(h("button", { type: "button", className: "admin-who__btn", title: "ログインの設定", "aria-label": "ログインの設定（" + name + "）",
+       onClick: () => window.LoginSecurity.openSettings() }, ...parts, h("span", { className: "admin-who__cfg" }, "設定")));
+   } else box.append(...parts);
    box.hidden = false;
    out.hidden = false;
    A.session = { kind: session.kind, label: name, role, owner: session.principal_type === "owner" };
@@ -2135,6 +2188,7 @@ const A = {
 
  // ─── 設定モーダル ────────────────────────────────
  openLogin(inviteToken, message) {
+ if (!inviteToken && A.keyEntry) return A.openKeyLogin(message);
  const field = (label, attrs) => {
    const input = h("input", { className: "input", required: true, "aria-describedby": "adminLoginFeedback", ...attrs });
    return [input, h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: attrs.id }, label), input)];
@@ -2145,14 +2199,13 @@ const A = {
  // 招待からの初回登録だけ氏名を入れてもらう(一覧で誰のアドレスか分かるように)
  const askName = !!inviteToken && operatorLinkKind !== "reset";
  const [fullName, nameField] = field("氏名", { id: "adminLoginName", name: "name", type: "text", autocomplete: "name", maxlength: 40 });
- const [key, keyField] = field("管理キー", { id: "legacyLoginKey", type: "password", autocomplete: "off" });
  const feedback = h("p", { id: "adminLoginFeedback", role: "status", className: "text-sm", style: { overflowWrap: "anywhere" } }, message || "");
  const submit = h("button", { type: "submit", className: "btn", style: { width: "100%", minHeight: "44px" } },
    inviteToken ? "パスワードを設定" : "ログイン");
- const legacySubmit = h("button", { type: "submit", className: "btn btn-ghost", style: { minHeight: "44px" } }, "管理キーでログイン");
+ const finish = async () => { if (!(await A.resumeSession?.())) location.reload(); };
  let busy = false;
  let modal;
- const run = async (event, legacy = false) => {
+ const run = async (event) => {
    event.preventDefault();
    if (busy) return;
    feedback.textContent = "";
@@ -2163,32 +2216,33 @@ const A = {
      return;
    }
    confirm.removeAttribute("aria-invalid");
-   busy = submit.disabled = legacySubmit.disabled = true;
+   busy = submit.disabled = true;
    feedback.textContent = "確認中…";
    try {
-     const result = legacy ? await api.loginAdmin(key.value, modal.querySelector("#legacyLoginOperator").value)
-       : inviteToken ? await api.post("/api/auth/admin/activate", { token: inviteToken, password: password.value, ...(askName ? { name: fullName.value } : {}) })
+     const result = inviteToken ? await api.post("/api/auth/admin/activate", { token: inviteToken, password: password.value, ...(askName ? { name: fullName.value } : {}) })
        : await api.post("/api/auth/admin/password", { email: email.value, password: password.value });
+     // パスワードが合っていたら、次はメールの認証コード
+     if (result?.need_code) {
+       const address = email.value;
+       modal.remove();
+       window.LoginSecurity.openCodeStep(result, { finish, back: () => { A.openLogin().querySelector("#adminLoginEmail").value = address; } });
+       return;
+     }
      if (!result?.ok) { feedback.textContent = result?.error || "操作を完了できませんでした。"; return; }
      if (inviteToken) { modal.remove(); A.openLogin(null, "パスワードを設定しました。ログインしてください。"); }
-     else if (!(await A.resumeSession?.())) location.reload();
+     else await finish();
    } catch { feedback.textContent = "通信できませんでした。もう一度お試しください。"; }
-   finally { busy = submit.disabled = legacySubmit.disabled = false; }
+   finally { busy = submit.disabled = false; }
  };
  const form = h("form", { onSubmit: run },
    askName ? h("p", { className: "text-sm text-sub" }, "運営アカウントの登録です。氏名は運営アカウントの一覧で、誰のアドレスかを見分けるために使います。") : null,
    askName ? nameField : null,
+   inviteToken && operatorLinkKind === "reset" ? h("p", { className: "text-sm text-sub" }, "パスワードを設定し直すと、登録したパスキーと予備コードは使えなくなります。ログイン後に、作り直してください。") : null,
    inviteToken ? h("p", { className: "text-sm text-sub" }, "パスワードは6文字以上で、英字・数字・記号（! # $ % など）をそれぞれ1つ以上入れてください。") : emailField,
    passField, inviteToken ? confirmField : null, submit);
- const legacy = inviteToken ? null : h("details", { style: { marginTop: "14px" } },
-   h("summary", { className: "text-sm", style: { cursor: "pointer", padding: "12px 0" } }, "従来の管理キーを使う"),
-   h("form", { onSubmit: event => run(event, true) }, keyField,
-     h("div", { className: "operator-auth-field" },
-       h("label", { className: "field-label", for: "legacyLoginOperator" }, "操作担当コード（任意）"),
-       h("input", { className: "input", id: "legacyLoginOperator", maxlength: 32, autocomplete: "off" })),
-     legacySubmit));
  modal = openModal(askName ? "運営アカウントの登録" : inviteToken ? "パスワードを設定" : "運営ログイン",
-   h("div", { "data-login-form": "" }, form, legacy, feedback,
+   h("div", { "data-login-form": "" }, form, feedback,
+     inviteToken ? null : window.LoginSecurity?.passkeyBlock({ finish: async () => { await finish(); modal.remove(); } }),
      inviteToken ? null : h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openPasswordReset(email.value); } }, "パスワードを忘れた場合"),
@@ -2197,6 +2251,34 @@ const A = {
    null, { trapFocus: true });
  (askName ? fullName : inviteToken ? password : email).focus();
  return modal;
+ },
+ // 管理キーの入口(非常用)。ログイン画面には出さず、/admin/#kanri-key で開いたときだけ
+ openKeyLogin(message) {
+   const key = h("input", { className: "input", id: "legacyLoginKey", type: "password", required: true, autocomplete: "off", "aria-describedby": "adminKeyFeedback" });
+   const operator = h("input", { className: "input", id: "legacyLoginOperator", maxlength: 32, autocomplete: "off" });
+   const feedback = h("p", { id: "adminKeyFeedback", role: "status", className: "text-sm", style: { overflowWrap: "anywhere" } }, message || "");
+   const submit = h("button", { type: "submit", className: "btn", style: { width: "100%", minHeight: "44px" } }, "管理キーでログイン");
+   let modal;
+   const form = h("form", { onSubmit: async event => {
+     event.preventDefault();
+     if (submit.disabled) return;
+     submit.disabled = true;
+     feedback.textContent = "確認中…";
+     try {
+       const result = await api.loginAdmin(key.value, operator.value);
+       if (!result?.ok) { feedback.textContent = result?.error || "ログインできませんでした。"; return; }
+       if (!(await A.resumeSession?.())) location.reload();
+     } catch { feedback.textContent = "通信できませんでした。もう一度お試しください。"; }
+     finally { submit.disabled = false; }
+   } },
+     h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginKey" }, "管理キー"), key),
+     h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginOperator" }, "操作担当コード（任意）"), operator),
+     submit);
+   modal = openModal("管理キーでログイン", h("div", { "data-login-form": "" }, form, feedback,
+     h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px", marginTop: "8px" },
+       onClick: () => { modal.remove(); A.keyEntry = false; A.openLogin(); } }, "メールアドレスでログイン")), null, { trapFocus: true });
+   key.focus();
+   return modal;
  },
  // 役員の自己登録。送ると「承認待ち」で作られ、オーナーが承認するまでログインできない
  openRegister(prefill) {

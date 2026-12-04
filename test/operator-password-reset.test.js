@@ -13,6 +13,7 @@ const db = require("../db");
 const mailer = require("../mailer");
 const { app } = require("../server");
 const { validPassword } = require("../lib/operator-accounts");
+const { twoStepLogin } = require("./_two-factor");
 
 test("パスワードは6文字以上で英字・数字・記号をそれぞれ含む", () => {
   for (const ok of ["Abc12!", "kushiro#1", "P@ss9word", "a1-b2c3"]) assert.equal(validPassword(ok), true, ok);
@@ -35,6 +36,7 @@ test("本人がパスワード再設定メールを受け取り、オーナー�
   const tokenOf = mail => new URL(mail.link).hash.split("=")[1];
   const email = "reset@example.invalid";
   const first = "First-pw1";
+  const twoStep = twoStepLogin(t, mailer, post);
   const owner = (await post("/api/auth/owner/session", { key: process.env.OWNER_KEY })).headers.get("set-cookie").split(";")[0];
   await fetch(base + "/api/owner/operators/invite", { method: "POST",
     headers: { Origin: origin, "Content-Type": "application/json", Cookie: owner }, body: JSON.stringify({ email }) });
@@ -59,13 +61,13 @@ test("本人がパスワード再設定メールを受け取り、オーナー�
   assert.equal(new URL(resets[0].link).origin, origin);
   assert.match(new URL(resets[0].link).hash, /^#operator-reset=/);
   // 申込だけでは締め出されない(今のパスワードは使える)
-  assert.equal((await post("/api/auth/admin/password", { email, password: first })).status, 200);
+  assert.equal((await twoStep.login(email, first)).status, 200);
   // リンクから新しいパスワードを設定 → 古いパスワードは使えない・リンクは1回限り
   const second = "Second-pw2";
   assert.equal((await post("/api/auth/admin/activate", { token: tokenOf(resets[0]), password: second })).status, 200);
   assert.equal((await post("/api/auth/admin/activate", { token: tokenOf(resets[0]), password: second })).status, 400);
   assert.equal((await post("/api/auth/admin/password", { email, password: first })).status, 401);
-  assert.equal((await post("/api/auth/admin/password", { email, password: second })).status, 200);
+  assert.equal((await twoStep.login(email, second)).status, 200);
   // 再設定では氏名を聞かず、登録済みの氏名が残る
   assert.equal(db.operatorAccounts.list().find(a => a.email === email).name, "再設定 花子");
   // 監査ログに担当コードで残し、メールアドレスは残さない

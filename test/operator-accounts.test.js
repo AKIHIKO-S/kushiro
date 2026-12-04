@@ -12,6 +12,7 @@ process.env.PUBLIC_BASE_URL = "https://accounts.example.invalid";
 const db = require("../db");
 const mailer = require("../mailer");
 const { app } = require("../server");
+const { twoStepLogin } = require("./_two-factor");
 
 test("運営アカウントの招待・ログイン・再設定・停止を本番設定で検証する", async t => {
   const emails = [];
@@ -34,9 +35,9 @@ test("運営アカウントの招待・ログイン・再設定・停止を本�
   const password = "Fixture-pass1";
   const newPassword = "Replace-pass2";
   const invitePath = "/api/owner/operators/invite";
-  const loginPath = "/api/auth/admin/password";
   const activatePath = "/api/auth/admin/activate";
-  const login = (password, address = email) => post(loginPath, { email: address, password });
+  const twoStep = twoStepLogin(t, mailer, post);
+  const login = (password, address = email) => twoStep.login(address, password);
   const inviteToken = () => new URL(emails.at(-1).link).hash.split("=")[1];
   assert.equal((await post(invitePath, { email }, legacy)).status, 401);
   assert.equal((await request(invitePath, { method: "POST", body: { email }, cookie: owner, from: "https://other.example.invalid" })).status, 403);

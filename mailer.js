@@ -44,6 +44,28 @@ function isEnabled() {
   return !!(SMTP_USER && SMTP_PASS);
 }
 
+// 送信枠は1日200通で、ログインの認証コードも同じ枠を使う。公開の申込フォームを連打されても役員が
+// ログインできるように、申込まわりの通知は24時間で BULK_DAILY_MAX 通までにして残りを空けておく。
+// 数はメモリ上で持つ(再起動で数え直し)。
+const BULK_DAILY_MAX = Math.max(0, parseInt(process.env.MAIL_BULK_DAILY_MAX || "150", 10) || 0);
+const bulkSent = [];
+function bulkTransporter() {
+  const transporter = getTransporter();
+  return {
+    // 送信の Promise はそのまま返す(呼び出し元の完了の順序を変えない)
+    sendMail(message) {
+      const now = Date.now();
+      while (bulkSent.length && bulkSent[0] <= now - 24 * 60 * 60_000) bulkSent.shift();
+      if (bulkSent.length >= BULK_DAILY_MAX) return Promise.reject(new Error("本日の通知メールの上限に達しました(ログイン用の枠を残しています)"));
+      bulkSent.push(now);
+      const sending = transporter.sendMail(message);
+      // 送れなかった分は枠に数えない
+      Promise.resolve(sending).catch(() => { const i = bulkSent.indexOf(now); if (i >= 0) bulkSent.splice(i, 1); });
+      return sending;
+    },
+  };
+}
+
 function validRecipient(value) {
   return typeof value === "string" && value.trim().length <= 200 &&
     /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$/i.test(value.trim());
@@ -226,7 +248,7 @@ function entriesTable(entries, fields) {
 // ── 本人控えメール ─────────────────────────────────────
 async function sendConfirmationEmail(opts) {
   if (!isEnabled()) return { ok: false, skipped: true, reason: "SMTP未設定" };
-  const transporter = getTransporter();
+  const transporter = bulkTransporter();
   const { tournament, formData, result } = opts;
   const toEmail = String(formData.contact_email || "").trim();
   if (!toEmail) return { ok: false, skipped: true, reason: "宛先メールなし" };
@@ -425,7 +447,7 @@ async function sendConfirmationEmail(opts) {
 async function sendAdminNotification(opts) {
   if (!isEnabled()) return { ok: false, skipped: true, reason: "SMTP未設定" };
   if (!ADMIN_EMAIL) return { ok: false, skipped: true, reason: "ADMIN_EMAIL未設定" };
-  const transporter = getTransporter();
+  const transporter = bulkTransporter();
   const { tournament, formData, result, adminUrl } = opts;
   // #26/Phase4: 合計は実際に作成された申込(result.total_amount)を正とする。無ければ event_config 再計算。
   const total = (result && result.total_amount != null)
@@ -525,7 +547,7 @@ async function sendEntryChangeNotification(opts) {
   ${opts.adminUrl ? `<p style="margin-top:12px;"><a href="${esc(opts.adminUrl)}" style="display:inline-block;padding:9px 16px;background:#211d18;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;">管理画面で確認する</a></p>` : ""}
   ${signatureHtml}
 </div>`;
-  return getTransporter().sendMail({ from: SMTP_FROM || SMTP_USER, to, subject, text, html });
+  return bulkTransporter().sendMail({ from: SMTP_FROM || SMTP_USER, to, subject, text, html });
 }
 
 async function sendOperatorInvite(to, link) {
@@ -541,7 +563,7 @@ async function sendOperatorInvite(to, link) {
 // 役員の自己登録があったとき、管理者宛てに知らせる(承認はオーナーが管理画面で行う)。パスワードは載せない。
 async function sendOperatorRegistrationNotice({ name, email }) {
   if (!ADMIN_EMAIL) return { skipped: true };
-  const info = await getTransporter().sendMail({
+  const info = await bulkTransporter().sendMail({
     from: SMTP_FROM || SMTP_USER, to: ADMIN_EMAIL,
     subject: "KTTA Platform | 役員の登録申請があります",
     text: "運営アカウントの登録申請がありました。\n\n氏名: " + name + "\nメールアドレス: " + email
@@ -549,6 +571,17 @@ async function sendOperatorRegistrationNotice({ name, email }) {
       + "\n心当たりのない申請は、却下してください。",
   });
   return { ok: !!info.accepted?.length };
+}
+
+// ログインの2段階目の認証コード。件名にはコードを入れない(通知画面に出るため)。
+async function sendOperatorLoginCode(to, code) {
+  const info = await getTransporter().sendMail({
+    from: SMTP_FROM || SMTP_USER, to,
+    subject: "KTTA Platform | ログインの認証コード",
+    text: "認証コード: " + code + "\n\n10分以内に、ログインの画面へ入力してください。コードは1回だけ使えます。\n\n"
+      + "心当たりがない場合は、パスワードがほかの人に知られているおそれがあります。ログイン画面の「パスワードを忘れた場合」から設定し直してください。",
+  });
+  if (!info.accepted?.length) throw new Error("認証コードのメールを受け付けませんでした");
 }
 
 async function sendOperatorReset(to, link) {
@@ -566,6 +599,7 @@ module.exports = {
   validRecipient,
   sendOperatorInvite,
   sendOperatorReset,
+  sendOperatorLoginCode,
   sendOperatorRegistrationNotice,
   sendConfirmationEmail,
   sendAdminNotification,

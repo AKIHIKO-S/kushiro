@@ -12,6 +12,7 @@ process.env.PUBLIC_BASE_URL = "https://accounts.example.invalid";
 const db = require("../db");
 const mailer = require("../mailer");
 const { app } = require("../server");
+const { twoStepLogin } = require("./_two-factor");
 
 test("オーナー権限の付与はキー保持者だけ・上限つき・剥奪と停止は即時に効く", async t => {
   const emails = [];
@@ -31,13 +32,14 @@ test("オーナー権限の付与はキー保持者だけ・上限つき・剥�
   const owner = getCookie(await post("/api/auth/owner/session", { key: process.env.OWNER_KEY, operator: "keyholder" }));
   const legacy = getCookie(await post("/api/auth/admin/session", { key: process.env.ADMIN_KEY }));
   const password = "Grant-pass3";
+  const twoStep = twoStepLogin(t, mailer, post);
   // 3アカウントを利用中にする
   const accounts = [];
   for (const address of ["grant-a@example.invalid", "grant-b@example.invalid", "grant-c@example.invalid"]) {
     assert.equal((await post("/api/owner/operators/invite", { email: address }, owner)).status, 201);
     const token = new URL(emails.at(-1).link).hash.split("=")[1];
     assert.equal((await post("/api/auth/admin/activate", { token, password, name: "付与 " + address[6] })).status, 200);
-    const r = await post("/api/auth/admin/password", { email: address, password });
+    const r = await twoStep.login(address, password);
     accounts.push({ address, id: (await r.clone().json()).principal_id, cookie: getCookie(r) });
   }
   const [a, b, c] = accounts;

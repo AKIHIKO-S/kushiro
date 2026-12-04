@@ -26,7 +26,21 @@ html.desk-on #entryDesk { display: block; }
 .ed-top__out { min-height: 44px; padding: 0 10px; background: none; border: 1px solid var(--st-line); border-radius: var(--st-radius); font: inherit; font-weight: 700; color: var(--st-navy); }
 .ed-top__out:hover { background: var(--st-sky); }
 .ed-account { margin: 0 var(--gut) 14px; padding: 12px 14px; border: 1px solid var(--st-line); display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; font-size: 14px; }
-@media (max-width: 899px) { .ed-top__who { display: none; } }
+/* 狭い幅では名前を省き、「アカウント」だけを残す(ログインの設定とログアウトに届くように) */
+@media (max-width: 899px) {
+  .ed-top__who { padding-left: 0; border-left: 0; }
+  .ed-top__name, .ed-top__role { display: none; }
+  .ed-top__org small { display: none; }
+}
+@media (min-width: 561px) and (max-width: 619px) { .ed-top__sub { display: none; } }
+/* 切替ボタンがある人(オーナー)は1段に収まらないので、画面の切替を2段目へ回す */
+@media (min-width: 561px) and (max-width: 899px) {
+  .ed-top:has(.admin-mode) { height: auto; min-height: 56px; flex-wrap: wrap; row-gap: 0; padding-top: 6px; }
+  .ed-top:has(.admin-mode) .ed-top__sub { display: none; }
+  .ed-top:has(.admin-mode) .ed-top__brand { flex: 1 1 auto; min-width: 0; }
+  .ed-top:has(.admin-mode) .admin-bell, .ed-top:has(.admin-mode) .admin-mode { margin-left: 0; }
+  .ed-top:has(.admin-mode) .ed-top__nav { flex: 1 0 100%; margin-left: 0; border-top: 1px solid var(--st-line); order: 9; }
+}
 .ed-top__brand { display: flex; align-items: center; gap: 8px; min-width: 0; text-decoration: none; }
 .ed-top__logo { width: 40px; height: 40px; object-fit: contain; flex: none; }
 .ed-top__org { display: grid; gap: 2px; font-weight: 700; font-size: 19px; line-height: 1.05; color: var(--st-navy); white-space: nowrap; }
@@ -176,7 +190,11 @@ html.desk-on .ed-backbar { display: none; }
 .ed-table { display: none; }
 .ed-pc-out { display: none; }
 @media (max-width: 560px) {
-  .ed-top { display: grid; gap: 0; height: auto; padding: 0; }
+  .ed-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; height: auto; padding: 0; }
+  .ed-top > * { grid-column: 1 / -1; }
+  .ed-top > .ed-top__brand { grid-column: 1; grid-row: 1; }
+  .ed-top > .admin-bell { grid-column: 2; grid-row: 1; align-self: center; margin: 0 8px 0 0; }
+  .ed-top > .ed-top__who { grid-column: 3; grid-row: 1; align-self: center; padding-right: var(--gut); }
   .ed-top__brand { min-height: 56px; padding: 0 var(--gut); }
   .ed-top__sub { display: none; }
   .ed-top__org { font-size: 17px; }

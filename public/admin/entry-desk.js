@@ -109,12 +109,19 @@
       h("span", { class: "ed-top__role" }, s.role),
       h("button", { class: "ed-top__out", type: "button", onclick: accountSheet }, "アカウント"));
   }
-  // アカウントの操作(ログアウト・オーナーのシステム管理)。ナビには出さず、ここにまとめる
+  // ログインの設定(パスキー・予備コード)。運営アカウントで入ったときだけ(管理キーには本人の設定がない)
+  const loginSettings = (before) => {
+    const s = app().session;
+    if (!s || s.kind !== "account" || !root.LoginSecurity) return null;
+    return h("button", { class: "ed-btn", type: "button", onclick: () => { if (before) before(); root.LoginSecurity.openSettings(); } }, "ログインの設定");
+  };
+  // アカウントの操作(ログインの設定・ログアウト・オーナーのシステム管理)。ナビには出さず、ここにまとめる
   function accountSheet() {
     const s = app().session;
     sheet("アカウント", [
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
+        loginSettings(closeSheet),
         s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openOwnerPanel(); } }, "システム管理（オーナー）") : null,
         s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openSettings(); } }, "管理設定") : null,
         h("button", { class: "ed-btn ed-btn--danger", type: "button", onclick: () => app().logout() }, "ログアウト")),
@@ -191,7 +198,8 @@
       onclick: () => { S.lstate = v; showList.chips.forEach(c => c.setAttribute("aria-pressed", String(c.dataset.v === v))); renderTl(); } }, label, h("b", { class: "ed-num" }, count(v))); b.dataset.v = v; return b; };
     showList.chips = [chip("all", "すべて"), chip("open", "受付中"), chip("before", "受付前"), chip("closed", "終了")];
     S.main.textContent = "";
-    S.main.append(
+    // 素の append は null を「null」という文字にするので、出さない部品は先に外す(大会が1件以下のとき)
+    S.main.append(...[
       h("div", { class: "ed-head" }, h("h1", {}, isFull() ? "運営する大会を選ぶ" : "受付する大会を選ぶ"),
         isFull() ? null : h("div", {}, h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().newTournament() }, "大会をつくる"))),
       d.items.length > 1 ? h("div", { class: "ed-tools" },
@@ -201,7 +209,7 @@
           h("label", { class: "ed-sel" }, h("span", {}, "並び順"),
             h("select", { "aria-label": "大会の並び順", onchange: (e) => { S.lsort = e.target.value; renderTl(); } },
               LSORTS.map(o => h("option", { value: o[0], selected: S.lsort === o[0] ? "" : null }, o[1])))))) : null,
-      listBox);
+      listBox].filter(Boolean));
     renderTl();
   }
 
@@ -395,7 +403,8 @@
       h("div", { class: "ed-head" }, h("h1", {}, "その他")),
       s ? h("div", { class: "ed-account" },
         h("span", {}, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）"),
-        h("button", { class: "ed-btn", type: "button", onclick: () => app().logout() }, "ログアウト")) : null,
+        h("span", { class: "ed-btns" }, loginSettings(),
+          h("button", { class: "ed-btn", type: "button", onclick: () => app().logout() }, "ログアウト"))) : null,
       h("div", { class: "ed-more" }, items),
     ]);
   }

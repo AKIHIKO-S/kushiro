@@ -37,7 +37,7 @@ npm run dev
 ```
 
 - 閲覧: http://localhost:3000/viewer
-- 管理: http://localhost:3000/admin (初回アクセス時に管理キー入力)
+- 管理: http://localhost:3000/admin (初回アクセス時に管理キー入力。メール送信を設定した環境では `/admin/#kanri-key` が管理キーの画面)
 
 環境変数 `ADMIN_KEY` 未設定なら管理キー空欄で動作(ローカル開発用)。
 

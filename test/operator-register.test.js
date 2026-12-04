@@ -13,6 +13,11 @@ const assert = require("node:assert");
 const { createOperatorAccounts } = require("../lib/operator-accounts");
 
 const PW = "Fixture-pass1";
+// パスワードの確認が通ったときだけセッションを作る(実際の画面は、この間にメールの確認が入る)
+const signIn = async (a, email, password) => {
+  const checked = await a.checkPassword(email, password);
+  return checked.id ? a.createSession(checked.id, checked.passwordHash) : checked;
+};
 
 test("① 登録すると承認待ち。承認前はパスワードが合ってもログインできない", async () => {
   const a = createOperatorAccounts(":memory:");
@@ -21,8 +26,8 @@ test("① 登録すると承認待ち。承認前はパスワードが合って�
   const row = a.list().find(x => x.email === "yakuin@example.invalid");
   assert.strictEqual(row.status, "awaiting");
   assert.strictEqual(row.name, "役員 太郎");
-  assert.deepStrictEqual(await a.login("yakuin@example.invalid", PW), { pending: true }, "合っていても承認待ち");
-  assert.deepStrictEqual(await a.login("yakuin@example.invalid", "Wrong-pass9"), {}, "違うパスワードは区別なく拒否");
+  assert.deepStrictEqual(await signIn(a, "yakuin@example.invalid", PW), { pending: true }, "合っていても承認待ち");
+  assert.deepStrictEqual(await signIn(a, "yakuin@example.invalid", "Wrong-pass9"), {}, "違うパスワードは区別なく拒否");
   assert.strictEqual(a.session("x".repeat(43)), null);
 });
 
@@ -32,7 +37,7 @@ test("② 承認するとログインできる。却下すると消えて申し�
   const id = a.list().find(x => x.email === "ok@example.invalid").id;
   assert.strictEqual(a.approve(id), true);
   assert.strictEqual(a.approve(id), false, "承認済みには効かない");
-  const login = await a.login("ok@example.invalid", PW);
+  const login = await signIn(a, "ok@example.invalid", PW);
   assert.ok(login.id && login.token, "承認後はログインできる");
   assert.strictEqual(a.session(login.token).principal_type, "admin", "オーナー権限は付かない");
   assert.strictEqual(a.session(login.token).name, "承認 花子");
@@ -61,7 +66,7 @@ test("④ 登録済みアドレスで申し込んでも、既存のアカウン�
   a.approve(id);
   const again = await a.register("dup@example.invalid", "乗っ取り 犯", "Other-pass9!");
   assert.deepStrictEqual(again, { created: false });
-  const login = await a.login("dup@example.invalid", PW);
+  const login = await signIn(a, "dup@example.invalid", PW);
   assert.ok(login.id, "元のパスワードのまま");
   assert.strictEqual(a.list()[0].name, "最初 四郎", "氏名も変わらない");
 });
@@ -81,12 +86,12 @@ test("⑥ 招待で作った既存のアカウントは、従来どおり承認�
   const inv = a.issue("invited@example.invalid");
   const acc = await a.accept(inv.token, PW, "招待 五郎");
   assert.ok(acc.id);
-  const login = await a.login("invited@example.invalid", PW);
+  const login = await signIn(a, "invited@example.invalid", PW);
   assert.ok(login.id && login.token);
   assert.strictEqual(a.list().find(x => x.email === "invited@example.invalid").status, "active");
   // オーナーが招待を出すと、承認待ちの申請も承認されてログインできる(オーナーが明示的に招いたため)
   await a.register("both@example.invalid", "両方 六郎", PW);
   const inv2 = a.issue("both@example.invalid");
   assert.ok((await a.accept(inv2.token, "New-pass99!", "両方 六郎")).id);
-  assert.ok((await a.login("both@example.invalid", "New-pass99!")).id);
+  assert.ok((await signIn(a, "both@example.invalid", "New-pass99!")).id);
 });
