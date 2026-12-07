@@ -12704,6 +12704,19 @@ function matchPersonToPlayers(person, pool) {
   if (first === "yes") return { status: "new", first_time: first, reason: "初出場(登録なし)", candidates: [] };
   return { status: "review", first_time: first, reason: first === "no" ? "出場歴ありと回答・登録が見つからない" : "登録が見つからない", candidates: [] };
 }
+function historicalIdentityCandidates(slot) {
+  const pool = _loadPlayerMatchPool();
+  const lookup = name => {
+    const key = _playerNameKey(name);
+    return (matchPersonToPlayers({name},pool).candidates || [])
+      .filter(p=>/^\d{6}$/.test(p.player_no))
+      .map(({player_no,name,team}) => ({
+        number:player_no,name,team,reason:_playerNameKey(name)===key ? "氏名一致" :
+          pool.byKey.get(key)?.some(p=>p.player_no===player_no) ? "別名一致" : "氏名が1字違い"
+      }));
+  };
+  return { first:lookup(slot.name), partner:slot.partner_name ? lookup(slot.partner_name) : [] };
+}
 function _readPlayerMatch(e) {
   try { const o = JSON.parse((e && e.player_match) || "{}"); return o && typeof o === "object" ? o : {}; }
   catch (_) { return {}; }
@@ -16267,7 +16280,7 @@ module.exports = {
   // Phase4: 申込者本人の閲覧トークン + データ品質
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
-  matchPersonToPlayers, getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
+  matchPersonToPlayers, historicalIdentityCandidates, getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,
   getManualSubmissionView, createManualSubmission, publicEntryOperationId,

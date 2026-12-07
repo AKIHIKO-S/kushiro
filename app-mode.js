@@ -35,7 +35,7 @@ const ENTRY_MODE_API = [
   [/^\/api\/admin\/snapshots(\/(download|restore))?$/],
   [/^\/api\/admin\/purge-submission-pii$/],
   [/^\/api\/admin\/qr$/],
-  [/^\/api\/admin\/historical-ledgers\/[^/]+(\/(roster|decisions|identity|matches(\/[^/]+\/void)?))?$/],
+  [/^\/api\/admin\/historical-ledgers\/[^/]+(\/(roster|decisions|identity|identity-candidates|matches(\/[^/]+\/void)?))?$/],
   [/^\/api\/export\/all$/],
   [/^\/api\/admin\/export-log$/, ["POST"]],
   [/^\/api\/import\/players$/],

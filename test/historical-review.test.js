@@ -121,6 +121,38 @@ test("手入力の試合は非公開で保存し、二重敗戦と片側だけ�
   assert.equal(store.voidMatch("test-cup","女子シングルス",added.id,"owner").error,"この画面から取り消せる試合ではありません");
 });
 
+test("ゲーム数なしの過去結果を登録し、未照合IDだけ後から戦績へ反映できる", () => {
+  const event = "後から選手照合";
+  const players = ["照合太郎","照合二郎","照合三郎"].map(name=>db.createPlayer({name}));
+  store.seedRoster("test-cup",event,[
+    {...roster[0],name:players[0].name},
+    {...roster[1],name:players[1].name,player_id:players[1].id},
+  ]);
+  const spec = {round:"決勝",winner_slot:1,loser_slot:2,kind:"played",winner_sets:"",loser_sets:"",evidence:"原本"};
+  const saved = store.addMatch("test-cup",event,spec,"owner");
+  assert.ok(saved.id,saved.error);
+  const read = () => sql.prepare("SELECT winner_id,player1_id,loser_id,winner_sets,loser_sets,public_player_history FROM matches WHERE id=?").get(saved.id);
+  assert.deepEqual(read(),{winner_id:null,player1_id:null,loser_id:players[1].id,winner_sets:0,loser_sets:0,public_player_history:0});
+  const link = {slot:1,number:players[0].player_no,evidence:"氏名と所属を確認"};
+  assert.match(store.setIdentity("test-cup",event,{...link,number:players[1].player_no},"owner").error,/相手側/);
+  assert.equal(store.setIdentity("test-cup",event,{...link,preview:true},"owner").matches,1);
+  assert.equal(read().winner_id,null);
+  assert.equal(store.setIdentity("test-cup",event,link,"owner").slots[0].identity_pending,false);
+  assert.deepEqual(read(),{winner_id:players[0].id,player1_id:players[0].id,loser_id:players[1].id,winner_sets:0,loser_sets:0,public_player_history:0});
+  assert.match(store.setIdentity("test-cup",event,{...link,number:players[2].player_no},"owner").error,/別人/);
+  assert.ok(db.getPlayer(players[0].id).matches.some(m=>m.id===saved.id));
+});
+
+test("照合候補は氏名一致と1字違いを分け、ダブルスの相方も別に出す", () => {
+  const first = db.createPlayer({name:"合成 試合子",team:"合成クラブ"});
+  const near = db.createPlayer({name:"合成 試合代",team:"別クラブ"});
+  const partner = db.createPlayer({name:"対戦 資料丸",team:"合成クラブ"});
+  const result = db.historicalIdentityCandidates({name:"合成試合子",partner_name:"対戦資料丸"});
+  assert.deepEqual(result.first,[{number:first.player_no,name:first.name,team:first.team,reason:"氏名一致"},
+    {number:near.player_no,name:near.name,team:near.team,reason:"氏名が1字違い"}]);
+  assert.deepEqual(result.partner,[{number:partner.player_no,name:partner.name,team:partner.team,reason:"氏名一致"}]);
+});
+
 test("欠場判断は根拠必須で試合数に含まれず、解除できる", () => {
   assert.match(store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:""},"owner").error,/根拠/);
   const absent=store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:"大会本部確認"},"owner");

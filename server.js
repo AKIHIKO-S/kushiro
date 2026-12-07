@@ -2388,6 +2388,13 @@ app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requir
   if (!result.error && req.body.preview !== true) auditOwner(req, "historical_identity", req.params.id);
   res.status(result.error ? 400 : 200).json(result);
 });
+app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (req,res) => {
+  res.set("Cache-Control", "no-store");
+  const event = String(req.query.event || "");
+  const slot = event.length <= 100 && historicalReviewStore().getIdentitySlot(req.params.id,event,req.query.slot);
+  if (!slot) return res.status(404).json({error:"出場枠が見つかりません"});
+  res.json(db.historicalIdentityCandidates(slot));
+});
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const result = historicalReviewStore().addMatch(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));

@@ -14,6 +14,7 @@
  "GET /api/admin/entry-statistics/:id/export.xlsx",
  "GET /api/admin/entry-statistics/:id/group/:groupId/export.xlsx",
  "GET /api/admin/historical-ledgers/:id",
+ "GET /api/admin/historical-ledgers/:id/identity-candidates",
  "GET /api/admin/notifications",
  "GET /api/admin/qr",
  "GET /api/admin/snapshots",

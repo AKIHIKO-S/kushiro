@@ -188,6 +188,17 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   // 元に戻す: オーナー権限だけが切り替えられ(一般の運営は不可)、データはそのまま
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"mode":"full"}' })).status), "ログインなしでは切り替えられない");
   const own = { ...adm, "X-Owner-Key": OWNER };
+  const ledgerURL = BASE + "/api/admin/historical-ledgers/" + c.id;
+  const event = "照合候補テスト";
+  assert.strictEqual((await fetch(ledgerURL + "/roster", {method:"POST",headers:{...own,Origin:BASE},
+    body:JSON.stringify({event,roster:[{slot:1,name:"合成確認者",team:""},{slot:2,name:"対戦試験者",team:""}]})})).status,201);
+  const suggestionURL = ledgerURL + "/identity-candidates?" + new URLSearchParams({event,slot:1});
+  assert.ok([401,403].includes((await fetch(suggestionURL,{headers:adm})).status));
+  const suggestions = await fetch(suggestionURL,{headers:own});
+  assert.strictEqual(suggestions.status,200);
+  assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");
+  assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[]});
+  assert.strictEqual((await fetch(suggestionURL.replace(/slot=1$/,"slot=2.5"),{headers:own})).status,404);
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status), "一般の運営(管理キーだけ)は切り替えられない");
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);

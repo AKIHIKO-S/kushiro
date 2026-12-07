@@ -1566,7 +1566,7 @@ html body .toast { z-index: 100001; }
  </div>
  <label for="pSearch"><strong>選手を探す</strong></label>
  <div class="player-filters">
- <input type="search" class="input" id="pSearch" placeholder="選手番号・氏名・ふりがな・所属" oninput="A.renderPlayers()">
+ <input type="search" class="input" id="pSearch" placeholder="選手ID・氏名・ふりがな・所属" oninput="A.renderPlayers()">
  <select class="input" id="pGender" aria-label="性別で絞り込む" onchange="A.renderPlayers()">
  <option value="all">全性別</option><option value="male">男子</option><option value="female">女子</option>
  </select>
@@ -8345,7 +8345,7 @@ const A = {
  h("div", { className: "pdb-name" }, p.name || "(無名)"),
  p.furigana ? h("div", { className: "pdb-furi" }, p.furigana) : null,
  h("div", { className: "pdb-meta" },
- p.player_no ? h("span", { className: "pdb-cat" }, "No. " + p.player_no) : null,
+ h("span", { className: "pdb-cat", style: { fontWeight: 800, fontVariantNumeric: "tabular-nums" } }, "選手ID " + (p.player_no || "未付与")),
  h("span", { className: "pdb-cat" }, TT.catLabel(p.category)),
  (p.gender === "female" || p.gender === "male")
    ? h("span", { className: "pdb-sex" }, p.gender === "female" ? "女" : "男") : null,
@@ -9114,6 +9114,9 @@ const A = {
  const totalM = wins + losses;
  const winRate = totalM > 0 ? Math.round((wins / totalM) * 100) : 0;
  const body = h("div", {},
+ !isNew ? h("div", { className: "field" },
+ h("label", { className: "field-label", for: "plPlayerNo" }, "選手ID（6桁）"),
+ h("input", { className: "input", id: "plPlayerNo", value: p.player_no || "未付与", readonly: true })) : null,
  h("div", { className: "two-col" },
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "氏名 *"),
