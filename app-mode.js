@@ -89,6 +89,7 @@ const ENTRY_MODE_API = [
   [/^\/api\/participation\/(preview|apply|remove|seasons|stats|list|link)$/],
   [/^\/api\/players\/(cleanup-invalid|normalize-categories|normalize-branches|infer-branches|infer-furigana|apply-fill|entry-furigana\/preview|entry-furigana\/apply|rename-team|rename-teams|rename-teams\/read|teams-without-branch|branches-by-team)$/],
   [/^\/api\/players\/[^/]+$/],
+  [/^\/api\/players\/[^/]+\/match-records$/, ["GET", "HEAD"]],
   [/^\/api\/players\/[^/]+\/(merge|affiliations)$/],
   [/^\/api\/affiliations\/(backfill|[^/]+(\/end)?)$/],
   [/^\/api\/player-merge\/candidates$/],

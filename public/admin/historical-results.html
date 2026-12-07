@@ -125,6 +125,7 @@
           <label>確認根拠<textarea id="evidence" required maxlength="400" placeholder="資料名とページ、または運営確認の内容"></textarea></label>
           <div id="identityLinks" class="identity-links"></div>
           <p id="entryMessage" class="form-status" role="status"></p>
+          <div id="savedPlayerLinks" class="identity-links"></div>
           <button class="primary" id="saveButton" type="submit">内容を確認して登録</button>
         </form>
       </section>
@@ -152,6 +153,12 @@
     const base = "/api/admin/historical-ledgers/" + encodeURIComponent(tid);
     const $ = id => document.getElementById(id);
     let ledger = null, mode = "match", candidate = null;
+    function notifyHistoryChanged() {
+      if (typeof BroadcastChannel !== "function") return;
+      const channel = new BroadcastChannel("ktta-player-history");
+      channel.postMessage("changed");
+      channel.close();
+    }
     function message(text, kind = "", target = "message") {
       const el = $(target); el.textContent = text;
       el.classList.toggle("error",kind==="error"); el.classList.toggle("ok",kind==="ok");
@@ -176,6 +183,7 @@
     function setMode(next) {
       clearCandidate();
       message("","","entryMessage");
+      $("savedPlayerLinks").replaceChildren();
       mode = next;
       $("matchMode").classList.toggle("active", mode === "match");
       $("absenceMode").classList.toggle("active", mode === "absence");
@@ -288,7 +296,7 @@
             const linked=ledger.matches.filter(child=>child.historical_advancement_from===m.id).length;
             if(!confirm(`${matchNames(m,"winner")} 対 ${matchNames(m,"loser")} を取り消しますか？${linked?`\n一緒に登録した前の回戦${linked}試合も確認待ちに戻ります。`:""}`))return;
             b.disabled=true;
-            try {ledger=await request(`${base}/matches/${encodeURIComponent(m.id)}/void`,"POST",{event});render();$("historySearch").focus();message("結果を確認待ちに戻しました","ok");}
+            try {ledger=await request(`${base}/matches/${encodeURIComponent(m.id)}/void`,"POST",{event});notifyHistoryChanged();render();$("historySearch").focus();message("結果を確認待ちに戻しました","ok");}
             catch(e){message(e.message,"error");b.disabled=false;}});
           row.lastChild.append(" ",b);
         }
@@ -394,7 +402,7 @@
         const slot=ledger.slots.find(s=>s.slot===data.slot);
         const detail=[found.first,found.partner].filter(Boolean).map(p=>`${p.name}（${p.team || "所属未登録"}）`).join("\n");
         if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
-        ledger=await request(base+"/identity","POST",data);$("identityForm").reset();render();
+        ledger=await request(base+"/identity","POST",data);notifyHistoryChanged();$("identityForm").reset();render();
         if(returnToEntry) {
           returnToEntry=false;message("選手IDを紐づけました","ok","entryMessage");
           $("entrySection").scrollIntoView({block:"start"});$("saveButton").focus({preventScroll:true});
@@ -433,12 +441,24 @@
           const out=await request(`${base}/matches`,"POST",{...data,advancement_token:preview.advancement_token});
           ledger=out.ledger;
           advanced=out.advancement.length;
+          notifyHistoryChanged();
         } else {
           if(!confirm(`${names(loser)} を欠場・取消として記録します。\n根拠: ${evidence}\n\nこの内容で保存しますか？`))return;
           ledger=await request(`${base}/decisions`,"POST",{event,slot:loserSlot,disposition:"absent",evidence});
         }
         $("entryForm").reset();$("scoreFields").open=false;setMode("match");render();
         message(advanced?`試合を登録しました。前の回戦${advanced}試合も反映しました。`:"保存しました。","ok","entryMessage");
+        if (submittingMode==="match") {
+          for(const slot of [winner,loser]) {
+            for(const [id,name] of [[slot.player_id,slot.name],[slot.partner_player_id,slot.partner_name]]) {
+              if(!id)continue;
+              const link=document.createElement("a");
+              link.href=`/admin/#players/${encodeURIComponent(id)}/${encodeURIComponent(tid)}`;
+              link.target="_blank";link.rel="noopener";link.textContent=name+"の戦績";
+              $("savedPlayerLinks").append(link);
+            }
+          }
+        }
         $("saveButton").disabled=false;$("saveButton").focus();
       } catch(err) {message(err.message,"error","entryMessage");}
       finally {$("saveButton").disabled=false;}

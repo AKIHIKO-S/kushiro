@@ -2351,6 +2351,7 @@ app.post("/api/affiliations/backfill", requireOwner, (req, res) => {
 // ── 個別戦績 (試合) の手動入力・削除 ──
 // 選手の試合一覧 (編集用・手動フラグ付き)
 app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
+  res.set("Cache-Control", "no-store");
   res.json(db.getPlayerMatchesForEdit(req.params.id));
 });
 // 手動で試合戦績を追加

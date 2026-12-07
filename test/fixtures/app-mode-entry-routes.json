@@ -47,6 +47,7 @@
  "GET /api/players",
  "GET /api/players/:id",
  "GET /api/players/:id/affiliations",
+ "GET /api/players/:id/match-records",
  "GET /api/players/teams-without-branch",
  "GET /api/pub/players",
  "GET /api/pub/players/:pid",

@@ -296,6 +296,7 @@
    margin-left: auto; background: none; border: none;
    color: #b91c1c; cursor: pointer; font-size: 14px;
  }
+ #matchRecList .ach-item { flex-wrap: wrap; overflow-wrap: anywhere; }
 
  /* 旧 player-row (互換) */
  .player-row {
@@ -1811,6 +1812,16 @@ const A = {
  document.querySelectorAll(".tab").forEach(t => {
  t.addEventListener("click", () => A.showTab(t.dataset.tab));
  });
+ const refreshHistory = () => {
+   const playerId = document.getElementById("matchRecList")?.dataset.playerId;
+   if (playerId) A._loadMatchRecords(playerId);
+ };
+ window.addEventListener("focus", refreshHistory);
+ if (typeof BroadcastChannel === "function") {
+   const changes = new BroadcastChannel("ktta-player-history");
+   changes.addEventListener("message", refreshHistory);
+   window.addEventListener("pagehide", e => { if (!e.persisted) changes.close(); });
+ }
 
  // ハッシュ履歴ルーティング (戻るで直前のページへ)
  window.addEventListener("hashchange", () => {
@@ -2032,7 +2043,7 @@ const A = {
  if (window.EntryDesk && window.EntryDesk.route(location.hash)) return;
  const hash = location.hash.slice(1);
  if (!hash) { A.showTab("tournaments", true); return; }
- const [type, id] = hash.split("/");
+ const [type, id, historyTournamentId] = hash.split("/");
  if (type === "t" && id) {
    // 大会詳細 (存在すれば)
    if (A.state.tournaments && A.state.tournaments.find(x => x.id === id)) {
@@ -2042,6 +2053,11 @@ const A = {
    }
  } else {
    A.showTab(["tournaments","entries","players","operations","entrants","bracket-mgmt","import","coaches"].includes(type) ? type : "tournaments", true);
+   if (type === "players" && id) {
+     const player = A.state.players.find(p => p.id === id);
+     const tournament = A.state.tournaments.find(t => encodeURIComponent(t.id) === historyTournamentId);
+     if (player) A.editPlayer(player, tournament?.name);
+   }
  }
  },
 
@@ -9095,7 +9111,7 @@ const A = {
    return sel ? sel.value.trim() : "";
  },
 
- async editPlayer(p) {
+ async editPlayer(p, historySearch="") {
  const isNew = !p;
  // 既存選手は入賞歴・戦績込みのフルデータを取得
  let opponents = [];
@@ -9126,6 +9142,7 @@ const A = {
  h("input", { className: "input", id: "plFuri", value: p.furigana || "",
    placeholder: "例: やまだ たろう" })),
  ),
+ A.entryOnly && !isNew ? A._matchHistoryField(p.id,historySearch) : null,
  h("div", { className: "two-col" },
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "所属チーム"),
@@ -9294,9 +9311,7 @@ const A = {
 
  // ─── 個別戦績 (試合) の手動入力・削除 ───
  A.entryOnly ? null : !isNew ? h("div", { className: "field" },
- h("label", { className: "field-label" }, "個別戦績 (試合の勝敗)・手動入力・削除"),
- h("div", { className: "ach-list", id: "matchRecList" },
-   h("div", { style: { fontSize: "12px", color: "#a8a29e", padding: "6px" } }, "読込中...")),
+ A._matchHistoryField(p.id,historySearch),
  // 追加フォーム
  h("div", { style: { display: "grid",
    gridTemplateColumns: "auto 1fr 1fr 70px auto", gap: "5px", marginTop: "6px",
@@ -9326,7 +9341,7 @@ const A = {
  );
  // 既存選手なら試合一覧を非同期ロード
  if (!isNew && p.id) {
-   setTimeout(() => { A._loadAffiliations(p.id); if (!A.entryOnly) A._loadMatchRecords(p.id); }, 120);
+   setTimeout(() => { A._loadAffiliations(p.id); A._loadMatchRecords(p.id); }, 120);
  }
  const foot = h("button", { className: "btn", onClick: async () => {
  const data = {
@@ -9501,20 +9516,38 @@ const A = {
    } catch (e) { toast("追加失敗: " + e.message, "err"); }
  },
  // ─── 個別戦績 (試合) ヘルパー ───
+ _matchHistoryField(playerId, term) {
+   return h("section", {className:"field", "aria-labelledby":"matchRecTitle"},
+     h("h3", {className:"field-label", id:"matchRecTitle"}, "過去の戦績"),
+     h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・対戦相手",
+       "aria-label":"過去の戦績を検索"}),
+     h("div", {className:"ach-list", id:"matchRecList", dataset:{playerId}}, "読込中…"));
+ },
  async _loadMatchRecords(playerId) {
    const box = document.getElementById("matchRecList");
-   if (!box) return;
+   if (!box || box.dataset.playerId !== playerId) return;
+   const search = document.getElementById("matchRecSearch");
+   const load = String(Number(box.dataset.load || 0) + 1);
+   box.dataset.load = load;
    try {
      const matches = await api.get("/api/players/" + playerId + "/match-records");
-     box.innerHTML = "";
-     if (!matches.length) {
-       box.appendChild(h("div", { style: { fontSize: "12px", color: "#a8a29e", padding: "6px" } },
-         "試合記録がまだありません"));
-       return;
-     }
-     matches.slice(0, 40).forEach(m => box.appendChild(A._renderMatchRecItem(playerId, m)));
+     if (!box.isConnected || box.dataset.load !== load) return;
+     if (!Array.isArray(matches)) throw new Error(matches?.error || "試合記録を取得できません");
+     let limit = 40;
+     const render = () => {
+       const term = normalizePlayerSearch(search.value);
+       const filtered = term ? matches.filter(m=>[m.tournament_label,m.event,m.round,m.winner_name,m.loser_name,
+         m.winner_partner_name,m.loser_partner_name].some(s=>normalizePlayerSearch(s).includes(term))) : matches;
+       box.replaceChildren(...filtered.slice(0,limit).map(m=>A._renderMatchRecItem(playerId,m)));
+       if (!filtered.length) box.append(h("p", {className:"text-sub"}, term ? "該当する試合はありません" : "試合記録はありません"));
+       if (filtered.length > limit) box.append(h("button", {type:"button",className:"btn btn-sm btn-ghost",
+         onClick:()=>{limit+=40;render();}}, "さらに表示"));
+     };
+     search.oninput = () => {limit=40;render();};
+     render();
    } catch (e) {
-     box.innerHTML = ""; box.appendChild(h("div", { style: { fontSize: "12px", color: "#dc2626" } },
+     if (!box.isConnected || box.dataset.load !== load) return;
+     box.replaceChildren(h("div", { style: { fontSize: "12px", color: "#dc2626" } },
        "読込失敗: " + e.message));
    }
  },
@@ -9543,7 +9576,8 @@ const A = {
      h("span", { style: { color: "#57534e", fontSize: "11px" } }, m.tournament_label || m.tournament_name || ""),
      hasScore ? h("span", { style: { fontFamily: "monospace", fontWeight: "700" } }, myS + "-" + oppS) : null,
      h("span", { style: { color: "#78716c", fontSize: "11px" } }, m.event || ""),
-     m.is_manual
+     m.round ? h("span", { className:"text-sub text-xs" },m.round) : null,
+     m.is_manual && !A.entryOnly
        ? h("button", { className: "ach-del", type: "button", title: "削除",
            onClick: async (e) => {
              e.stopPropagation();

@@ -39,7 +39,7 @@ test("閉じる機能の API は通さない", () => {
     ["GET", "/api/public/tournaments/t1/entrants"], ["GET", "/api/ref/state"], ["POST", "/api/ref/session"],
     ["POST", "/api/auth/coach/session"], ["POST", "/api/auth/player/session"], ["GET", "/api/coach/dashboard"],
     ["POST", "/api/push/subscribe"], ["GET", "/api/admin/coaches"], ["POST", "/api/admin/push/broadcast"],
-    ["GET", "/api/players/p1/match-records"], ["POST", "/api/players/p1/achievements"], ["POST", "/api/players/p1/access-code"],
+    ["POST", "/api/players/p1/match-records"], ["DELETE", "/api/match-records/m1"], ["POST", "/api/players/p1/achievements"], ["POST", "/api/players/p1/access-code"],
     ["PUT", "/api/tournaments/t1/entries/e1/seed"], ["PUT", "/api/tournaments/t1/entries/e1/entry-round"],
     ["DELETE", "/api/tournaments/t1/entrants"], ["POST", "/api/tournaments/t1/entrants/upload-excel"],
     ["PUT", "/api/entrants/e1/bracket-number"],
@@ -68,6 +68,7 @@ test("申込・後日修正・選手DBの API は通す", () => {
     ["GET", "/api/entrants/e1"], ["PUT", "/api/entrants/e1"], ["DELETE", "/api/entrants/e1"], ["PUT", "/api/entrants/e1/link"],
     ["GET", "/api/players"], ["PUT", "/api/players/p1"], ["POST", "/api/players/p1/merge"], ["GET", "/api/player-merge/candidates"],
     ["GET", "/api/players/p1/affiliations"], ["POST", "/api/affiliations/a1/end"], ["GET", "/api/registered-teams"],
+    ["GET", "/api/players/p1/match-records"],
     ["POST", "/api/admin/snapshots/restore"], ["GET", "/api/owner/db-download"],
     ["GET", "/api/admin/historical-ledgers/t1"], ["POST", "/api/admin/historical-ledgers/t1/matches"],
     ["POST", "/api/admin/historical-ledgers/t1/decisions"], ["POST", "/api/admin/historical-ledgers/t1/matches/m1/void"],
@@ -199,6 +200,31 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");
   assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[]});
   assert.strictEqual((await fetch(suggestionURL.replace(/slot=1$/,"slot=2.5"),{headers:own})).status,404);
+  const all = await Promise.all(["戦績確認甲","戦績確認乙"].map(name=>fetch(BASE+"/api/players",{
+    method:"POST",headers:adm,body:JSON.stringify({name})
+  }).then(r=>r.json())));
+  assert.ok(all.every(p=>p.id));
+  const historyEvent = "試合履歴表示テスト";
+  const historyHeaders = {...own,Origin:BASE};
+  assert.strictEqual((await fetch(ledgerURL+"/roster",{method:"POST",headers:historyHeaders,body:JSON.stringify({
+    event:historyEvent,roster:all.map((p,i)=>({slot:i+1,name:p.name,team:"",player_id:p.id}))
+  })})).status,201);
+  const historyPath="/api/players/"+all[0].id+"/match-records";
+  assert.strictEqual((await fetch(BASE+historyPath,{headers:adm})).status,200);
+  assert.deepStrictEqual(await fetch(BASE+historyPath,{headers:adm}).then(r=>r.json()),[]);
+  const match=await fetch(ledgerURL+"/matches",{method:"POST",headers:historyHeaders,body:JSON.stringify({
+    event:historyEvent,round:"1回戦",winner_slot:1,loser_slot:2,kind:"played",evidence:"合成資料を確認"
+  })});
+  assert.strictEqual(match.status,201);
+  const savedMatch=await match.json();
+  for (const p of all) {
+    const url=BASE+"/api/players/"+p.id+"/match-records";
+    const r=await fetch(url,{headers:adm});
+    assert.strictEqual(r.headers.get("cache-control"),"no-store");
+    assert.ok((await r.json()).some(m=>m.id===savedMatch.id&&m.public_player_history===0));
+    assert.strictEqual((await fetch(url)).status,401);
+    assert.strictEqual((await fetch(url,{method:"POST",headers:adm,body:"{}"})).status,404);
+  }
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status), "一般の運営(管理キーだけ)は切り替えられない");
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);
