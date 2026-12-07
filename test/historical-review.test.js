@@ -121,7 +121,7 @@ test("手入力の試合は非公開で保存し、二重敗戦と片側だけ�
   assert.equal(store.voidMatch("test-cup","女子シングルス",added.id,"owner").error,"この画面から取り消せる試合ではありません");
 });
 
-test("ゲーム数なしの過去結果を登録し、未照合IDだけ後から戦績へ反映できる", () => {
+test("ゲーム数なしの過去結果を登録し、根拠欄の入力なしで既存メモを保ったまま未照合IDを戦績に反映できる", () => {
   const event = "後から選手照合";
   const players = ["照合太郎","照合二郎","照合三郎"].map(name=>db.createPlayer({name}));
   store.seedRoster("test-cup",event,[
@@ -133,11 +133,17 @@ test("ゲーム数なしの過去結果を登録し、未照合IDだけ後から
   assert.ok(saved.id,saved.error);
   const read = () => sql.prepare("SELECT winner_id,player1_id,loser_id,winner_sets,loser_sets,public_player_history FROM matches WHERE id=?").get(saved.id);
   assert.deepEqual(read(),{winner_id:null,player1_id:null,loser_id:players[1].id,winner_sets:0,loser_sets:0,public_player_history:0});
-  const link = {slot:1,number:players[0].player_no,evidence:"氏名と所属を確認"};
+  sql.prepare("UPDATE historical_review_slots SET evidence=? WHERE tournament_id=? AND event=? AND slot=1")
+    .run("既存の確認メモ","test-cup",event);
+  const link = {slot:1,number:players[0].player_no};
   assert.match(store.setIdentity("test-cup",event,{...link,number:players[1].player_no},"owner").error,/相手側/);
   assert.equal(store.setIdentity("test-cup",event,{...link,preview:true},"owner").matches,1);
   assert.equal(read().winner_id,null);
-  assert.equal(store.setIdentity("test-cup",event,link,"owner").slots[0].identity_pending,false);
+  const linked = store.setIdentity("test-cup",event,link,"owner");
+  assert.ok(!linked.error,linked.error);
+  assert.equal(linked.slots[0].identity_pending,false);
+  assert.equal(linked.slots[0].evidence,"既存の確認メモ");
+  assert.equal(linked.slots[0].review_by,"owner");
   assert.deepEqual(read(),{winner_id:players[0].id,player1_id:players[0].id,loser_id:players[1].id,winner_sets:0,loser_sets:0,public_player_history:0});
   assert.match(store.setIdentity("test-cup",event,{...link,number:players[2].player_no},"owner").error,/別人/);
   assert.ok(db.getPlayer(players[0].id).matches.some(m=>m.id===saved.id));

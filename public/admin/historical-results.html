@@ -138,7 +138,6 @@
           <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
           <label id="partnerField" class="hidden">相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
         </div>
-        <label>照合の根拠<input id="identityEvidence" maxlength="400" required></label>
         <p id="identityMessage" class="form-status" role="status"></p>
         <button class="primary" type="submit">選手を確認して紐づける</button>
       </form>
@@ -358,7 +357,7 @@
       }
     }
     function clearIdentityFields() {
-      $("firstNumber").value=$("partnerNumber").value=$("identityEvidence").value="";
+      $("firstNumber").value=$("partnerNumber").value="";
     }
     async function updateIdentityFields() {
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
@@ -390,7 +389,7 @@
       e.preventDefault();const btn=e.submitter;btn.disabled=true;
       try {
         const data={event,slot:Number($("identitySlot").value),number:$("firstNumber").value,
-          partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value,evidence:$("identityEvidence").value};
+          partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value};
         const found=await request(base+"/identity","POST",{...data,preview:true});
         const slot=ledger.slots.find(s=>s.slot===data.slot);
         const detail=[found.first,found.partner].filter(Boolean).map(p=>`${p.name}（${p.team || "所属未登録"}）`).join("\n");

@@ -217,8 +217,7 @@ function createHistoricalReviewStore(dbPath, connection) {
         const {name, team} = first;
         return { first: {name, team}, partner: partner ? {name:partner.name, team:partner.team} : null, matches:changes.length };
       }
-      const evidence = String(data.evidence || "").trim().slice(0,400);
-      if (!evidence) return error("選手IDの照合根拠を入力してください");
+      const evidence = String(data.evidence || "").trim().slice(0,400) || slot.evidence;
       sql.prepare(`UPDATE historical_review_slots SET player_id=?,partner_player_id=?,evidence=?,review_by=?,reviewed_at=datetime('now')
         WHERE tournament_id=? AND event=? AND slot=?`).run(first.id,partner?.id || null,evidence,actor,tid,event,slot.slot);
       for (const [id,own,pair,position] of changes) {
