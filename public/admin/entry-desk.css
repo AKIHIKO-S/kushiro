@@ -418,3 +418,5 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
 .ed-rtab { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 14px; }
 .ed-rtab th, .ed-rtab td { border: 1px solid var(--st-line); padding: 6px 8px; text-align: left; }
 .ed-rtab thead th { background: var(--st-paper); font-weight: 700; }
+.ed-sort-button { border:0; padding:0; background:transparent; color:inherit; text-align:inherit; font:inherit; cursor:pointer; }
+.ed-sort-button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }

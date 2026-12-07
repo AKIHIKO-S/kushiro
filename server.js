@@ -1457,6 +1457,29 @@ async function deliverEntryMail(submissionId = null) {
     db.finishEntryMail(job, ok, Date.now(), skipped);
   }));
 }
+async function deliverEntryChangeMail(origin = process.env.PUBLIC_BASE_URL || "") {
+  if (!mailer.isEnabled()) return;
+  await Promise.all(db.claimEntryChangeMail().map(async job => {
+    let ok=false;
+    try {
+      const data=db.getEntryChangeMailContent(job);
+      if (data) {
+        const base=origin.trim().replace(/\/+$/,"");
+        const result=await mailer.sendEntryChangeNotification({...data,
+          adminUrl:base ? `${base}/admin#desk/${encodeURIComponent(data.tournament.id)}` : ""});
+        ok=Array.isArray(result?.accepted) && result.accepted.length>0;
+      }
+    } catch (_) { /* SMTPのエラー本文に含まれる宛先は記録しない。 */ }
+    db.finishEntryChangeMail(job,ok);
+  }));
+}
+let entryChangeMailRunning=false;
+function scheduleEntryChangeMail(origin) {
+  if (entryChangeMailRunning) return;
+  entryChangeMailRunning=true;
+  deliverEntryChangeMail(origin).catch(()=>console.error("[entry mail] 修正通知の送信処理を完了できませんでした"))
+    .finally(()=>{entryChangeMailRunning=false;});
+}
 let entryMailRunning = false;
 // ── Google スプレッドシートへの控え(未設定なら何もしない) ──
 // アプリのDBが正本で、ここは控え。失敗しても申込の受付・修正は止めず、応答も待たせない
@@ -1594,18 +1617,6 @@ app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), as
 });
 
 // ── 申込後の修正(申込者・本部共通) ─────────────────────────────
-async function notifyEdit(req, r) {
-  try {
-    if (mailer.isEnabled() && r.tournament && r.changes && r.changes.length) {
-      await mailer.sendEntryChangeNotification({
-        tournament: r.tournament, kind: "edit", actor: r.actor,
-        lines: r.changes.map(c => (c.event ? c.event + ": " : "") + c.summary),
-        reason: r.reason || "", adminUrl: `${appOriginOf(req)}/admin#tournament/${r.tournament.id}`,
-      });
-    }
-  } catch (e) { recordError(e, req, null, 0); }
-}
-
 // 申込者の修正画面用。連絡先は伏せ字で返し、生年月日は返さない(申込番号が漏れた場合の被害を抑える)。
 app.get("/api/applicant/edit-view", requireSession(["applicant"]), (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
@@ -1614,15 +1625,26 @@ app.get("/api/applicant/edit-view", requireSession(["applicant"]), (req, res) =>
   res.json(r);
 });
 
-app.post("/api/applicant/submission", requireSession(["applicant"]), async (req, res) => {
+app.post("/api/applicant/submission", requireSession(["applicant"]), (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   const b = req.body || {};
   const r = db.editSubmission(req.auth.principal_id,
-    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason }, { actor: "applicant" });
+    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason },
+    { actor: "applicant", notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
   if (r.error) return res.status(400).json({ error: r.error });
-  if (!r.unchanged) { await notifyEdit(req, r); backupSubmission(r.submission_id, "修正"); }
+  const notification=r.group ? db.entryChangeMailStatus(r.submission_id,r.group) : null;
+  if (!r.unchanged) {
+    if (notification?.state==="pending") scheduleEntryChangeMail(process.env.PUBLIC_BASE_URL || appOriginOf(req));
+    backupSubmission(r.submission_id,"修正");
+  }
   res.json({ ok: true, unchanged: !!r.unchanged, changes: r.changes || [],
+    notification, submission: db.getSubmissionById(req.auth.principal_id),
     view: db.getSubmissionEditView(req.auth.principal_id, { admin: false }) });
+});
+app.get("/api/applicant/submission/notification/:id",requireSession(["applicant"]),(req,res)=>{
+  res.set({"Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow"});
+  const result=db.entryChangeMailStatus(req.auth.principal_id,req.params.id);
+  res.status(result ? 200 : 404).json(result || {error:"通知が見つかりません"});
 });
 
 // 本部による修正
@@ -1663,10 +1685,14 @@ app.post("/api/deleted-submissions/:bid/restore", requireAdmin, (req, res) => {
 
 app.post("/api/submissions/:sid/mail-resend", requireAdmin, (req, res) => {
   const recipient = req.body?.recipient;
-  if (recipient !== "applicant" && recipient !== "admin") return res.status(400).json({ error: "再送先を確認してください。" });
+  if (!["applicant","admin","change"].includes(recipient)) return res.status(400).json({ error: "再送先を確認してください。" });
   if (!mailer.isEnabled()) return res.status(503).json({ error: "メール送信が設定されていません。" });
-  if (!db.retryEntryMail(req.params.sid, recipient)) return res.status(409).json({ error: "再送できるメールがありません。" });
-  scheduleEntryMail(req.params.sid);
+  const changed = recipient==="change"
+    ? db.retryEntryChangeMail(req.params.sid,String(req.body?.notice_id || ""))
+    : db.retryEntryMail(req.params.sid,recipient);
+  if (!changed) return res.status(409).json({ error: "再送できるメールがありません。" });
+  if (recipient==="change") scheduleEntryChangeMail(process.env.PUBLIC_BASE_URL || appOriginOf(req));
+  else scheduleEntryMail(req.params.sid);
   res.status(202).json({ ok: true });
 });
 
@@ -2402,6 +2428,29 @@ app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, require
   const preview = req.body?.preview === true;
   if (!result.error && !preview && (!batch || result.added)) auditOwner(req, batch ? "historical_match_batch" : "historical_match_add", req.params.id);
   res.status(result.error ? 400 : preview ? 200 : 201).json(result);
+});
+app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  const result=historicalReviewStore().getMatchReview(req.params.id,String(req.query.event || ""),req.params.matchId);
+  if (!result.error) {
+    for (const [p,partner] of Object.values(result.sides)) if (p) {
+      const candidates=db.historicalIdentityCandidates({name:p.name,partner_name:partner?.name});
+      p.candidates=candidates.first;
+      if (partner) partner.candidates=candidates.partner;
+    }
+  }
+  res.status(result.error?404:200).json(result);
+});
+app.post("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireSameOrigin,requireOwner,(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会は非公開にしてから訂正してください"});
+  const data=req.body || {};
+  const result=historicalReviewStore().saveMatchReview(req.params.id,String(data.event || ""),req.params.matchId,data,ownerAuditCode(req),db.recordOp);
+  if (!result.error && data.preview!==true) {
+    publicPlayers._reset();
+    auditOwner(req,"historical_match_review",req.params.id);
+  }
+  res.status(result.error?400:200).json(result);
 });
 app.post("/api/admin/historical-ledgers/:id/matches/:matchId/void", requireSameOrigin, requireOwner, (req, res) => {
   const result = historicalReviewStore().voidMatch(req.params.id, String(req.body?.event || ""), req.params.matchId, ownerAuditCode(req));
@@ -5720,7 +5769,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       if (err) return res.status(404).type("html").send("<h1>not found</h1>");
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
-      const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/entry-desk\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+      const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:entry-desk|entry-statistics)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", cacheControl);
       res.send(out);
@@ -6024,10 +6073,10 @@ function lanIPv4s() {
 }
 // テスト時(require('../server'))はサーバを起動せず app と内部関数だけ公開する。
 // 本番(node server.js)は require.main===module が真になり従来どおり起動・常駐する。
-module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, makeSuggestTicket, useSuggestTicket } };
+module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, makeSuggestTicket, useSuggestTicket } };
 
 if (require.main === module) {
-setInterval(() => scheduleEntryMail(), 15000).unref();
+setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); }, 15000).unref();
 const server = app.listen(PORT, () => {   // host未指定=0.0.0.0(全インターフェース)=LAN内の他端末から到達可能
   console.log(`\n卓球大会運営アプリ 起動中`);
   console.log(`   閲覧画面:  http://localhost:${PORT}/viewer`);

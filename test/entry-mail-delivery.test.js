@@ -11,6 +11,7 @@ process.env.ADMIN_EMAIL = "office@example.invalid";
 process.env.PUBLIC_BASE_URL = "https://platform.example.invalid";
 
 const nodemailer = require("nodemailer");
+const mailer = require("../mailer");
 const db = require("../db");
 const { app, __test__ } = require("../server");
 
@@ -100,4 +101,48 @@ test("処理途中に止まったメールだけリース期限後に取り直�
   assert.equal(db.claimEntryMail(r.submission_id, 12).length, 0);
   const recovered = db.claimEntryMail(r.submission_id, 300011);
   assert.deepEqual(recovered.map(j => [j.recipient, j.attempts]), [["admin", 2]]);
+});
+
+test("申込修正は保存済みの詳細を返し、事務局への未送信と再送の結果を分ける",async t=>{
+  let enabled=false, accepted=false;
+  t.mock.method(mailer,"isEnabled",()=>enabled);
+  const send=t.mock.method(mailer,"sendEntryChangeNotification",async()=>({accepted:accepted?["office@example.invalid"]:[]}));
+  const tournament=db.createTournament({name:"検証修正通知",date:"2099-05-02"});
+  const event="男子シングルス";
+  db.updateEntrySettings(tournament.id,{entries_open:1,event_config:[{name:event,type:"singles"}]});
+  const receipt=db.createTeamEntry(tournament.id,{team_name:"架空クラブ",contact_name:"架空担当",
+    contact_email:"club@example.invalid",entries:[{event,name:"架空 選手",team:"架空クラブ"}]},"notice-fixture");
+  const server=app.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base="http://127.0.0.1:"+server.address().port;
+  function post(url,body,headers={}) {
+    return fetch(base+url,{method:"POST",headers:{"Content-Type":"application/json",Origin:process.env.PUBLIC_BASE_URL,...headers},body:JSON.stringify(body)});
+  }
+  const login=await post("/api/auth/applicant/session",{token:receipt.applicant_token,tournament_id:tournament.id});
+  assert.equal(login.status,200);
+  const cookie=login.headers.getSetCookie()[0].split(";")[0];
+  const change=await post("/api/applicant/submission",{contact:{contact_name:"架空変更"}},{Cookie:cookie});
+  assert.equal(change.status,200);
+  const saved=await change.json();
+  assert.equal(saved.submission.contact_name,"架空変更");
+  assert.equal(saved.notification.state,"failed");
+  assert.equal(send.mock.callCount(),0);
+  const same=await post("/api/applicant/submission",{contact:{contact_name:"架空変更"}},{Cookie:cookie});
+  assert.equal((await same.json()).notification,null);
+  const notice="/api/applicant/submission/notification/"+saved.notification.id;
+  assert.equal((await fetch(base+notice)).status,401);
+  assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"failed");
+  assert.ok(db.getEntryDesk(tournament.id).rows[0].issues.some(x=>x.notice_id===saved.notification.id));
+  const retry=`/api/submissions/${receipt.submission_id}/mail-resend`;
+  const admin={"X-Admin-Key":process.env.ADMIN_KEY};
+  assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,503);
+  enabled=true;
+  assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,202);
+  assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"pending");
+  accepted=true;
+  assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,202);
+  assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"sent");
+  assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,409);
+  assert.equal(send.mock.callCount(),2);
 });

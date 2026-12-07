@@ -20,6 +20,60 @@ const roster = [
   {slot:3,name:"選手丙",team:"団体丙"}, {slot:4,name:"選手丁",team:"団体丁"},
 ];
 
+test("出場枠台帳がなくても、登録済みダブルスの4人を元の勝敗と公開状態を変えずに照合できる",()=>{
+  const event="検証ダブルス未照合";
+  const people=["照合甲","照合乙","照合丙","照合丁"].map(name=>db.createPlayer({name,team:"架空クラブ"}));
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,historical_winner_partner_name,historical_loser_partner_name,public_player_history,winner_sets,loser_sets)
+    VALUES('saved-no-roster','test-cup',?,'決勝',7,'completed','historical_pdf',?,?,'架空クラブ','架空クラブ',?,?,1,3,1)`)
+    .run(event,people[0].name,people[2].name,people[1].name,people[3].name);
+  assert.equal(store.getLedger("test-cup",event).has_roster,false);
+  const role=number=>({number});
+  const data={winner_side:"winner",sides:{winner:people.slice(0,2).map(p=>role(p.player_no)),loser:people.slice(2).map(p=>role(p.player_no))}};
+  assert.ok(store.getMatchReview("test-cup",event,"saved-no-roster").sides.loser);
+  assert.match(store.saveMatchReview("other",event,"saved-no-roster",data,"owner").error,/照合・訂正できる/);
+  const preview=store.saveMatchReview("test-cup",event,"saved-no-roster",{...data,preview:true},"owner");
+  assert.equal(preview.outcome,false);
+  assert.equal(db.getPlayer(people[1].id).matches.length,0);
+  const out=store.saveMatchReview("test-cup",event,"saved-no-roster",{...data,token:preview.token,attested:true},"owner");
+  assert.equal(out.hold_count,0);
+  for(const p of people)assert.equal(db.getPlayer(p.id).matches.find(m=>m.id==="saved-no-roster").public_player_history,1);
+  assert.equal(out.ledger.matches[0].winner_sets,3);
+  assert.equal(out.ledger.matches[0].winner_id,people[0].id);
+  assert.match(store.saveMatchReview("test-cup",event,"saved-no-roster",{...data,preview:true},"owner").error,/変更する選手ID/);
+});
+
+test("勝者訂正は確認した関連回戦だけを保留し、再確認から戻せる",()=>{
+  const event="検証シングルス勝ち上がり訂正";
+  const [a,b,c,d,e]=["架空甲","架空乙","架空丙","架空丁","架空戊"].map(name=>db.createPlayer({name,team:"検証所属"}));
+  const insert=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_id,loser_id,winner_team,loser_team,winner_sets,loser_sets,public_player_history)
+    VALUES(?,'test-cup',?,?,?,'completed','historical_pdf',?,?,?,?,'検証所属','検証所属',3,0,1)`);
+  insert.run("incorrect",event,"準決勝",6,a.name,b.name,a.id,b.id);
+  insert.run("later",event,"決勝",7,a.name,c.name,a.id,c.id);
+  insert.run("other-pair",event,"1回戦",1,d.name,e.name,d.id,e.id);
+  const data={winner_side:"loser",sides:{}};
+  const preview=store.saveMatchReview("test-cup",event,"incorrect",{...data,preview:true},"owner");
+  assert.equal(preview.winner,b.name);
+  assert.deepEqual(preview.holds.map(r=>r.round),["決勝"]);
+  assert.equal(preview.games,null);
+  assert.match(store.saveMatchReview("test-cup",event,"incorrect",{...data,token:preview.token,attested:true},"owner").error,/確認/);
+  const saved=store.saveMatchReview("test-cup",event,"incorrect",{...data,token:preview.token,attested:true,accept_holds:true},"owner");
+  assert.equal(saved.hold_count,1);
+  assert.deepEqual(saved.ledger.recheck.map(x=>x.id),["later"]);
+  const corrected=saved.ledger.matches.find(m=>m.id==="incorrect");
+  assert.equal(corrected.winner_id,b.id);
+  assert.equal(corrected.winner_sets,0);
+  assert.equal(sql.prepare("SELECT public_player_history FROM matches WHERE id='incorrect'").get().public_player_history,0);
+  assert.equal(sql.prepare("SELECT public_player_history FROM matches WHERE id='other-pair'").get().public_player_history,1);
+  const data2={winner_side:"loser",sides:{winner:[{number:b.player_no,replace:true,team:"検証所属"}]},games:[3,1]};
+  const replay=store.saveMatchReview("test-cup",event,"later",{...data2,preview:true},"owner");
+  assert.equal(replay.winner,c.name);
+  assert.deepEqual(replay.holds,[]);
+  assert.equal(store.saveMatchReview("test-cup",event,"later",{...data2,token:replay.token,attested:true},"owner").ledger.recheck.length,0);
+  assert.equal(db.getPlayer(b.id).matches.filter(m=>m.event===event).length,2);
+});
+
 test("決勝未登録の台帳でも1回戦から入力でき、完了扱いにはしない", () => {
   const event = "新規シングルス";
   assert.equal(store.seedRoster("test-cup", event, roster).summary.complete, false);
@@ -88,7 +142,7 @@ test("ダブルスを4人に反映し、申込枠を増やさず、取消後は�
     assert.equal(stats.match_wins,i<2?1:0);
     assert.equal(stats.match_losses,i<2?0:1);
   }
-  assert.equal(db.completedPlayerIdsForTournaments(["test-cup"]).size,0);
+  assert.ok(people.every(p=>!db.completedPlayerIdsForTournaments(["test-cup"]).has(p.id)));
   store.voidMatch("test-cup",event,match.id,"owner");
   assert.equal(store.getLedger("test-cup",event).candidates.length,1);
   for (const p of people) {

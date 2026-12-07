@@ -46,7 +46,15 @@
   function stop() { generation++; }
   function mount(options) {
     const token = ++generation;
-    const S = { tid: options.tournamentId || "", mode:"tournament", annualYear:"", requestId:0, pendingEdit:null, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
+    const query=new URLSearchParams(root.location.search);
+    const S = { tid: options.tournamentId || "", mode:query.get("stats")==="annual"?"annual":"tournament",
+      annualYear:/^\d{4}$/.test(query.get("fy") || "")?query.get("fy"):"", requestId:0, pendingEdit:null, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
+    function rememberMode() {
+      const url=new URL(root.location.href);
+      if(S.mode==="annual") {url.searchParams.set("stats","annual");url.searchParams.set("fy",S.annualYear);}
+      else {url.searchParams.delete("stats");url.searchParams.delete("fy");}
+      root.history.replaceState(root.history.state,"",url);
+    }
     const box = h("section", { class: "es-page", "aria-label": "申込統計", "aria-busy": "true" }, text("統計を読み込んでいます…", "es-loading"));
     const alive = () => token === generation && box.isConnected;
     const path = tail => "/api/admin/entry-statistics/" + encodeURIComponent(S.tid) + tail;
@@ -67,6 +75,7 @@
         S.data = data; S.tid = data.selected_id || S.tid;
         if (S.mode === "annual") S.annualYear = String(data.year);
         else S.group = data.groups.some(g => g.id === S.group) ? S.group : "all";
+        rememberMode();
         S.preview = null; render();
       } catch (e) {
         if (!alive() || requestId !== S.requestId) return;

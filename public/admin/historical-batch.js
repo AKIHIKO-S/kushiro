@@ -36,7 +36,7 @@
     });
   }
 
-  function create({$,key,review,onSaved,openCandidate,openIdentity}) {
+  function create({$,key,review,onSaved,openCandidate,openIdentity,openSaved}) {
     const storageKey="ktta.historical.batch:"+key;
     const draft=new Map(), holds=new Set(), imageHints=new Map();
     let ledger, slots=new Map(), round="", pending, sending=false;
@@ -100,16 +100,23 @@
       b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",winner?(kind==="walkover"?"不戦":"勝"):""));
       return b;
     }
+    const incompleteMatch=m=>["historical_pdf","historical_manual"].includes(m.result_source) &&
+      (!m.winner_id || !m.loser_id || ["winner","loser"].some(s=>m["historical_"+s+"_partner_name"] && !m["historical_"+s+"_partner_id"]));
     function renderSaved(m) {
       const row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
       row.dataset.saved=m.id;
-      const incomplete=["historical_pdf","historical_manual"].includes(m.result_source) &&
-        (!m.winner_id || !m.loser_id || ["winner","loser"].some(s=>m["historical_"+s+"_partner_name"] && !m["historical_"+s+"_partner_id"]));
+      const incomplete=incompleteMatch(m);
+      const needsReview=m.review_state==="recheck";
       head.append(make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
-        incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
+        needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
         winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:true,key:m.id+side}));
-      row.append(head,pair);return row;
+      row.append(head,pair);
+      if(["historical_pdf","historical_manual"].includes(m.result_source) && openSaved) {
+        const action=make("button","quiet",needsReview?"原本と再照合":incomplete?"ID照合・訂正":"結果を訂正");
+        action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
+      }
+      return row;
     }
     function downstream(c,number) {
       const rank=order.indexOf(c.round);
@@ -169,11 +176,16 @@
         return b;
       }));
       const filter=$("batchFilter").value;
-      $("batchQuick").parentElement.hidden=filter==="saved";
+      $("batchQuick").parentElement.hidden=!["all","todo"].includes(filter);
       const candidates=ledger.candidates.filter(current), existing=ledger.matches.filter(current);
-      const rows=[...(filter==="saved"?[]:candidates.map(renderCandidate)),...(filter==="todo"?[]:existing.map(renderSaved))];
+      const unlinked=ledger.matches.filter(incompleteMatch);
+      const recheck=ledger.recheck || [];
+      $("batchFilter").options[3].textContent=`ID未照合（${unlinked.length}）`;
+      $("batchFilter").options[4].textContent=`訂正後の確認待ち（${recheck.length}）`;
+      const rows=filter==="unlinked" ? unlinked.map(renderSaved) : filter==="recheck" ? recheck.map(renderSaved) :
+        [...(["all","todo"].includes(filter)?candidates.map(renderCandidate):[]),...(filter==="todo"?[]:existing.map(renderSaved))];
       $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",ledger.has_roster?"該当する対戦はありません。":"登録済みの戦績はここで確認できます。")]));
-      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / 未登録 ${ledger.candidates.length}試合`;
+      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinked.length}試合 / 未登録 ${ledger.candidates.length}試合${recheck.length ? ` / 再確認 ${recheck.length}試合` : ""}`;
       $("batchCounts").textContent=`下書き ${draft.size}件 / 保留 ${new Set([...holds,...ledger.candidates.filter(c=>unlinked(c).length).map(c=>c.candidate_no)]).size}件`;
       $("batchQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>quickEligible(c));
       $("batchImageQuick").hidden=!imageHints.size;

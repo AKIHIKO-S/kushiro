@@ -2506,8 +2506,9 @@ const V = {
  pub.loading = false;
  if (!r.ok || !r.json || r.json.error) {
    pub.error = r.status === 404 ? "closed" : r.status === 429 ? "busy" : "fail";
-   if (!more) { V.state.players = []; pub.loaded = false; }
+   if (!more || r.status === 404) { V.state.players = []; pub.loaded = false; }
    V.renderPlayerList();
+   if(more && V.state.players.length)document.querySelector(".pdb-more")?.focus({preventScroll:true});
    return;
  }
  const d = r.json;
@@ -2664,8 +2665,10 @@ const V = {
  });
  if (!complete) {
    const rest = (pub.total || 0) - players.length;
+   if(pub.error)list.appendChild(h("p",{className:"empty-state",role:"status"},
+     pub.error==="busy"?"続きの取得が混み合っています。少し待ってから、もう一度お試しください。":"続きの選手を読み込めませんでした。"));
    list.appendChild(h("button", { className: "pdb-more", type: "button", onClick: (e) => { e.currentTarget.disabled = true; V.doSearch(true); } },
-     "もっと見る" + (rest > 0 ? "(あと " + rest + " 名)" : "")));
+     pub.error ? "もう一度読み込む" : "もっと見る" + (rest > 0 ? "(あと " + rest + " 名)" : "")));
  }
  },
 

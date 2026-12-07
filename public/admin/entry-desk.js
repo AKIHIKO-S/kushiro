@@ -516,6 +516,7 @@
     const first = (key === "name") ? 1 : -1;   // 最初に押したときの向き(団体名は昇順、人数・日付は多い/新しい順)
     if (S.sort === key) { if (S.dir === first) S.dir = -first; else { S.sort = ""; S.dir = 1; } } else { S.sort = key; S.dir = first; }
     renderDesk();
+    [...doc.querySelectorAll(".ed-sortable button")].find(b=>b.dataset.sort===key)?.focus({preventScroll:true});
   }
   const SORTS = [["", "団体名の順"], ["name", "団体名"], ["entries", "出場確定数の多い順"], ["received", "受付の新しい順"], ["issues", "要確認の多い順"]];
   const tagOf = (i) => h("span", { class: "ed-tag " + (i.type === "dup" ? "ed-tag--dup" : "ed-tag--warn") }, i.title);
@@ -806,12 +807,15 @@
         h("td", { class: "num sum" }, r.entries), h("td", {}, ROUTE[r.route] || ""), h("td", { class: "num" }, jpDate(r.received_at)),
         h("td", { class: "ed-issuecell" }, r.issues.length ? h("span", { class: "ed-tag " + (r.issues.some(i => i.type === "dup") ? "ed-tag--dup" : "ed-tag--warn"), title: r.issues.map(i => i.title).join(" / ") }, r.issues[0].title + (r.issues.length > 1 ? " ほか" + (r.issues.length - 1) + "件" : "")) : ""));
     };
+    const sortHead = (key,label,className="")=>h("th",{scope:"col",class:"ed-sortable "+className,"aria-sort":sortAria(key)},
+      h("button",{type:"button",class:"ed-sort-button","data-sort":key,onclick:()=>sortBy(key)},label,
+        h("span",{"aria-hidden":"true"},sortMark(key))));
     box.append(h("div", { class: "ed-wrap" },
       h("div", { class: "ed-table", tabindex: "0", "aria-label": "申込の台帳" },
         rows.length ? h("table", {},
-          h("thead", {}, h("tr", {}, h("th", { scope: "col", class: "ed-sortable", "aria-sort": sortAria("name"), onclick: () => sortBy("name"), title: "押すと団体名で並べ替え" }, "団体名" + sortMark("name")),
-            d.events.map(e => h("th", { scope: "col", class: "ed-ev ed-sortable" + gxClass(e.name), title: e.name + "(押すと、この種目の多い順に並べ替え)", "aria-label": e.name, "aria-sort": sortAria("ev:" + e.name), onclick: () => sortBy("ev:" + e.name) }, e.name + sortMark("ev:" + e.name))),
-            h("th", { scope: "col", class: "ed-sortable", "aria-sort": sortAria("entries"), onclick: () => sortBy("entries") }, "出場確定数" + sortMark("entries")), h("th", { scope: "col" }, "受付方法"), h("th", { scope: "col", class: "ed-sortable", "aria-sort": sortAria("received"), onclick: () => sortBy("received") }, "受付日" + sortMark("received")), h("th", { scope: "col", class: "ed-sortable", "aria-sort": sortAria("issues"), onclick: () => sortBy("issues") }, "要確認" + sortMark("issues")))),
+          h("thead", {}, h("tr", {}, sortHead("name","団体名"),
+            d.events.map(e=>sortHead("ev:"+e.name,e.name,"ed-ev"+gxClass(e.name))),
+            sortHead("entries","出場確定数"),h("th",{scope:"col"},"受付方法"),sortHead("received","受付日"),sortHead("issues","要確認"))),
           h("tbody", {}, rows.map(tr)),
           h("tfoot", {}, h("tr", {}, h("td", {}, "申込 " + d.totals.teams + "団体"),
             d.events.map(e => h("td", { class: "num" }, e.count)), h("td", { class: "num" }, d.totals.entries), h("td", {}), h("td", {}), h("td", {}))))
@@ -844,15 +848,27 @@
     const bg = h("div", { class: "ed-drawer-bg", onclick: () => closeDrawer() });
     const titleEl = h("h2", {}, title);
     const body = h("div", { class: "ed-drawer__body" }, [].concat(detail(r)).filter(Boolean));
-    const box = h("aside", { class: "ed-drawer", role: "dialog", "aria-label": "申込の中身" },
+    const closeButton=h("button",{class:"ed-drawer__x",type:"button",onclick:()=>closeDrawer()},"閉じる");
+    const box = h("aside", { class: "ed-drawer", role: "dialog", "aria-label": "申込の中身", "aria-modal":!isPC() },
       h("div", { class: "ed-drawer__head" }, titleEl,
-        h("button", { class: "ed-drawer__x", type: "button", onclick: () => closeDrawer() }, "閉じる")), body);
-    const esc = (e) => { if (e.key === "Escape" && !doc.querySelector(".ed-sheet")) closeDrawer(); };
+        closeButton), body);
+    const esc = (e) => {
+      if (doc.querySelector(".ed-sheet")) return;
+      if (e.key==="Escape") { closeDrawer();return; }
+      if (e.key!=="Tab" || isPC()) return;
+      const nodes=[...box.querySelectorAll("button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled)")]
+        .filter(el=>el.getClientRects().length>0);
+      const first=nodes[0],last=nodes.at(-1),active=doc.activeElement;
+      if (!box.contains(active) || (e.shiftKey ? active===first : active===last)) {
+        e.preventDefault();(e.shiftKey?last:first)?.focus();
+      }
+    };
     doc.addEventListener("keydown", esc);
     doc.body.append(bg, box);
     doc.getElementById("entryDesk").classList.add("is-drawer");
     root.requestAnimationFrame(() => root.requestAnimationFrame(() => { bg.classList.add("on"); box.classList.add("on"); }));
     S.drawer = { box, bg, title: titleEl, body, esc, before };
+    closeButton.focus({preventScroll:true});
   }
   function closeDrawer(now) {
     const d = S.drawer;
@@ -902,7 +918,7 @@
     return [
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDate(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
-        (m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
+        (m.recipient === "change" ? "修正の事務局通知" + (m.created_at ? "（" + m.created_at + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
         ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認"))),
       r.issues.map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,
@@ -943,11 +959,12 @@
   }
 
   async function resend(r, i, btn) {
-    confirmSheet("メールを再送します", (r.team_name || "(団体名なし)") + " の" + (i.recipient === "admin" ? "運営通知" : "申込者控え") + "メールを、もう一度送ります。送ったメールは取り消せません。", "再送する", async () => {
+    const label=i.recipient==="change" ? "修正の事務局通知" : i.recipient==="admin" ? "運営通知" : "申込者控え";
+    confirmSheet("メールを再送します", (r.team_name || "(団体名なし)") + " の" + label + "メールを、もう一度送ります。送ったメールは取り消せません。", "再送する", async () => {
       btn.disabled = true;
       const url = "/api/submissions/" + r.submission_id + "/mail-resend";
       let res = null;
-      try { res = await api().post(url, { recipient: i.recipient }); } catch (_) {}
+      try { res = await api().post(url, { recipient: i.recipient, notice_id:i.notice_id }); } catch (_) {}
       if (!res || res.error) { btn.disabled = false; toast((res && res.error) || "送れませんでした", "err"); return false; }
       toast("メールの再送を予約しました", "ok");
       closeSheet();

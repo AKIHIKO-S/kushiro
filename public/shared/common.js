@@ -328,8 +328,10 @@
   // player.matches (getMatchesByPlayer: BYE/不戦勝除外済・tournament_name/date付) から算出。
   function computePlayerStats(player) {
     const pid = player && player.id;
-    const ms = ((player && player.matches) || []).filter(m => m && (m.winner_id === pid || m.loser_id === pid));
-    let wins = 0, losses = 0, setsWon = 0, setsLost = 0, fullW = 0, fullL = 0;
+    const wonBy = m => m.winner_id === pid || m.winner_partner_id === pid;
+    const ms = ((player && player.matches) || []).filter(m => pid && m && !m.is_walkover &&
+      (wonBy(m) || m.loser_id === pid || m.loser_partner_id === pid));
+    let wins = 0, losses = 0, setsWon = 0, setsLost = 0, fullW = 0, fullL = 0, scoredWins = 0, scoredLosses = 0;
     const byT = {}, byE = {}, byM = {}, byOpp = {}, byBranch = {}, grp = {};
     const scoreW = {}, scoreL = {}, byRound = {}, byOppTeam = {};   // 分布/ラウンド別/相手所属 (野球的指標 #250/#251)
     let shutoutW = 0, shutoutL = 0;                  // 完封勝ち(相手0セット) / 被完封
@@ -337,7 +339,8 @@
     let ptsFor = 0, ptsAgainst = 0, gamesScored = 0, deuceW = 0, deuceN = 0;  // ゲーム別点数 → 得点率/デュース勝率
     const time = { am: { w: 0, l: 0 }, pm: { w: 0, l: 0 }, eve: { w: 0, l: 0 } };
     // 到達ラウンドの深さ: ベスト16=1, 準々決勝=2, 準決勝=3, 決勝=4 (準々/準 を先に判定)
-    const roundRank = (r) => { r = String(r || ""); if (r.indexOf("準々決勝") >= 0) return 2; if (r.indexOf("準決勝") >= 0) return 3; if (r.indexOf("決勝") >= 0) return 4; if (r.indexOf("ベスト16") >= 0 || r.indexOf("ﾍﾞｽﾄ" + "16") >= 0) return 1; return 0; };
+    const roundRanks = new Map([["準々決勝",2], ["準決勝",3], ["決勝",4], ["ベスト16",1], ["ﾍﾞｽﾄ16",1]]);
+    const roundRank = r => roundRanks.get(String(r || "").trim()) || 0;
     const hourOf = (s) => { const mm = /\s(\d{2}):/.exec(String(s || "")); return mm ? parseInt(mm[1]) : null; };
     // 古い順 (連勝計算用)
     const chrono = ms.slice().sort((a, b) =>
@@ -345,20 +348,21 @@
       (a.round_order || 0) - (b.round_order || 0) || (a.match_no || 0) - (b.match_no || 0));
     let cur = 0, longest = 0;
     chrono.forEach(m => {
-      const won = m.winner_id === pid;
+      const won = wonBy(m);
       if (won) { wins++; cur++; if (cur > longest) longest = cur; } else { losses++; cur = 0; }
       const ws = m.winner_sets || 0, ls = m.loser_sets || 0;
-      setsWon += won ? ws : ls; setsLost += won ? ls : ws;
       const tk = (m.tournament_name || "?") + "" + (m.tournament_date || "");
       (byT[tk] = byT[tk] || { name: m.tournament_name || "?", date: m.tournament_date || "", w: 0, l: 0 })[won ? "w" : "l"]++;
       const ek = m.event || "?";
       (byE[ek] = byE[ek] || { event: ek, w: 0, l: 0 })[won ? "w" : "l"]++;
-      if (ws > 0 && ls === ws - 1) { if (won) fullW++; else fullL++; }
-      // ゲームカウント分布(自分視点) / 完封 / ラウンド別 (野球的な細かい指標)
-      const mySets = won ? ws : ls, oppSets = won ? ls : ws;
-      const dk = mySets + "-" + oppSets;
-      if (won) { scoreW[dk] = (scoreW[dk] || 0) + 1; if (oppSets === 0) shutoutW++; }
-      else { scoreL[dk] = (scoreL[dk] || 0) + 1; if (mySets === 0) shutoutL++; }
+      // 勝敗だけの過去戦績は、ゲーム数・完封率の分母にも入れない。
+      if (ws > ls && ls >= 0) {
+        setsWon += won ? ws : ls; setsLost += won ? ls : ws;
+        if (ls === ws - 1 && ws > 1) { if (won) fullW++; else fullL++; }
+        const dk = won ? ws + "-" + ls : ls + "-" + ws;
+        if (won) { scoredWins++; scoreW[dk] = (scoreW[dk] || 0) + 1; if (ls === 0) shutoutW++; }
+        else { scoredLosses++; scoreL[dk] = (scoreL[dk] || 0) + 1; if (ls === 0) shutoutL++; }
+      }
       const rkey = (m.round && String(m.round).trim()) || "";
       if (rkey) (byRound[rkey] = byRound[rkey] || { name: rkey, order: m.round_order || 99, w: 0, l: 0 })[won ? "w" : "l"]++;
       const ym = String(m.tournament_date || "").slice(0, 7);
@@ -374,8 +378,8 @@
       // よく対戦する所属チーム分布 (#251)
       if (oppTeam) (byOppTeam[oppTeam] = byOppTeam[oppTeam] || { name: oppTeam, w: 0, l: 0 })[won ? "w" : "l"]++;
       // 対シード(格上撃破/格下取りこぼし) + ゲーム別点数→得点率 (#250 / 得点率)
-      const iAmP1 = !!(m.player1_id && pid === m.player1_id);
-      const iAmP2 = !!(m.player2_id && pid === m.player2_id);
+      const iAmP1 = m.winner_slot ? ((m.winner_slot === 1) === won) : pid === m.player1_id;
+      const iAmP2 = m.winner_slot ? ((m.winner_slot === 2) === won) : pid === m.player2_id;
       if (iAmP1 || iAmP2) {
         const mySeed = iAmP1 ? (m.player1_seed || 0) : (m.player2_seed || 0);
         const oppSeed = iAmP1 ? (m.player2_seed || 0) : (m.player1_seed || 0);
@@ -398,7 +402,7 @@
       if (rk > g.deepest) g.deepest = rk;
       if (rk === 4 && won) g.champ = true;
     });
-    const recent = ms.slice(0, 10).map(m => (m.winner_id === pid ? "W" : "L")); // 新しい順 (queryがdate DESC)
+    const recent = ms.slice(0, 10).map(m => (wonBy(m) ? "W" : "L")); // 新しい順 (queryがdate DESC)
     // 対戦時間 (duration_sec: 呼出→結果入力)。0や異常値は除外。
     const durs = ms.map(m => parseInt(m.duration_sec) || 0).filter(d => d > 0 && d < 24 * 3600);
     const avgDur = durs.length ? Math.round(durs.reduce((a, b) => a + b, 0) / durs.length) : 0;
@@ -434,8 +438,9 @@
     const fullTotal = fullW + fullL;
     return {
       total, wins, losses, rate: pctOf(wins, total),
-      setsWon, setsLost, setRate: pctOf(setsWon, setsTotal),
-      avgWon: total ? (setsWon / total).toFixed(1) : "0", avgLost: total ? (setsLost / total).toFixed(1) : "0",
+      setsWon, setsLost, scored: scoredWins + scoredLosses, setRate: setsTotal ? pctOf(setsWon, setsTotal) : null,
+      avgWon: scoredWins + scoredLosses ? (setsWon / (scoredWins + scoredLosses)).toFixed(1) : null,
+      avgLost: scoredWins + scoredLosses ? (setsLost / (scoredWins + scoredLosses)).toFixed(1) : null,
       fullSet: { w: fullW, l: fullL, total: fullTotal, rate: pctOf(fullW, fullTotal) },
       recent, streakCurrent: cur, streakLongest: longest,
       avgDur, maxDur, durCount: durs.length, totalDur: durs.reduce((a, b) => a + b, 0),
@@ -444,7 +449,8 @@
         win: Object.entries(scoreW).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n })),
         lose: Object.entries(scoreL).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n })),
       },
-      shutout: { w: shutoutW, l: shutoutL, winRate: pctOf(shutoutW, wins), loseRate: pctOf(shutoutL, losses) },
+      shutout: { w: shutoutW, l: shutoutL, scoredWins, scoredLosses,
+        winRate: scoredWins ? pctOf(shutoutW, scoredWins) : null, loseRate: scoredLosses ? pctOf(shutoutL, scoredLosses) : null },
       rounds_wl: Object.values(byRound).sort((a, b) => a.order - b.order)
         .map(r => ({ name: r.name, w: r.w, l: r.l, total: r.w + r.l, rate: pctOf(r.w, r.w + r.l) })),
       oppTeams: Object.values(byOppTeam).sort((a, b) => (b.w + b.l) - (a.w + a.l))
@@ -527,7 +533,8 @@
         h("i", { className: "l", style: { flexGrow: String(st.losses || 0) } }))));
     const kvItem = (v, l) => h("div", { className: "psum-kv-i" }, h("b", {}, String(v)), h("span", {}, l));
     const kv = h("div", { className: "psum-kv" },
-      kvItem(st.total, "試合"), kvItem(st.tournaments.length, "出場大会"), kvItem(st.setRate + "%", "セット率"));
+      kvItem(st.total, "試合"), kvItem(st.tournaments.length, "出場大会"),
+      ...(st.scored ? [kvItem(st.setRate + "%", "セット率")] : []));
     if (st.recent && st.recent.length) kv.appendChild(kvItem(st.recent.filter(r => r === "W").length + "/" + st.recent.length, "直近"));
     band.appendChild(kv);
     if (medals.length) band.appendChild(h("div", { className: "psum-medals" },
@@ -536,9 +543,9 @@
 
     // ── ② 主要指標 (厳選タイル) ──
     const keyTiles = [
-      tile(st.setRate + "%", "セット取得率", st.setsWon + "-" + st.setsLost, cmpPct(st.setRate, 50, true)),
-      tile(st.total ? Math.round(st.fullSet.total / st.total * 100) + "%" : "集計中", "接戦率", "フルセット " + st.fullSet.total + " 試合"),
-      tile(st.wins ? st.shutout.winRate + "%" : "記録なし", "ストレート勝率", st.shutout.w + " / " + st.wins + " 勝"),
+      tile(st.scored ? st.setRate + "%" : "記録なし", "セット取得率", st.scored ? st.setsWon + "-" + st.setsLost + "（" + st.scored + "試合）" : null, cmpPct(st.setRate, 50, true)),
+      tile(st.scored ? Math.round(st.fullSet.total / st.scored * 100) + "%" : "記録なし", "接戦率", st.scored ? "フルセット " + st.fullSet.total + " / " + st.scored + " 試合" : null),
+      tile(st.shutout.scoredWins ? st.shutout.winRate + "%" : "記録なし", "ストレート勝率", st.shutout.scoredWins ? st.shutout.w + " / " + st.shutout.scoredWins + " 勝" : null),
     ];
     if (st.recent10 && st.recent10.n > 0)
       keyTiles.push(tile(st.recent10.rate + "%", "直近" + st.recent10.n + "戦勝率", st.recent10.w + "勝 " + (st.recent10.n - st.recent10.w) + "敗"));
@@ -557,9 +564,9 @@
 
     // ── ④ 詳細スタッツ (折りたたみ) ──
     const moreTiles = [
-      tile(st.avgWon, "平均取得セット", "1試合あたり"),
-      tile(st.avgLost, "平均失セット", "1試合あたり"),
-      tile(st.losses ? st.shutout.loseRate + "%" : "記録なし", "被ストレート率", st.shutout.l + " / " + st.losses + " 敗"),
+      tile(st.avgWon ?? "記録なし", "平均取得セット", st.scored ? "ゲーム数のある " + st.scored + " 試合" : null),
+      tile(st.avgLost ?? "記録なし", "平均失セット", st.scored ? "ゲーム数のある " + st.scored + " 試合" : null),
+      tile(st.shutout.scoredLosses ? st.shutout.loseRate + "%" : "記録なし", "被ストレート率", st.shutout.scoredLosses ? st.shutout.l + " / " + st.shutout.scoredLosses + " 敗" : null),
       tile(String(st.streakLongest), "最多連勝", "現在 " + st.streakCurrent + " 連勝中"),
       tile(st.avgDur ? fmtDuration(st.avgDur) : "集計中", "平均対戦時間", st.durCount ? (st.durCount + " 試合") : "記録なし", (avg && st.avgDur) ? cmpDur(st.avgDur, avg.avgDurationSec) : null),
       tile(st.maxDur ? fmtDuration(st.maxDur) : "集計中", "最長の対戦", "呼出→結果入力"),

@@ -1509,18 +1509,18 @@ ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
   <div class="form-row">
     ${stdTextField('team_name', '団体名', 'team_name', 'text', '例: ○○高校 / □□クラブ')}
     <div>
-      <label>申込者 (氏名) ${reqSpan}</label>
-      <input type="text" name="contact_name" required>
+      <label for="contactName">申込者 (氏名) ${reqSpan}</label>
+      <input type="text" id="contactName" name="contact_name" autocomplete="name" required>
     </div>
   </div>
   <div class="form-row">
     <div>
-      <label>連絡先 (電話番号) ${reqSpan}</label>
-      <input type="tel" name="contact_tel" required placeholder="例: 0154-XX-XXXX">
+      <label for="contactTel">連絡先 (電話番号) ${reqSpan}</label>
+      <input type="tel" id="contactTel" name="contact_tel" autocomplete="tel" required placeholder="例: 0154-XX-XXXX">
     </div>
     <div>
-      <label>メールアドレス <span class="required">必須・自動返信用</span></label>
-      <input type="email" name="contact_email" required placeholder="example@example.com">
+      <label for="contactEmail">メールアドレス <span class="required">必須・自動返信用</span></label>
+      <input type="email" id="contactEmail" name="contact_email" autocomplete="email" required placeholder="example@example.com">
     </div>
   </div>
   ${(fst('supervisor') !== 'hidden' || fst('advisor') !== 'hidden' || fst('coach') !== 'hidden')
@@ -4143,8 +4143,19 @@ function buildApplicantStatusHTML() {
   }
 
   // ── 申込全体の修正(連絡先・種目・選手・オプション) ──────────────
-  function reloadMe(){
-    return fetch("/api/applicant/me").then(function(r){return r.json();}).then(function(j){ if(!j.error)render(j); });
+  function showOfficeNotice(el,job,tries){
+    if(!el.isConnected)return;
+    if(job.state==="sent"){el.textContent="事務局へ送信しました。";return;}
+    if(job.state==="failed"){el.textContent="事務局へのメールは未送信です。修正は保存されています。";return;}
+    el.textContent="事務局へのメールは送信待ちです。";
+    if(!job.id||tries>=15)return;
+    setTimeout(function(){
+      if(!el.isConnected)return;
+      fetch("/api/applicant/submission/notification/"+encodeURIComponent(job.id))
+        .then(function(r){return r.ok?r.json():job;})
+        .then(function(next){showOfficeNotice(el,next,tries+1);})
+        .catch(function(){showOfficeNotice(el,job,tries+1);});
+    },2000);
   }
   function openFullEdit(){
     var err=document.getElementById("editErr"); err.textContent="";
@@ -4173,14 +4184,17 @@ function buildApplicantStatusHTML() {
         btn.disabled=false; btn.textContent="保存する";
         if(!x.ok||x.j.error){ err.textContent=x.j.error||"保存できませんでした"; return; }
         var lines=(x.j.changes||[]).map(function(c){return "<li>"+esc((c.event?c.event+"：":"")+c.summary)+"</li>";}).join("");
-        return reloadMe().then(function(){
+        if(x.j.submission)render(x.j.submission);
+        else show("result",true);
           closeFullEdit();
-          document.getElementById("msg").innerHTML='<div class="card"><div class="msg" style="background:var(--ok-bg);color:var(--ok)">修正を保存しました。大会本部へ通知しました。'+
+          document.getElementById("msg").innerHTML='<div class="card"><div class="msg" style="background:var(--ok-bg);color:var(--ok)">'+
+            (x.j.unchanged?'保存済みの内容と同じです。':'修正を保存しました。')+
+            '<div id="officeNotice" role="status"></div>'+
             (lines?'<ul style="margin:8px 0 0;padding-left:1.2em;text-align:left">'+lines+'</ul>':'')+'</div></div>';
+          if(x.j.notification)showOfficeNotice(document.getElementById("officeNotice"),x.j.notification,0);
           window.scrollTo(0,0);
-        });
       })
-      .catch(function(){ btn.disabled=false; btn.textContent="保存する"; err.textContent="通信エラーが発生しました。"; });
+      .catch(function(){ btn.disabled=false; btn.textContent="保存する"; err.textContent="保存結果を確認できませんでした。申込内容を開き直し、保存済みか確認してください。"; });
   }
   document.getElementById("editOpen").addEventListener("click",openFullEdit);
   document.getElementById("editCancel").addEventListener("click",closeFullEdit);
