@@ -2367,26 +2367,34 @@ app.delete("/api/match-records/:id", requireAdmin, (req, res) => {
 
 // 過去大会の結果照合。公開サイトからは到達させず、追加した対戦も別途確認するまで非公開。
 app.get("/api/admin/historical-ledgers/:id", requireAdmin, (req, res) => {
-  const result = historicalReviewStore().getLedger(req.params.id, String(req.query.event || ""));
+  const event = String(req.query.event || "");
+  const store = historicalReviewStore();
+  const result = event ? store.getLedger(req.params.id, event) : store.overview(req.params.id);
   res.status(result.error ? 400 : 200).json(result);
 });
-app.post("/api/admin/historical-ledgers/:id/roster", requireOwner, (req, res) => {
-  const result = historicalReviewStore().seedRoster(req.params.id, String(req.body?.event || ""), req.body?.roster);
+app.post("/api/admin/historical-ledgers/:id/roster", requireSameOrigin, requireOwner, (req, res) => {
+  const result = historicalReviewStore().seedRoster(req.params.id, String(req.body?.event || ""), req.body?.roster, req.body?.candidates);
   if (!result.error) auditOwner(req, "historical_roster_seed", req.params.id);
   res.status(result.error ? 400 : 201).json(result);
 });
-app.post("/api/admin/historical-ledgers/:id/decisions", requireOwner, (req, res) => {
+app.post("/api/admin/historical-ledgers/:id/decisions", requireSameOrigin, requireOwner, (req, res) => {
   const result = historicalReviewStore().setDisposition(req.params.id, String(req.body?.event || ""),
     Number(req.body?.slot), req.body || {}, ownerAuditCode(req));
   if (!result.error) auditOwner(req, "historical_slot_decision", req.params.id);
   res.status(result.error ? 400 : 200).json(result);
 });
-app.post("/api/admin/historical-ledgers/:id/matches", requireOwner, (req, res) => {
+app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requireOwner, (req, res) => {
+  const result = historicalReviewStore().setIdentity(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));
+  if (!result.error && req.body.preview !== true) auditOwner(req, "historical_identity", req.params.id);
+  res.status(result.error ? 400 : 200).json(result);
+});
+app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
+  if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const result = historicalReviewStore().addMatch(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));
   if (!result.error) auditOwner(req, "historical_match_add", req.params.id);
   res.status(result.error ? 400 : 201).json(result);
 });
-app.post("/api/admin/historical-ledgers/:id/matches/:matchId/void", requireOwner, (req, res) => {
+app.post("/api/admin/historical-ledgers/:id/matches/:matchId/void", requireSameOrigin, requireOwner, (req, res) => {
   const result = historicalReviewStore().voidMatch(req.params.id, String(req.body?.event || ""), req.params.matchId, ownerAuditCode(req));
   if (!result.error) auditOwner(req, "historical_match_void", req.params.id);
   res.status(result.error ? 400 : 200).json(result);

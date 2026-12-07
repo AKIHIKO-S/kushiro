@@ -1652,7 +1652,7 @@ html body .toast { z-index: 100001; }
 <script src="/admin/session-guard.js?v=20261203h"></script>
 <script src="/admin/login-security.js?v=20261204a"></script>
 <script src="/shared/player-search.js"></script>
-<script src="/admin/entry-desk.js?v=20261207p"></script>
+<script src="/admin/entry-desk.js?v=20261207h"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -3266,10 +3266,10 @@ const A = {
  ),
  ));
 
- if (t.id === "hist-2026-nagoyakatei") panel.appendChild(h("div", { className: "card" },
+ if (t.date && t.date < new Date().toLocaleDateString("sv-SE", {timeZone:"Asia/Tokyo"}) && !t.public_view_enabled) panel.appendChild(h("div", { className: "card" },
    h("div", { className: "card-head" }, h("div", { className: "card-title" }, "過去結果の確認")),
-   h("a", { className: "btn btn-sm", href: "/admin/historical-results.html?tournament=" + encodeURIComponent(t.id) + "&event=" + encodeURIComponent("女子シングルス") },
-     "女子シングルスの結果を入力")));
+   h("a", { className: "btn btn-sm", href: "/admin/historical-results.html?tournament=" + encodeURIComponent(t.id) },
+     "種目別の確認・入力")));
 
  // 申込集計モード: 申込の確認と集計だけを前に出し、組合せ・進行の導線は作らない
  if (A.entryOnly) panel.appendChild(h("div", { className: "card" },

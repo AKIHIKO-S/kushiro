@@ -549,7 +549,10 @@
         h("button", { class: "ed-btn ed-btn--main", type: "button",
           onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html", "領収書_" + (t.name || "")) }, "領収書を印刷")),
       h("div", { class: "ed-btns ed-btns--sub" },
-        h("button", { class: "ed-btn", type: "button", onclick: () => app().openPlayerMatch(t) }, "選手DBと照合・連携")),
+        h("button", { class: "ed-btn", type: "button", onclick: () => app().openPlayerMatch(t) }, "選手DBと照合・連携"),
+        t.date && t.date < new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" })
+          ? h("a", { class: "ed-btn", href: "/admin/historical-results.html?tournament=" + encodeURIComponent(t.id) }, "過去結果の確認・入力")
+          : null),
     ];
   }
 
