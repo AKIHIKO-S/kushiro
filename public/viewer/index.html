@@ -2508,7 +2508,11 @@ const V = {
    pub.error = r.status === 404 ? "closed" : r.status === 429 ? "busy" : "fail";
    if (!more || r.status === 404) { V.state.players = []; pub.loaded = false; }
    V.renderPlayerList();
-   if(more && V.state.players.length)document.querySelector(".pdb-more")?.focus({preventScroll:true});
+   if(more && V.state.players.length){
+     const retry=document.querySelector(".pdb-more");
+     retry?.focus({preventScroll:true});
+     retry?.scrollIntoView({block:"nearest"});
+   }
    return;
  }
  const d = r.json;
