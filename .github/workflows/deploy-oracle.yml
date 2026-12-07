@@ -67,6 +67,8 @@ jobs:
           script: |
             set -e
             echo "=== KTTA Platform デプロイ開始 ==="
+            # 実行ユーザーを切り替えても、バックアップの世代管理が元の場所に戻れるようにする。
+            cd /opt/ktta
 
             # 最新コード取得 (ktta ユーザーとして実行)
             # ※ --depth 1 は既存フルクローンを遡及的に shallow 化し、ロールバック(reset --hard <旧SHA>)を
