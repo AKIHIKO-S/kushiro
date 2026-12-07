@@ -184,14 +184,14 @@
       const filter=$("batchFilter").value;
       $("batchQuick").parentElement.hidden=!["all","todo"].includes(filter);
       const candidates=ledger.candidates.filter(current), existing=ledger.matches.filter(current);
-      const unlinked=ledger.matches.filter(incompleteMatch);
+      const unlinkedMatches=ledger.matches.filter(incompleteMatch);
       const recheck=ledger.recheck || [];
-      $("batchFilter").options[3].textContent=`ID未照合（${unlinked.length}）`;
+      $("batchFilter").options[3].textContent=`ID未照合（${unlinkedMatches.length}）`;
       $("batchFilter").options[4].textContent=`訂正後の確認待ち（${recheck.length}）`;
-      const rows=filter==="unlinked" ? unlinked.map(renderSaved) : filter==="recheck" ? recheck.map(renderSaved) :
+      const rows=filter==="unlinked" ? unlinkedMatches.map(renderSaved) : filter==="recheck" ? recheck.map(renderSaved) :
         [...(["all","todo"].includes(filter)?candidates.map(renderCandidate):[]),...(filter==="todo"?[]:existing.map(renderSaved))];
       $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",ledger.has_roster?"該当する対戦はありません。":"登録済みの戦績はここで確認できます。")]));
-      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinked.length}試合${ledger.summary.identity_slots ? `・出場枠${ledger.summary.identity_slots}件` : ""} / 未登録 ${ledger.candidates.length}試合${recheck.length ? ` / 再確認 ${recheck.length}試合` : ""}`;
+      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinkedMatches.length}試合${ledger.summary.identity_slots ? `・出場枠${ledger.summary.identity_slots}件` : ""} / 未登録 ${ledger.candidates.length}試合${recheck.length ? ` / 再確認 ${recheck.length}試合` : ""}`;
       $("batchCounts").textContent=`下書き ${draft.size}件 / 保留 ${new Set([...holds,...ledger.candidates.filter(c=>unlinked(c).length).map(c=>c.candidate_no)]).size}件`;
       $("batchQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>quickEligible(c));
       $("batchImageQuick").hidden=!imageHints.size;
