@@ -1413,7 +1413,15 @@ function buildEntryFormHTML(tournament, events, opts) {
   body.one .one-top .st-link { margin: 0; }
   body.one .xl-import { margin: 0 !important; padding: 8px 12px !important; background: var(--st-white) !important; border: 1px solid var(--st-line) !important; border-radius: 4px !important; box-shadow: none !important; flex: 1 1 280px; min-width: 0; }
   body.one .xl-import h2, body.one .xl-import .xl-lead { display: none; }
-  body.one .xl-label { font-size: 12.5px; font-weight: 700; color: var(--st-mute); margin: 0 0 6px; }
+  body.one .one-top details { min-width:0; }
+  body.one .one-top summary { cursor:pointer; padding:12px 0; color:var(--st-navy); font-weight:700; }
+  @media(max-width:600px) {
+    .form-header h1 { word-break:auto-phrase; overflow-wrap:anywhere; }
+    .form-header h1 .seal { display:table !important; margin-bottom:6px; }
+    .form-header .title-part { display:inline-block; max-width:100%; }
+    body.one .form-row label { font-size:14px; }
+    .form-header .meta span { display:block; }
+  }
   body.one .xl-import .xl-note { font-size: 12px; color: var(--st-mute); margin: 6px 0 0; line-height: 1.6; }
   body.one .xl-import .xl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
   body.one .xl-import .xl-btn, body.one .xl-import .xl-btn.primary { min-height: 44px; padding: 0 12px; border-radius: 4px; font-size: 13.5px; background: #fff; color: var(--st-navy); border: 1px solid var(--st-navy); font-weight: 700; white-space: nowrap; }
@@ -1465,11 +1473,11 @@ ${turnstileSitekey ? '<script src="https://challenges.cloudflare.com/turnstile/v
 <body>
 <div class="form-header">
   <div class="st-brand"><img src="${assetOrigin}/shared/assets/ktta-logo-256.png" alt="" width="64" height="64"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small></span></div>
-  <h1><span class="seal">大会申込</span>${tournName}</h1>
+  <h1><span class="seal">大会申込</span>${tournName.trim().split(/\s+/).map(part => '<span class="title-part">' + part + '</span>').join(' ')}</h1>
   <div class="meta">
-    開催日 ${tournDate || "日程未定"}
-    ${tournament.venue ? "　·　会場 " + escapeHtml(tournament.venue) : ""}
-    ${deadline ? "　·　締切 " + escapeHtml(deadline) : ""}
+    <span>開催日 ${tournDate || "日程未定"}</span>
+    ${tournament.venue ? "<span>会場 " + escapeHtml(tournament.venue) + "</span>" : ""}
+    ${deadline ? "<span>締切 " + escapeHtml(deadline) + "</span>" : ""}
   </div>
 </div>
 ${closedNotice}
@@ -1479,7 +1487,7 @@ ${closedReason ? "" : `<div class="form-section xl-import xl-top" id="xlTop">
 </div>`}
 
 <p><a href="/entry/status?tournament=${encodeURIComponent(tournament.id)}" target="_top" class="st-link" style="display:inline-flex;align-items:center;min-height:44px">申込済みの方：申込番号で追加・修正する</a></p>
-<p class="st-note" style="font-size:13px;line-height:1.7;margin:0 0 12px">送信すると申込番号を発行し、控えメールにも記載します。あとから修正・種目の追加をするときはこの番号が必要です。修正した内容は同じ申込に上書きされます。同じ選手を同じ種目に重ねて申し込むことはできません。</p>
+<p class="st-note" style="font-size:14px;line-height:1.6;margin:0 0 12px">受付後、申込番号を控えメールでお知らせします。</p>
 
 ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
   <h2><span class="en" aria-hidden="true">EXCEL</span>Excelで一括入力</h2>
@@ -2667,7 +2675,7 @@ async function submitForm(e) {
   } finally {
     btn.disabled = false;
     btn.classList.remove("is-sending");
-    btn.textContent = (TT_WIZ || TT_ONE) ? "この内容で送信する" : "申込内容を送信";   // innerHTML(スピナー)も textContent で上書きされ復元される
+    btn.textContent = TT_ONE ? "入力内容を確認" : TT_WIZ ? "この内容で送信する" : "申込内容を送信";
   }
   return false;
 }
@@ -2722,11 +2730,12 @@ function ttOneBuild() {
     top.className = "one-top";
     editP.parentNode.insertBefore(top, editP);
     top.appendChild(editP);
-    var lb = document.createElement("div");
-    lb.className = "xl-label";
-    lb.textContent = "人数が多いとき: Excelで入力";
-    xl.insertBefore(lb, xl.firstChild);
-    top.appendChild(xl);
+    var fold = document.createElement("details");
+    var lb = document.createElement("summary");
+    lb.textContent = "Excelで一括入力";
+    fold.appendChild(lb);
+    fold.appendChild(xl);
+    top.appendChild(fold);
   } else if (xl) {
     a.appendChild(xl);
   }
@@ -2738,7 +2747,7 @@ function ttOneBuild() {
   bar.innerHTML = '<div class="in"><div class="sum"><span>参加料の合計</span><b id="ttSum">¥ 0</b></div><div class="sum-sub" id="ttSumSub" aria-live="polite"></div></div>';
   document.body.appendChild(bar);
   var sb = document.getElementById("submitBtn");
-  if (sb) { sb.textContent = "この内容で送信する"; sb.setAttribute("form", "entryForm"); bar.querySelector(".in").appendChild(sb); }
+  if (sb) { sb.textContent = "入力内容を確認"; sb.setAttribute("form", "entryForm"); bar.querySelector(".in").appendChild(sb); }
   var amt = document.getElementById("totalAmount");
   var sum = document.getElementById("ttSum");
   var syncSum = function () { if (amt && sum) sum.textContent = "¥ " + amt.textContent; };
@@ -3875,14 +3884,16 @@ function buildApplicantStatusHTML() {
   </div>
 
   <div class="card">
+    <label for="tokenInput"><strong>申込番号</strong></label>
+    <p id="tokenHelp">控えメール本文の「申込番号」欄に記載されています。</p>
     <form id="lookupForm" class="lookup">
       <input id="tokenInput" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false"
-        placeholder="例: ABCDEFGHJKMN" aria-label="申込番号" />
-      <button class="btn" type="submit">確認する</button>
+        placeholder="例: ABCDEFGHJKMN" aria-describedby="tokenHelp" />
+      <button class="btn" type="submit">申込内容を表示</button>
     </form>
   </div>
 
-  <div id="msg"></div>
+  <div id="msg" role="alert"></div>
 
   <div id="result" class="hidden">
     <div class="sgrid">
@@ -3958,6 +3969,12 @@ function buildApplicantStatusHTML() {
   }
   function show(id,on){document.getElementById(id).classList[on?"remove":"add"]("hidden");}
   function setMsg(html){document.getElementById("msg").innerHTML=html?('<div class="card"><div class="msg err">'+html+'</div></div>'):"";}
+  function tokenError(html){
+    var input=document.getElementById("tokenInput");
+    input.setAttribute("aria-invalid","true");
+    input.setAttribute("aria-describedby","tokenHelp msg");
+    setMsg(html);input.focus();
+  }
 
   function render(d){
     setMsg("");
@@ -4105,14 +4122,16 @@ function buildApplicantStatusHTML() {
 
   function lookup(token){
     token=String(token||"").trim();
-    if(!token){setMsg("申込番号を入力してください。");return;}
+    var input=document.getElementById("tokenInput");
+    input.removeAttribute("aria-invalid");input.setAttribute("aria-describedby","tokenHelp");
+    if(!token){tokenError("申込番号を入力してください。");return;}
     show("result",false);
     setMsg("");
     var tournamentId=new URLSearchParams(location.search).get("tournament")||"";
     fetch("/api/auth/applicant/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token,tournament_id:tournamentId})})
       .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
       .then(function(x){
-        if(!x.ok||x.j.error){setMsg(esc(x.j.error||"申込が見つかりませんでした。番号をご確認ください。"));return;}
+        if(!x.ok||x.j.error){tokenError(esc(x.j.error||"申込が見つかりませんでした。番号をご確認ください。"));return;}
         return fetch("/api/applicant/me").then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});});
       }).then(function(x){
         if(!x)return;

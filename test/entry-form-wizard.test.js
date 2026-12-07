@@ -47,9 +47,8 @@ test("⑥ 文字・入力欄・ボタンの大きさ", () => {
 
 test("Excelは「申込済みの方」ボタンの横の小さなエリア(直接入力が主役)・入力候補は語の途中で折り返さない", () => {
   assert.match(open, /one-top/, "Excelの専用エリア");
-  assert.match(open, /人数が多いとき: Excelで入力/);
-  assert.match(open, /top\.appendChild\(editP\);[\s\S]*top\.appendChild\(xl\);/, "修正ボタンの横にExcelエリア");
-  assert.ok(!open.includes("xl-fold"), "折りたたみは廃止(二重にしない)");
+  assert.match(open, /createElement\("details"\)[\s\S]*fold\.appendChild\(xl\)/);
+  assert.match(open, /sb\.textContent = "入力内容を確認"/);
   assert.match(open, /id="xlFile"/, "テンプレートの読み込みは残る");
   assert.match(open, /entry-template\.xlsx/, "テンプレートのダウンロードは残る");
   // 候補: 名前を1行目、補足は1かたまりずつ(語の途中で切らない)
