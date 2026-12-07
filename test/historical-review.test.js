@@ -232,6 +232,34 @@ function linkedRoster(event, size, pair=false) {
   });
 }
 
+test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {
+  const event="原本線の直接入力", r=linkedRoster(event,6);
+  const result=store.seedRoster("test-cup",event,r,[
+    candidate("決勝",1,2,"原本p.2。勝ち上がり線は枠1。ゲーム数または試合・不戦の別は原本で要確認。"),
+    candidate("準決勝",1,3,"原本p.2。勝ち上がり線は枠1。"),
+    candidate("準決勝",2,4,"枠2が進出、枠4は取消線あり。"),
+    candidate("準々決勝",2,5,"原本p.3。勝ち上がり線は枠2。勝者枠5。"),
+  ]);
+  assert.deepEqual(result.candidates.map(c=>c.source_winner_slot),[1,1,null,null]);
+  const data={...matchData("決勝",1,2),candidate_no:1,evidence:"",bracket_line:true};
+  assert.match(store.addMatch("test-cup",event,{...data,kind:"walkover"},"owner").error,/不戦/);
+  assert.match(store.addMatch("test-cup",event,data,"owner").error,/確認してから/);
+  const preview=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.deepEqual(preview.advancement,[]);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:preview.advancement_token},"owner");
+  assert.ok(saved.id,saved.error);
+  const row=sql.prepare("SELECT review_note,winner_sets,loser_sets,public_player_history FROM matches WHERE id=?").get(saved.id);
+  assert.match(row.review_note,/原本の勝ち上がり線で通常試合の勝敗を確認。 原本p.2/);
+  assert.deepEqual([row.winner_sets,row.loser_sets,row.public_player_history],[0,0,0]);
+});
+
+test("勝ち上がり線確認は管理者でも未照合の選手IDを通さない", () => {
+  const event="勝ち上がり線 ID検証";
+  store.seedRoster("test-cup",event,roster);
+  const response=store.addMatch("test-cup",event,{...matchData("決勝",1,2),bracket_line:true,evidence:"",preview:true},"owner");
+  assert.match(response.error,/両選手を別々の選手ID/);
+});
+
 test("先に上位回戦で敗退した選手を下位回戦の勝者として登録できる", () => {
   const event="上位から手入力", r=linkedRoster(event,4);
   store.seedRoster("test-cup",event,r,[candidate("1回戦",2,3)]);

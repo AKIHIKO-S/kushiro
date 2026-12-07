@@ -142,8 +142,9 @@
           <label id="winnerField">勝者<select id="winner" required></select></label>
           <label id="loserField"><span id="loserLabel">敗者（対戦相手）</span><select id="loser" required></select></label>
           <label id="kindField">種別<select id="kind" required><option value="played">試合</option><option value="walkover">不戦勝</option></select></label>
+          <label id="bracketLineField" class="create-player"><input id="bracketLine" type="checkbox">原本の勝ち上がり線で試合と勝敗を確認</label>
           <details id="scoreFields"><summary>ゲーム数（任意）</summary><div class="two"><label>勝者<input id="winnerSets" type="number" min="1" inputmode="numeric"></label><label>敗者<input id="loserSets" type="number" min="0" inputmode="numeric"></label></div></details>
-          <label>確認根拠<textarea id="evidence" required maxlength="400" placeholder="資料名とページ、または運営確認の内容"></textarea></label>
+          <label><span id="evidenceLabel">確認根拠</span><textarea id="evidence" required maxlength="400" placeholder="資料名とページ、または運営確認の内容"></textarea></label>
           <div id="identityLinks" class="identity-links"></div>
           <p id="entryMessage" class="form-status" role="status"></p>
           <div id="savedPlayerLinks" class="identity-links"></div>
@@ -263,6 +264,10 @@
       const show=mode==="match" && $("kind").value==="played";
       $("scoreFields").classList.toggle("hidden",!show);
       for (const id of ["winnerSets","loserSets"]) $(id).disabled=!show || !$("scoreFields").open;
+      $("bracketLineField").classList.toggle("hidden",!show);
+      if (!show) $("bracketLine").checked=false;
+      $("evidence").required=!$("bracketLine").checked;
+      $("evidenceLabel").textContent=$("bracketLine").checked ? "確認メモ（任意）" : "確認根拠";
     }
     function selectCandidate(c) {
       setMode("match");candidate=c;
@@ -270,12 +275,17 @@
       $("selectedCandidate").textContent="確認待ちの組み合わせ： "+[c.slot_a,c.slot_b].map(s=>names(slotByNumber(s))).join(" 対 ");
       fillSelect($("candidateWinner"),ledger.slots.filter(s=>s.slot===c.slot_a||s.slot===c.slot_b),"勝者を選択");
       const advanced=c.advanced_slots || [];
-      $("candidateWinner").value=advanced.length===1?String(advanced[0]):"";
-      $("advancedCandidate").classList.toggle("hidden",!advanced.length);
+      const sourceWinner=c.source_winner_slot;
+      const conflict=advanced.length===1 && sourceWinner && sourceWinner!==advanced[0];
+      $("candidateWinner").value=advanced.length===2 || conflict ? "" : String(advanced[0] || sourceWinner || "");
+      $("advancedCandidate").classList.toggle("hidden",!advanced.length && !sourceWinner);
       $("advancedCandidate").textContent=advanced.length===2
         ? "両方に後の回戦の記録があります。原本を確認し、対戦相手を選び直してください。"
-        : advanced.length===1 ? `後の回戦に進出：${names(slotByNumber(advanced[0]))}` : "";
+        : conflict ? "資料メモの勝者と後の回戦の記録が一致しません。原本を確認してください。"
+        : advanced.length===1 ? `後の回戦に進出：${names(slotByNumber(advanced[0]))}`
+        : sourceWinner ? `資料メモの勝者：${names(slotByNumber(sourceWinner))}` : "";
       $("kind").value="played";
+      $("bracketLine").checked=false;
       $("scoreFields").open=false;
       $("winnerSets").value=$("loserSets").value="";
       updateScoreFields();
@@ -499,6 +509,7 @@
       $("entryForm").reset();$("scoreFields").open=false;setMode("match");$("round").focus();
     });
     $("kind").addEventListener("change",updateScoreFields);
+    $("bracketLine").addEventListener("change",updateScoreFields);
     $("scoreFields").addEventListener("toggle",updateScoreFields);
     for(const id of ["winner","loser","round"]) $(id).addEventListener("change",()=>refreshEntry());
     $("candidateWinner").addEventListener("change",()=>refreshEntry(true));
@@ -537,12 +548,13 @@
           const scored=$("kind").value==="played" && $("scoreFields").open;
           const corrected=!!candidate && ![candidate.slot_a,candidate.slot_b].includes(loserSlot);
           const data={event,round,winner_slot:winnerSlot,loser_slot:loserSlot,kind:$("kind").value,winner_sets:scored?$("winnerSets").value:"",loser_sets:scored?$("loserSets").value:"",evidence,
-            ...(candidate?{candidate_no:candidate.candidate_no}:{})};
+            bracket_line:$("bracketLine").checked,...(candidate?{candidate_no:candidate.candidate_no}:{})};
           const preview=await request(`${base}/matches`,"POST",{...data,preview:true});
           const nameOf=slot=>names(ledger.slots.find(s=>s.slot===slot));
           const additions=preview.advancement.map(p=>`${p.round}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
           const score=data.winner_sets!==""?`（${data.winner_sets}-${data.loser_sets}）`:"";
-          if(!await confirmMatch(`${round}：勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}`,additions,corrected))return;
+          const line=data.bracket_line ? "（勝ち上がり線で確認）" : "";
+          if(!await confirmMatch(`${round}：勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}${line}`,additions,corrected))return;
           const out=await request(`${base}/matches`,"POST",{...data,advancement_token:preview.advancement_token});
           ledger=out.ledger;
           advanced=out.advancement.length;
