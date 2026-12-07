@@ -159,6 +159,57 @@ test("照合候補は氏名一致と1字違いを分け、ダブルスの相方�
   assert.deepEqual(result.partner,[{number:partner.player_no,name:partner.name,team:partner.team,reason:"氏名一致"}]);
 });
 
+test("候補無しの出場枠から選手を作成して紐付け、確認と失敗では選手を作成しない", () => {
+  const event = "女子登録確認シングルス";
+  const existing = db.createPlayer({name:"合成 登録紺"});
+  store.seedRoster("test-cup",event,[
+    {slot:1,name:"仮名 新規桜",team:"合成クラブ"},
+    {slot:2,name:"合成 登録紫",team:"別クラブ"},
+  ]);
+  const before=db.getPlayers().length;
+  const data={slot:1,create_first:true};
+  const preview=db.saveHistoricalIdentity("test-cup",event,{...data,preview:true},"owner");
+  assert.equal(preview.first.name,"仮名 新規桜");
+  assert.equal(db.getPlayers().length,before);
+  assert.equal(store.getLedger("test-cup",event).slots[0].identity_pending,true);
+  const linked=db.saveHistoricalIdentity("test-cup",event,data,"owner");
+  assert.ok(!linked.error,linked.error);
+  const player=db.getPlayer(linked.slots[0].player_id);
+  assert.match(player.player_no,/^\d{6}$/);
+  assert.equal(player.gender,"female");
+  assert.equal(player.affiliations[0].team,"合成クラブ");
+  assert.equal(player.historical_roster_private,1);
+  const pub=require("../lib/public-players").create(db);
+  assert.equal(pub.listPlayers({q:player.name}).total,0);
+  assert.equal(pub.playerPage(pub.pidOf(player.id)),null);
+  assert.match(db.saveHistoricalIdentity("test-cup",event,data,"owner").error,/既存の選手ID/);
+  assert.match(db.saveHistoricalIdentity("test-cup",event,{slot:2,create_first:true},"owner").error,/既存の選手候補/);
+  assert.equal(store.setIdentity("test-cup",event,{slot:2,number:existing.player_no},"owner").slots[1].identity_pending,false);
+  const match=store.addMatch("test-cup",event,{round:"1回戦",winner_slot:1,loser_slot:2,kind:"played",evidence:"テスト原本"},"owner");
+  assert.ok(db.getPlayer(player.id).matches.some(m=>m.id===match.id));
+  assert.equal(db.getPlayers().length,before+1);
+});
+
+test("ダブルスの一方だけ新規登録でき、相方のIDが無効なら新規選手を残さない",()=>{
+  const event="新規確認のダブルス";
+  const partner=db.createPlayer({name:"別名 海風"});
+  const r=store.seedRoster("test-cup",event,[
+    {slot:1,name:"資料 新規海",team:"甲クラブ",partner_name:"別名 海風",partner_team:"乙クラブ"},
+    {slot:2,name:"不明（A1）",team:"丙クラブ"},
+  ]);
+  assert.ok(!r.error,r.error);
+  const before=db.getPlayers().length;
+  const spec={slot:1,create_first:true};
+  assert.match(db.saveHistoricalIdentity("test-cup",event,spec,"owner").error,/選手番号/);
+  assert.match(db.saveHistoricalIdentity("test-cup",event,{slot:2,create_first:true},"owner").error,/正式な氏名/);
+  assert.equal(db.getPlayers().length,before);
+  const linked=db.saveHistoricalIdentity("test-cup",event,{...spec,partner_number:partner.player_no},"owner");
+  assert.ok(!linked.error,linked.error);
+  assert.notEqual(linked.slots[0].player_id,partner.id);
+  assert.equal(linked.slots[0].partner_player_id,partner.id);
+  assert.equal(db.getPlayers().length,before+1);
+});
+
 test("欠場判断は根拠必須で試合数に含まれず、解除できる", () => {
   assert.match(store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:""},"owner").error,/根拠/);
   const absent=store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:"大会本部確認"},"owner");

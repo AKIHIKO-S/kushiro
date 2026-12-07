@@ -628,6 +628,9 @@ try {
   if (!pcols.find(c => c.name === "name_aliases")) {
     sqlite.prepare("ALTER TABLE players ADD COLUMN name_aliases TEXT DEFAULT ''").run();
   }
+  if (!pcols.find(c => c.name === "historical_roster_private")) {
+    sqlite.exec("ALTER TABLE players ADD COLUMN historical_roster_private INTEGER NOT NULL DEFAULT 0");
+  }
   sqlite.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_player_no ON players(player_no) WHERE player_no <> ''").run();
   sqlite.prepare("INSERT OR IGNORE INTO app_kv(k,v) SELECT 'issued_player_no:'||player_no,'1' FROM players WHERE player_no<>''").run();
   const tcols = sqlite.prepare("PRAGMA table_info(tournaments)").all();
@@ -2105,7 +2108,7 @@ function deleteRegisteredTeam(id) {
 // 初期シードはこの位置で実行(REGISTERED_TEAMS_SEED 等の const 初期化後・空テーブルのみ投入)。
 _seedRegisteredTeams();
 
-function createPlayer(data) {
+function createPlayer(data, {historicalRosterPrivate=false}={}) {
   // 名前バリデーション (チーム名や項目名が誤って登録されるのを防ぐ)
   const v = looksLikeValidPlayerName(data.name);
   if (!v.ok) {
@@ -2129,12 +2132,15 @@ function createPlayer(data) {
     furigana,
     team: data.team || "",
     branch: data.branch || "",
-    gender: data.gender || "male",
+    gender: historicalRosterPrivate ? (data.gender || "") : (data.gender || "male"),
     category,
     note: data.note || "",
     appearances: data.appearances || 0,
     rating: data.rating || 1500,
   })).immediate();
+  if (historicalRosterPrivate) {
+    sqlite.prepare("UPDATE players SET historical_roster_private=1 WHERE id=?").run(id);
+  }
   if (data.achievements) {
     for (const a of data.achievements) {
       stmts.insertAchievement.run({
@@ -12717,6 +12723,53 @@ function historicalIdentityCandidates(slot) {
   };
   return { first:lookup(slot.name), partner:slot.partner_name ? lookup(slot.partner_name) : [] };
 }
+let historicalReview;
+function historicalReviewStore() {
+  if (!historicalReview) historicalReview = require("./historical-review").createHistoricalReviewStore(null,sqlite);
+  return historicalReview;
+}
+function saveHistoricalIdentity(tid,event,data,actor) {
+  const store = historicalReviewStore();
+  const fields = [["create_first","name","team","player_id","number"],
+    ["create_partner","partner_name","partner_team","partner_player_id","partner_number"]];
+  const requested = fields.filter(([flag])=>data[flag]===true);
+  if (!requested.length) return store.setIdentity(tid,event,data,actor);
+  const rollback = new Error("過去戦績の新規登録を確定しない");
+  let outcome;
+  try {
+    return sqlite.transaction(()=>{
+      const slot = store.getIdentitySlot(tid,event,data.slot);
+      if (!slot) return {error:"出場枠が見つかりません"};
+      const pool = _loadPlayerMatchPool(), prepared = {...data};
+      const merged = sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all();
+      const names = new Set();
+      for (const [,nameKey,,idKey,numberKey] of requested) {
+        const name = normalizeName(slot[nameKey]), key = _playerNameKey(name);
+        if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
+        if (!looksLikeValidPlayerName(name).ok || [...key].length<3 ||
+            /\d|[（）()]|名無し|不明|未定|欠場|棄権|希望者/u.test(name) || names.has(key)) {
+          return {error:"原本の出場枠に個人の正式な氏名を登録してください"};
+        }
+        names.add(key);
+        if (matchPersonToPlayers({name},pool).candidates?.length ||
+            merged.some(p=>_playerNameKey(p.name)===key)) {
+          return {error:"既存の選手候補が見つかりました。出場枠を選び直して照合してください"};
+        }
+      }
+      const gender = /^女子(?!男子)/u.test(event) ? "female" : /^男子(?!女子)/u.test(event) ? "male" : "";
+      for (const [,nameKey,teamKey,,numberKey] of requested) {
+        prepared[numberKey] = createPlayer({name:normalizeName(slot[nameKey]),team:slot[teamKey],gender},
+          {historicalRosterPrivate:true}).player_no;
+      }
+      outcome = store.setIdentity(tid,event,prepared,actor);
+      if (data.preview===true || outcome.error) throw rollback;
+      return outcome;
+    }).immediate();
+  } catch (err) {
+    if (err===rollback) return outcome;
+    throw err;
+  }
+}
 function _readPlayerMatch(e) {
   try { const o = JSON.parse((e && e.player_match) || "{}"); return o && typeof o === "object" ? o : {}; }
   catch (_) { return {}; }
@@ -16280,7 +16333,8 @@ module.exports = {
   // Phase4: 申込者本人の閲覧トークン + データ品質
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
-  matchPersonToPlayers, historicalIdentityCandidates, getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
+  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
+  getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,
   getManualSubmissionView, createManualSubmission, publicEntryOperationId,

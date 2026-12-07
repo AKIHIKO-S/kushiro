@@ -60,6 +60,14 @@
     .form-status:empty { display:none; }
     .form-status { font-weight:700; overflow-wrap:anywhere; }
     .identity-links { display:flex; gap:8px; flex-wrap:wrap; }
+    .create-player { display:flex; align-items:center; gap:8px; min-height:44px; }
+    .create-player input { width:20px; height:20px; min-height:0; flex:none; }
+    .save-preview { width:min(530px,calc(100% - 28px)); max-height:calc(100dvh - 32px); padding:20px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--paper); }
+    .save-preview::backdrop { background:rgba(23,37,58,.55); }
+    .save-preview h3 { font-size:15px; margin:18px 0 6px; }
+    .save-preview ul { padding-inline-start:22px; margin:6px 0; }
+    .save-preview li + li { margin-top:4px; }
+    .preview-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
     .history { margin-top:22px; }
     .history-controls { display:flex; justify-content:space-between; gap:14px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
     .history-controls input { max-width:280px; }
@@ -96,6 +104,7 @@
     <div id="ledgerContent" class="hidden">
     <section id="candidateSection" class="hidden" aria-labelledby="candidateTitle">
       <h2 id="candidateTitle">原本確認待ちの対戦</h2>
+      <h3 id="topCandidatesTitle">決勝・準決勝</h3>
       <div id="candidateList" class="pending-list"></div>
       <details id="earlierCandidates" class="hidden">
         <summary id="earlierSummary">準々決勝以前</summary>
@@ -115,6 +124,7 @@
         <form id="entryForm">
           <label id="roundField">回戦<select id="round" required><option value="">選択してください</option><option>決勝</option><option>準決勝</option><option>準々決勝</option><option>4回戦</option><option>3回戦</option><option>2回戦</option><option>1回戦</option><option>予備戦</option></select></label>
           <div id="candidateDecision" class="hidden">
+            <p id="selectedCandidate" class="sub"></p>
             <label>原本で確認した勝者<select id="candidateWinner"></select></label>
             <button type="button" id="cancelCandidate">通常の入力に戻す</button>
           </div>
@@ -126,7 +136,7 @@
           <div id="identityLinks" class="identity-links"></div>
           <p id="entryMessage" class="form-status" role="status"></p>
           <div id="savedPlayerLinks" class="identity-links"></div>
-          <button class="primary" id="saveButton" type="submit">内容を確認して登録</button>
+          <button class="primary" id="saveButton" type="submit">登録内容と下位回戦を確認</button>
         </form>
       </section>
     </div>
@@ -139,6 +149,8 @@
           <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
           <label id="partnerField" class="hidden">相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
         </div>
+        <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox">原本の氏名・所属で選手を新規登録</label>
+        <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox">原本の氏名・所属で相方を新規登録</label>
         <p id="identityMessage" class="form-status" role="status"></p>
         <button class="primary" type="submit">選手を確認して紐づける</button>
       </form>
@@ -146,6 +158,17 @@
     <section class="history" aria-labelledby="historyTitle"><div class="history-controls"><h2 id="historyTitle">登録済みの試合</h2><input id="historySearch" type="search" placeholder="選手名・回戦で検索" aria-label="登録済みの試合を検索"></div><div class="table-wrap"><table><thead><tr><th>回戦</th><th>勝者</th><th>敗者</th><th>種別</th><th>確認</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
     </div>
   </main>
+  <dialog class="save-preview" id="matchPreview" aria-labelledby="matchPreviewTitle">
+    <h2 id="matchPreviewTitle">試合結果の登録確認</h2>
+    <p id="matchPreviewResult"></p>
+    <h3 id="advancementTitle">一緒に自動登録する下位回戦</h3>
+    <ul id="advancementList" aria-labelledby="advancementTitle"></ul>
+    <p id="advancementEmpty" class="sub">自動登録できる下位回戦はありません。</p>
+    <form method="dialog" class="preview-actions">
+      <button class="quiet" value="cancel" autofocus>入力に戻る</button>
+      <button class="primary" value="save">この内容で登録</button>
+    </form>
+  </dialog>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -192,7 +215,7 @@
       for (const id of ["roundField","winnerField","kindField","scoreFields"]) $(id).classList.toggle("hidden", mode === "absence");
       $("round").required = $("winner").required = mode === "match";
       $("kind").required = mode === "match";
-      $("saveButton").textContent = mode === "match" ? "内容を確認して登録" : "欠場・取消を確認して保存";
+      $("saveButton").textContent = mode === "match" ? "登録内容と下位回戦を確認" : "欠場・取消を確認して保存";
       updateScoreFields();
       renderIdentityLinks();
     }
@@ -209,6 +232,7 @@
     function selectCandidate(c) {
       setMode("match");candidate=c;
       $("candidateDecision").classList.remove("hidden");$("candidateWinner").required=true;
+      $("selectedCandidate").textContent=c.round+"： "+[c.slot_a,c.slot_b].map(s=>names(ledger.slots.find(x=>x.slot===s))).join(" 対 ");
       fillSelect($("candidateWinner"),ledger.slots.filter(s=>s.slot===c.slot_a||s.slot===c.slot_b),"勝者を選択");
       $("candidateWinner").value="";
       $("kind").value="played";
@@ -217,7 +241,8 @@
       updateScoreFields();renderIdentityLinks();
       for(const id of ["roundField","winnerField","loserField"]) $(id).classList.add("hidden");
       $("round").required=$("winner").required=$("loser").required=false;
-      $("evidence").value=c.source;$("candidateWinner").focus();
+      $("evidence").value=c.source;
+      $("entrySection").scrollIntoView({block:"start"});$("candidateWinner").focus({preventScroll:true});
     }
     function render() {
       $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event}`;
@@ -235,10 +260,12 @@
         const pair=document.createElement("span");pair.className="person";
         pair.textContent=c.round+" "+[c.slot_a,c.slot_b].map(n=>names(ledger.slots.find(s=>s.slot===n))).join(" 対 ");
         const source=document.createElement("small");source.textContent=c.source;pair.append(source);
-        const button=document.createElement("button");button.type="button";button.textContent="判定する";
+        const button=document.createElement("button");button.type="button";
+        button.textContent=c.round==="決勝" || c.round==="準決勝" ? "勝ち上がりを確認" : "判定する";
         button.onclick=()=>selectCandidate(c);row.append(label,pair,button);return row;
       }
       $("candidateList").classList.toggle("hidden",!top.length);
+      $("topCandidatesTitle").classList.toggle("hidden",!top.length);
       $("candidateList").replaceChildren(...top.map(candidateRow));
       $("earlierCandidates").classList.toggle("hidden",!earlier.length);
       if (!top.length) $("earlierCandidates").open=true;
@@ -367,11 +394,22 @@
     function clearIdentityFields() {
       $("firstNumber").value=$("partnerNumber").value="";
     }
+    function syncIdentityNumbers() {
+      const pair = !$("partnerField").classList.contains("hidden");
+      $("firstNumber").required=!$("createFirst").checked;
+      $("firstNumber").disabled=$("createFirst").checked;
+      $("partnerNumber").required=pair && !$("createPartner").checked;
+      $("partnerNumber").disabled=!pair || $("createPartner").checked;
+    }
     async function updateIdentityFields() {
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       const pair=!!slot?.partner_name;
       $("partnerField").classList.toggle("hidden",!pair);
-      $("partnerNumber").required=pair;$("partnerNumber").disabled=!pair;
+      for(const id of ["createFirst","createPartner"]) {
+        $(id).checked=false;
+        $(id+"Field").classList.add("hidden");
+      }
+      syncIdentityNumbers();
       for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
       const turn=++lookupVersion;
       if(!slot)return;
@@ -387,20 +425,24 @@
         };
         fill("firstChoices",out.first,"候補を選択");
         fill("partnerChoices",out.partner,"相方の候補を選択");
-        message(out.first.length || out.partner.length ? "" : "氏名に近い候補が見つかりません。選手IDで照合できます。","","identityMessage");
+        $("createFirstField").classList.toggle("hidden",!!out.first.length || !!slot.player_id);
+        $("createPartnerField").classList.toggle("hidden",!pair || !!out.partner.length || !!slot.partner_player_id);
+        message(out.first.length || out.partner.length ? "" : "一致する候補はありません。選手IDを指定するか、新規登録を選択してください。","","identityMessage");
       } catch(err) {if(turn===lookupVersion)message(err.message,"error","identityMessage");}
     }
+    $("createFirst").onchange=$("createPartner").onchange=syncIdentityNumbers;
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
     $("firstChoices").onchange=e=>{$("firstNumber").value=e.target.value;};
     $("partnerChoices").onchange=e=>{$("partnerNumber").value=e.target.value;};
     $("identityForm").onsubmit=async e=>{
       e.preventDefault();const btn=e.submitter;btn.disabled=true;
       try {
-        const data={event,slot:Number($("identitySlot").value),number:$("firstNumber").value,
-          partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value};
+        const data={event,slot:Number($("identitySlot").value),number:$("firstNumber").disabled?"":$("firstNumber").value,
+          partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value,
+          create_first:$("createFirst").checked,create_partner:$("createPartner").checked};
         const found=await request(base+"/identity","POST",{...data,preview:true});
         const slot=ledger.slots.find(s=>s.slot===data.slot);
-        const detail=[found.first,found.partner].filter(Boolean).map(p=>`${p.name}（${p.team || "所属未登録"}）`).join("\n");
+        const detail=[found.first,found.partner].map((p,i)=>p&&`${p.name}（${p.team || "所属未登録"}）${(i===0?data.create_first:data.create_partner)?"［新規登録］":""}`).filter(Boolean).join("\n");
         if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
         ledger=await request(base+"/identity","POST",data);notifyHistoryChanged();$("identityForm").reset();render();
         if(returnToEntry) {
@@ -417,6 +459,21 @@
     $("scoreFields").addEventListener("toggle",updateScoreFields);
     for(const id of ["winner","loser"]) $(id).addEventListener("change",renderIdentityLinks);
     $("historySearch").addEventListener("input",()=>{if(ledger)renderHistory();});
+    function confirmMatch(result, additions) {
+      const dialog=$("matchPreview");
+      $("matchPreviewResult").textContent=result;
+      $("advancementTitle").textContent=`一緒に自動登録する下位回戦（${additions.length}試合）`;
+      $("advancementList").replaceChildren(...additions.map(line=>{
+        const item=document.createElement("li");item.textContent=line;return item;
+      }));
+      $("advancementList").hidden=!additions.length;
+      $("advancementEmpty").hidden=!!additions.length;
+      dialog.returnValue="";
+      return new Promise(resolve=>{
+        dialog.addEventListener("close",()=>resolve(dialog.returnValue==="save"),{once:true});
+        dialog.showModal();
+      });
+    }
     $("entryForm").addEventListener("submit",async(e)=>{
       e.preventDefault(); if(!ledger)return;
       const winnerSlot=Number((candidate?$("candidateWinner"):$("winner")).value);
@@ -435,9 +492,8 @@
           const preview=await request(`${base}/matches`,"POST",{...data,preview:true});
           const nameOf=slot=>names(ledger.slots.find(s=>s.slot===slot));
           const additions=preview.advancement.map(p=>`${p.round}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
-          const extra=additions.length?`\n\n一緒に登録する前の回戦（${additions.length}試合）\n${additions.join("\n")}`:"";
           const score=data.winner_sets!==""?`（${data.winner_sets}-${data.loser_sets}）`:"";
-          if(!confirm(`${round}：勝者 ${names(winner)} 対 ${names(loser)}${score}\n根拠: ${evidence}${extra}\n\nこの内容で登録しますか？`))return;
+          if(!await confirmMatch(`${round}：勝者 ${names(winner)} 対 ${names(loser)}${score}`,additions))return;
           const out=await request(`${base}/matches`,"POST",{...data,advancement_token:preview.advancement_token});
           ledger=out.ledger;
           advanced=out.advancement.length;

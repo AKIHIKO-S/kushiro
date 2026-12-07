@@ -145,6 +145,11 @@
       h("button", { class: "ed-btn", type: "button", onclick: retry }, "もう一度読み込む"));
   }
 
+  function historicalResultsLink(t) {
+    if (!t.date || t.date >= new Date().toLocaleDateString("sv-SE", {timeZone:"Asia/Tokyo"})) return null;
+    return h("a", {class:"ed-btn ed-btn--main",href:"/admin/historical-results.html?tournament="+encodeURIComponent(t.id)}, "過去結果の確認・入力");
+  }
+
   // ── 大会を選ぶ ──
   async function showList() {
     S.view = "list";
@@ -257,7 +262,8 @@
     S.main.append(
       h("div", { class: "ed-head" }, h("div", {},
         h("h1", {}, t.name || "(名前なし)"),
-        h("div", { class: "ed-head__meta" }, [t.date ? jpDate(t.date, true) : "", t.venue].filter(Boolean).join("・")))),
+        h("div", { class: "ed-head__meta" }, [t.date ? jpDate(t.date, true) : "", t.venue].filter(Boolean).join("・"))),
+        historicalResultsLink(t)),
       h("section", { class: "ed-card" },
         h("h2", {}, "組合せを取り込む(JSON)"),
         h("p", { class: "ed-sub", style: "margin:4px 0 10px" }, "組合せは、作ったJSONをここから取り込みます。取り込むと、その種目のトーナメント表が入れ替わります。"),
@@ -523,7 +529,8 @@
         h("h1", {}, t.name, st[0] ? h("span", { class: "ed-state" + st[1] }, st[0]) : null),
         h("div", { class: "ed-head__meta" },
           [t.date ? jpDate(t.date, true) : "", t.venue, t.deadline ? "締切 " + jpDate(t.deadline, true) : "締切 未設定"].filter(Boolean).join("・"),
-          l ? " " : "", l ? h("b", {}, l) : null)));
+          l ? " " : "", l ? h("b", {}, l) : null)),
+      historicalResultsLink(t));
   }
 
   // 申込の流れ(準備→受付中→締切後)ごとの区切り。いまの段階(大会の状態)を濃く出す
@@ -549,10 +556,7 @@
         h("button", { class: "ed-btn ed-btn--main", type: "button",
           onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html", "領収書_" + (t.name || "")) }, "領収書を印刷")),
       h("div", { class: "ed-btns ed-btns--sub" },
-        h("button", { class: "ed-btn", type: "button", onclick: () => app().openPlayerMatch(t) }, "選手DBと照合・連携"),
-        t.date && t.date < new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" })
-          ? h("a", { class: "ed-btn", href: "/admin/historical-results.html?tournament=" + encodeURIComponent(t.id) }, "過去結果の確認・入力")
-          : null),
+        h("button", { class: "ed-btn", type: "button", onclick: () => app().openPlayerMatch(t) }, "選手DBと照合・連携")),
     ];
   }
 

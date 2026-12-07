@@ -42,12 +42,7 @@ const multer = require("multer");
 const appMode = require("./app-mode");
 const QRCode = require("qrcode");     // ローカルQR生成(会場オフラインで外部QRサービスに依存しないLAN接続案内用)
 const db = require("./db");
-const { createHistoricalReviewStore } = require("./historical-review");
-let historicalReview;
-function historicalReviewStore() {
-  if (!historicalReview) historicalReview = createHistoricalReviewStore(process.env.DB_PATH || path.join(__dirname, "data", "tournament.db"));
-  return historicalReview;
-}
+const { historicalReviewStore } = db;
 const { MAX_OWNER_ACCOUNTS, PASSWORD_MIN, normalizeName, validName, normalizeEmail, validEmail, validPassword, boundedPassword } = require("./lib/operator-accounts");
 const reports = require("./reports");
 const entryWorkbook = require("./lib/entry-workbook");
@@ -2385,8 +2380,10 @@ app.post("/api/admin/historical-ledgers/:id/decisions", requireSameOrigin, requi
   res.status(result.error ? 400 : 200).json(result);
 });
 app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requireOwner, (req, res) => {
-  const result = historicalReviewStore().setIdentity(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));
-  if (!result.error && req.body.preview !== true) auditOwner(req, "historical_identity", req.params.id);
+  const data = req.body || {};
+  const result = db.saveHistoricalIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
+  if (!result.error && data.preview !== true) auditOwner(req,
+    data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
   res.status(result.error ? 400 : 200).json(result);
 });
 app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (req,res) => {
