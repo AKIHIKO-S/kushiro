@@ -99,6 +99,27 @@ test("③ 統合済みの選手は出ない", () => {
   assert.equal(pp.listPlayers({ q: "統合 先" }).total, 1);
 });
 
+test("大会名と氏名・所属・かなを組み合わせて公開済みの出場選手だけを探す", () => {
+  const matches = q => pp.listPlayers({ tournament: "２０２６年度 検証新人", ...q });
+  assert.equal(matches({}).total, 4);
+  assert.equal(matches({ q: "本 人太郎" }).total, 1);
+  assert.equal(matches({ q: "ﾋﾐﾂ ﾌﾘｶﾞﾅ" }).total, 4);
+  assert.equal(matches({ q: "該当なし" }).total, 0);
+  db.updateTournament(T.id, { public_view_enabled: false });
+  try {
+    assert.deepEqual(matches({}), pp.listPlayers({ tournament: "存在しない大会" }));
+    assert.equal(pp.listPlayers({ q: "本人太郎" }).items[0].wins, 0);
+  } finally { db.updateTournament(T.id, { public_view_enabled: true }); }
+});
+
+test("性別未設定を男子として数えない", () => {
+  const fake = PP.create({ ...db, getPlayers: () => [
+    {id:"a", name:"検証甲", gender:"male"}, {id:"b", name:"検証乙", gender:"female"}, {id:"c", name:"検証丙", gender:""}],
+    getPlayer: () => null });
+  assert.deepEqual(fake.listPlayers({}).counts, {male:1, female:1, unknown:1});
+  assert.equal(fake.listPlayers({ gender:"male" }).total, 1);
+});
+
 test("④⑤ 選手ページ: 棄権・不戦勝・相手の所属・年度つき大会名・年度別成績。pid は内部IDに戻せない", () => {
   const me = pp.listPlayers({ q: "本人 太郎" }).items[0];
   assert.notEqual(me.pid, A.id);

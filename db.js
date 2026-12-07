@@ -1351,10 +1351,20 @@ const stmts = {
 // 検索語の正規化(2026-07-17): 全半角(NFKC)・カタカナ→ひらがな・空白除去・小文字化。
 // 「サトウ」「ｻﾄｳ」「さとう」「佐藤」のどれで打っても同じ選手に当たるようにする。
 // admin(/api/players)と viewer(/api/public/players)の両方が getPlayers を通るため挙動が統一される。
-function _searchNorm(s) {
-  return String(s || "").normalize("NFKC").toLowerCase()
-    .replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60))
-    .replace(/[\s　]/g, "");
+const _searchNorm = require("./public/shared/player-search");
+
+// 公開判定済みの大会だけを対象に、完了試合の選手をまとめて抽出する。
+function completedPlayerIdsForTournaments(ids) {
+  if (!ids.length) return new Set();
+  const rows = sqlite.prepare(`SELECT m.winner_id, m.loser_id,
+    CASE WHEN COALESCE(m.is_walkover,0)=0 THEN a.partner_player_id END AS partner1,
+    CASE WHEN COALESCE(m.is_walkover,0)=0 THEN b.partner_player_id END AS partner2
+    FROM matches m
+    LEFT JOIN entrants a ON a.id=m.player1_entrant_id
+    LEFT JOIN entrants b ON b.id=m.player2_entrant_id
+    WHERE m.tournament_id IN (SELECT value FROM json_each(?))
+      AND m.status='completed' AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')`).all(JSON.stringify(ids));
+  return new Set(rows.flatMap(r => [r.winner_id, r.loser_id, r.partner1, r.partner2]).filter(Boolean));
 }
 
 // 出場回数の自動集計(試合由来): 各選手が対戦した大会の異なり数を一括で返す(2026-07-18)。
@@ -2155,7 +2165,7 @@ function deletePlayer(id) {
   if (sqlite.prepare("SELECT 1 FROM players WHERE merged_into = ? LIMIT 1").get(id)) {
     return { error: "この選手には統合済みの旧IDがあります。先にマージを取り消してください" };
   }
-  stmts.deletePlayer.run(id);
+  if (!stmts.deletePlayer.run(id).changes) return { error: "選手が見つかりません。一覧を再読み込みしてください" };
   return { ok: true };
 }
 function deleteAllPlayers() { stmts.deleteAllPlayers.run(); }
@@ -16189,7 +16199,7 @@ module.exports = {
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
   getAllBest8,
-  getPlayers, getPlayer, createPlayer, updatePlayer, deletePlayer, deleteAllPlayers,
+  getPlayers, getPlayer, createPlayer, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments,
   mergePlayers, unmergePlayers, listPlayerMerges, resolvePlayerId, findDuplicatePlayerCandidates,
   // 所属履歴 (#298)
   listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,

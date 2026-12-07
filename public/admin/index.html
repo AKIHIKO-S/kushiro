@@ -114,6 +114,17 @@
  }
 
  /* ─── 選手DB スタイリッシュカード ─── */
+ .player-filters {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;margin:6px 0}
+ .player-filters .input {min-width:0;width:100%}
+ .player-tools {margin:4px 0 12px}
+ .player-tools summary {cursor:pointer;padding:10px 0;font-weight:600}
+ #tab-players .card-head {flex-wrap:wrap}
+ @media(max-width:560px){
+   .player-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+   .player-filters input {grid-column:1/-1}
+ }
+ button.pdb-acc-head {width:100%;font:inherit;text-align:left;color:inherit;border:0}
+ button.pdb-acc-head:focus-visible {outline:3px solid #235a8d;outline-offset:-3px}
  .pdb-acc {
    background: #fff;
    border: 1px solid var(--border);
@@ -197,7 +208,7 @@
  .pdb-card .pdb-name {
    font-weight: 700; font-size: 14px;
    line-height: 1.2;
-   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+   white-space:normal; overflow-wrap:anywhere;
  }
  .pdb-card .pdb-furi {
    font-size: 10px; color: var(--sub);
@@ -205,9 +216,9 @@
    letter-spacing: 0.05em; margin-top: 1px;
  }
  .pdb-card .pdb-meta {
-   font-size: 11px; color: var(--ink-700);
+   font-size: 13px; color: var(--ink-700);
    margin-top: 4px;
-   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+   white-space:normal; overflow-wrap:anywhere;
  }
  .pdb-card .pdb-meta .pdb-branch {
    display: inline-block;
@@ -1551,8 +1562,22 @@ html body .toast { z-index: 100001; }
  <div class="card">
  <div class="card-head">
  <div class="card-title">選手データベース</div>
- <div class="flex gap-2">
- <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
+ <a href="/viewer#search" target="_blank" rel="noopener">一般公開の見え方を確認</a>
+ </div>
+ <label for="pSearch"><strong>選手を探す</strong></label>
+ <div class="player-filters">
+ <input type="search" class="input" id="pSearch" placeholder="選手番号・氏名・ふりがな・所属" oninput="A.renderPlayers()">
+ <select class="input" id="pGender" aria-label="性別で絞り込む" onchange="A.renderPlayers()">
+ <option value="all">全性別</option><option value="male">男子</option><option value="female">女子</option>
+ </select>
+ <select class="input" id="pView" aria-label="選手の並べ方" onchange="A.renderPlayers()">
+ <option value="accordion">ふりがな順</option><option value="branch">支部別</option><option value="gender">男女別</option>
+ <option value="team">所属チーム別</option><option value="category">カテゴリ別</option>
+ <option value="rating">レート順</option><option value="flat">フラット一覧</option>
+ </select>
+ </div>
+ <details class="player-tools"><summary>台帳の整備</summary>
+ <div class="flex gap-2" style="flex-wrap:wrap">
  <button class="btn btn-sm btn-ghost" onclick="A.openTidyDialog()" title="所属(学校名)からカテゴリを判定し、支部名を正規化。変更内容をプレビューで確認してから一括適用します">支部・カテゴリを整える</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openInferDialog()" title="空欄の支部を同じ所属の選手から、空欄のふりがなを名字辞書から推測して補完(プレビュー確認あり)">空欄を推測で補完</button>
  <button class="btn btn-sm btn-ghost" onclick="ParticipationUI.open()" title="大会に参加した記録の取り込み・取り消し・年度の集計(試合や戦績には影響しません)">年度の参加記録</button>
@@ -1561,26 +1586,8 @@ html body .toast { z-index: 100001; }
  <button class="btn btn-sm btn-ghost" onclick="A.openRenameTeamDialog()" title="所属名の表記ゆれを一括で統一(例: 鳥取中学 → 鳥取中学校)。対象件数を確認してから適用します">所属名を統一</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openBulkRenameTeamsDialog()" title="変更前・変更後の一覧(CSV/Excel)を読み込み、所属名をまとめて統一します(オーナーのみ)。内容を確認してから適用します">所属名を一覧で一括統一</button>
  <button class="btn btn-sm btn-ghost" onclick="A.openMergeDialog()" title="氏名・ふりがなが近い重複選手を検出して1人に結合(戦績も統合)">重複の結合</button>
- <button class="btn btn-sm" onclick="A.newPlayer()">+ 新規選手</button>
- </div>
- </div>
- <div class="flex gap-2 mb-3" style="flex-wrap:wrap">
- <input type="text" class="input" id="pSearch" aria-label="選手番号・氏名・所属で選手を探す" placeholder="選手番号・氏名・所属を検索" oninput="A.renderPlayers()" style="flex:1;min-width:200px">
- <select class="input" id="pGender" style="width:120px" onchange="A.renderPlayers()">
- <option value="all">全性別</option>
- <option value="male">男子</option>
- <option value="female">女子</option>
- </select>
- <select class="input" id="pView" style="width:160px" onchange="A.renderPlayers()">
- <option value="accordion">ふりがな順</option>
- <option value="branch">支部別</option>
- <option value="gender">男女別</option>
- <option value="team">所属チーム別</option>
- <option value="category">カテゴリ別</option>
- <option value="rating">レート順</option>
- <option value="flat">フラット一覧</option>
- </select>
- </div>
+ <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
+ </div></details>
  <div id="playerList"></div>
  </div>
  </div>
@@ -1644,7 +1651,8 @@ html body .toast { z-index: 100001; }
 <script src="/shared/submission-editor.js"></script>
 <script src="/admin/session-guard.js?v=20261203h"></script>
 <script src="/admin/login-security.js?v=20261204a"></script>
-<script src="/admin/entry-desk.js?v=20261204a"></script>
+<script src="/shared/player-search.js"></script>
+<script src="/admin/entry-desk.js?v=20261207p"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -8261,17 +8269,14 @@ const A = {
  renderPlayers() {
  const el = document.getElementById("playerList");
  clear(el);
- const q = (document.getElementById("pSearch")?.value || "").trim().toLowerCase();
+ const q = normalizePlayerSearch(document.getElementById("pSearch")?.value);
  const g = document.getElementById("pGender")?.value || "all";
  const view = document.getElementById("pView")?.value || "accordion";
 
  let list = [...A.state.players];
  if (q) list = list.filter(p =>
- (p.name || "").toLowerCase().includes(q) ||
-  (p.player_no || "") === q.normalize("NFKC") ||
- (p.furigana || "").includes(q) ||
- (p.team || "").toLowerCase().includes(q) ||
- (p.branch || "").toLowerCase().includes(q));
+ String(p.player_no || "") === q ||
+ [p.name, p.furigana, p.team, p.branch].some(v => normalizePlayerSearch(v).includes(q)));
  if (g !== "all") list = list.filter(p => p.gender === g);
 
  // 既定はふりがな順で安定ソート。レート順ビューはレート降順(同点・未算出はふりがな順)。
@@ -8289,7 +8294,9 @@ const A = {
  }
 
  // ヒーロー件数バナー (閲覧ビューと統一)
- const males = list.filter(p => p.gender !== "female").length;
+ const males = list.filter(p => p.gender === "male").length;
+ const females = list.filter(p => p.gender === "female").length;
+ const unknown = list.length - males - females;
  // 数え上げの動きはやめ、最初から最終の人数を出す(内訳と同時に読めるように)
  const heroNum = h("span", { className: "pdb-total-num" }, String(list.length));
  el.appendChild(h("div", { className: "pdb-total pdb-hero" },
@@ -8298,12 +8305,12 @@ const A = {
      const pushN = A.state.pushPlayers ? list.filter(p => A.state.pushPlayers.has(p.id)).length : 0;
      return h("div", { className: "pdb-total-side" },
        h("div", { className: "pdb-total-lbl" }, (q || g !== "all") ? "絞込み結果" : "登録選手数"),
-       h("div", { className: "pdb-total-sub" }, `男子 ${males} ・ 女子 ${list.length - males}`),
+       h("div", { className: "pdb-total-sub" }, `男子 ${males} ・ 女子 ${females}` + (unknown ? ` ・ 未設定 ${unknown}` : "")),
        pushN ? h("div", { className: "pdb-total-sub", style: { color: "#166534", fontWeight: 700 } }, `通知ON ${pushN}名（呼出が届く）`) : null);
    })()));
 
  const renderPlayerCard = (p) => {
- const gClass = p.gender === "female" ? "female" : "male";
+ const gClass = p.gender === "female" || p.gender === "male" ? p.gender : "";
  const wins = p.match_wins || 0;
  const losses = p.match_losses || 0;
  const total = wins + losses;
@@ -8355,7 +8362,6 @@ const A = {
  h("div", { className: "pdb-actions",
  onClick: (e) => e.stopPropagation() },
  h("button", { onClick: () => A.editPlayer(p), title: "編集" }, "編集"),
- h("button", { onClick: () => A.deletePlayer(p.id), title: "削除" }, "削除"),
  ),
  );
  };
@@ -8363,7 +8369,8 @@ const A = {
  // アコーディオン1ブロックを生成 (team/category/branch/gender/かな行 で共用)
  const pdbAcc = (openCls, numEl, label, players, headStyle) => {
  const acc = h("div", { className: "pdb-acc" + openCls });
- const head = h("div", { className: "pdb-acc-head", style: headStyle, onClick: () => acc.classList.toggle("open") },
+ const head = h("button", { type: "button", className: "pdb-acc-head", style: headStyle, "aria-expanded": String(!!openCls),
+ onClick: e => e.currentTarget.setAttribute("aria-expanded", String(acc.classList.toggle("open"))) },
  numEl, h("div", { className: "pdb-row-label" }, label),
  h("div", { className: "pdb-row-count" }, players.length + "名"));
  const body = h("div", { className: "pdb-acc-body" });
@@ -8445,14 +8452,14 @@ const A = {
 
  if (view === "gender") {
    // 男女別
-   const byG = { male: [], female: [] };
-   list.forEach(p => { (p.gender === "female" ? byG.female : byG.male).push(p); });
-   [["male", "男子"], ["female", "女子"]].forEach(([k, label], idx) => {
+   const byG = { male: [], female: [], unknown: [] };
+   list.forEach(p => byG[p.gender === "male" || p.gender === "female" ? p.gender : "unknown"].push(p));
+   [["male", "男子"], ["female", "女子"], ["unknown", "未設定"]].filter(([k]) => byG[k].length).forEach(([k, label], idx) => {
      const players = byG[k]; if (!players.length) return;
      players.sort((a, b) => (b.appearances || 0) - (a.appearances || 0)
        || (a.furigana || "").localeCompare(b.furigana || "", "ja"));
      pdbAcc(idx === 0 ? " open" : "", h("div", { className: "pdb-row-num", style: { fontSize: "15px",
-       background: k === "female" ? "#fce7f3" : "#dbeafe", color: k === "female" ? "#db2777" : "#2563eb" } }, k === "female" ? "女" : "男"), label, players);
+       background: k === "unknown" ? "#eee" : k === "female" ? "#fce7f3" : "#dbeafe", color: k === "unknown" ? "#444" : k === "female" ? "#9d174d" : "#174899" } }, label.charAt(0)), label, players);
    });
    return;
  }
@@ -8464,7 +8471,7 @@ const A = {
    const r = A._kanaRow(p.furigana || A._initials(p.name));
    (grouped[r] = grouped[r] || []).push(p);
  });
- rows.forEach((r, idx) => {
+ rows.filter(r => grouped[r]?.length).forEach((r, idx) => {
    const players = grouped[r];
    if (!players || !players.length) return;
    pdbAcc(idx === 0 || q ? " open" : "", h("div", { className: "pdb-row-num" }, r.charAt(0)), r, players);
@@ -9134,6 +9141,7 @@ const A = {
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "性別"),
  h("select", { className: "input", id: "plGender" },
+ h("option", { value: "", selected: !["male","female"].includes(p.gender) ? "" : null }, "未設定"),
  h("option", { value: "male", selected: p.gender === "male" ? "" : null }, "男子"),
  h("option", { value: "female", selected: p.gender === "female" ? "" : null }, "女子"),
  )),
@@ -9350,12 +9358,29 @@ const A = {
  document.querySelector(".modal-bg")?.remove();
  await A.reload();
  } }, "保存");
+ if (!isNew) {
+   const message = h("p", { role: "alert" });
+   body.appendChild(h("details", { className: "player-tools" }, h("summary", {}, "選手の削除"),
+     h("button", { type: "button", className: "btn btn-ghost", onClick: e => A.deletePlayer(p, e.currentTarget, message) }, "この選手を削除"), message));
+ }
  openModal(isNew ? "+ 新規選手" : "選手編集", body, foot, { size: "lg" });
  },
 
- async deletePlayer(id) {
- if (!confirm("この選手を削除しますか？")) return;
- await api.del("/api/players/" + id);
+ async deletePlayer(p, button, message) {
+ if (!confirm(p.name + (p.player_no ? "（選手番号 " + p.player_no + "）" : "") + "を削除しますか？")) return;
+ button.disabled = true;
+ message.textContent = "";
+ try {
+   const result = await api.del("/api/players/" + encodeURIComponent(p.id));
+   if (result?.ok !== true || result.error) {
+     message.textContent = result?.error || "削除を確認できませんでした。一覧を再読み込みして確認してください。";
+     return;
+   }
+ } catch {
+   message.textContent = "通信できず、削除結果を確認できませんでした。一覧を再読み込みして確認してください。";
+   return;
+ } finally { button.disabled = false; }
+ button.closest(".modal-bg")?.remove();
  toast("削除しました", "ok");
  await A.reload();
  },

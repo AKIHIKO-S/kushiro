@@ -89,7 +89,8 @@
          h("a", { href: "#more", "aria-current": active === "more" ? "page" : null }, "その他")]
       : [h("a", { href: "#list", "aria-current": active === "list" ? "page" : null }, "大会"),
          h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付"),
-         h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計")];
+         h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計"),
+         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB")];
     return h("header", { class: "ed-top" },
       h("a", { class: "ed-top__brand", href: "#list" },
         h("img", { class: "ed-top__logo", src: "/shared/assets/ktta-logo-256.png", alt: "" }),
@@ -417,7 +418,7 @@
   function hide(type) {
     doc.documentElement.classList.remove("desk-on");
     S.view = "";
-    if (isFull()) {
+    if (isFull() || type === "players") {
       // 大会運営モード(ベータ版): 既存の画面(進行・選手DB・監督)も、上は新しいヘッダー(協会サイト調)に揃える
       if (S.backBar) { S.backBar.remove(); S.backBar = null; }
       ensureRoot();
@@ -1044,7 +1045,7 @@
       if (last) showDesk(last); else showList();
       return true;
     }
-    hide();
+    hide(type);
     return false;
   }
 

@@ -1429,6 +1429,21 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 .pp-note { font-size:13px; color:var(--tc-ink3, #777); margin:10px 0 0; }
 .pp-mates { display:flex; flex-wrap:wrap; gap:8px; }
 .pp-mates a { display:inline-flex; align-items:center; min-height:44px; padding:0 14px; border:1px solid var(--tc-line, #d8d6d0); border-radius:999px; background:#fff; color:inherit; text-decoration:none; font-size:15px; }
+#tab-search, #tab-player { --tc-ink3:#555b64; }
+#tab-search button.pdb-acc-head { width:100%;border:0;text-align:left;font:inherit;color:inherit; }
+#tab-search button.pdb-acc-head:focus-visible { outline:3px solid #235a8d;outline-offset:-3px; }
+#tab-search .vp-stat .k, #tab-search .vp-tag, #tab-search .vp-stat .v.none,
+#tab-search .vp-team, #tab-search .vp-norec, #tab-player .pm-opp-label,
+#tab-player .pm-opp-team, #tab-player .pm-opp-ev { font-size:13px;line-height:1.5; }
+#tab-search .vp-team, #tab-player .pm-opp-name, #tab-player .pm-opp-team { white-space:normal;overflow-wrap:anywhere; }
+#tab-player .pm-opp { min-width:0; }
+#searchBar .search-bar-in { display:grid;grid-template-columns:2fr 2fr minmax(6em,1fr) minmax(7em,1fr); }
+#searchBar .search-bar-in > * { min-width:0;width:100% !important; }
+@media(max-width:700px){
+  #searchBar .search-bar-in { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #searchBar .search-input, #searchBar select { font-size:16px; }
+  #searchInput, #searchTournament { grid-column:1/-1; }
+}
 </style>
 </head>
 <body class="menu-lite">
@@ -1476,13 +1491,14 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 <!-- 検索バー（選手検索タブでのみ表示） -->
 <div class="search-bar hidden" id="searchBar">
  <div class="search-bar-in">
- <input type="text" class="search-input" id="searchInput" placeholder="選手名・ふりがな・所属で検索…">
- <select id="searchGender" class="input" style="width:100px">
+ <input type="search" class="search-input" id="searchInput" aria-label="選手名・ふりがな・所属で検索" placeholder="選手名・ふりがな・所属">
+ <input type="search" class="search-input" id="searchTournament" aria-label="大会から探す" placeholder="大会から探す（大会名）">
+ <select id="searchGender" class="input" aria-label="性別で絞り込む">
  <option value="all">全性別</option>
  <option value="male">男子</option>
  <option value="female">女子</option>
  </select>
- <select id="searchCat" class="input" style="width:110px">
+ <select id="searchCat" class="input" aria-label="カテゴリで絞り込む">
  <option value="all">全カテゴリ</option>
  <option value="general">一般</option>
  <option value="high">高校</option>
@@ -1516,9 +1532,8 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
  <div class="pdb-masthead">
    <div class="k">KUSHIRO TABLE TENNIS · 選手名鑑</div>
    <h2><span class="crane"></span>選手名鑑</h2>
-   <div class="s">釧路卓球協会 登録選手データベース</div>
+   <div id="searchStatus" class="s" role="status"></div>
  </div>
- <div id="searchStatus" class="text-sub text-sm mb-2" style="padding:0 4px"></div>
  <div id="playerList" class="player-list"></div>
  </div>
 
@@ -1621,10 +1636,12 @@ const V = {
  // 検索入力
  const si = document.getElementById("searchInput");
  let timer;
- si.addEventListener("input", () => {
+ const scheduleSearch = () => {
  clearTimeout(timer);
  timer = setTimeout(() => V.doSearch(), 250);
- });
+ };
+ si.addEventListener("input", scheduleSearch);
+ document.getElementById("searchTournament").addEventListener("input", scheduleSearch);
  document.getElementById("searchGender").addEventListener("change", () => V.doSearch());
  document.getElementById("searchCat").addEventListener("change", () => V.doSearch());
 
@@ -2460,9 +2477,7 @@ const V = {
  },
 
  // ─── 選手検索 ────────────────────────────────
- async doSearch(more) {
- // 選手名鑑(旧デザイン)の一覧。データ元は安全な /api/pub/players(1回50人・連絡先や内部IDを含まない)。
- // 開いた直後に検索前から一覧を出す。「もっと見る」で次の50人を足す。
+ searchParams() {
  const q = document.getElementById("searchInput").value.trim();
  const g = document.getElementById("searchGender").value;
  const c = document.getElementById("searchCat").value;
@@ -2470,10 +2485,18 @@ const V = {
  const sort = { furigana: "kana", team: "school", branch: "branch", gender: "gender", category: "category" }[mode] || "kana";
  const params = { sort };
  if (q) params.q = q;
+ const tournament = document.getElementById("searchTournament").value.trim();
+ if (tournament) params.tournament = tournament;
  if (g !== "all") params.gender = g;
  if (c !== "all") params.category = c;
+ return params;
+ },
+
+ async doSearch(more) {
+ const params = V.searchParams();
  const sig = JSON.stringify(params);
  const pub = V.pub = V.pub || { page: 0, pages: 0, seq: 0 };
+ if (more && sig !== pub.sig) more = false;
  const page = more ? pub.page + 1 : 1;
  params.page = page;
  const seq = ++pub.seq;
@@ -2497,11 +2520,7 @@ const V = {
 
  // 名鑑タブを開いたとき: 同じ条件で読み込み済みなら、読み直さずに表示だけ戻す(詳細から戻ったとき「もっと見る」を失わない)
  ensureSearch() {
- const g = document.getElementById("searchGender").value, c = document.getElementById("searchCat").value;
- const q = document.getElementById("searchInput").value.trim();
- const mode = V.groupMode || "furigana";
- const sort = { furigana: "kana", team: "school", branch: "branch", gender: "gender", category: "category" }[mode] || "kana";
- const params = { sort }; if (q) params.q = q; if (g !== "all") params.gender = g; if (c !== "all") params.category = c;
+ const params = V.searchParams();
  if (V.pub && V.pub.loaded && V.pub.sig === JSON.stringify(params)) V.renderPlayerList();
  else V.doSearch();
  },
@@ -2540,17 +2559,6 @@ const V = {
  return s ? s.charAt(0) : "?";
  },
 
- // 数字カウントアップ (出場選手数のアニメーション)
- _countUp(el, target) {
- const dur = 650, t0 = performance.now();
- const step = (now) => {
-   const k = Math.min(1, (now - t0) / dur);
-   el.textContent = String(Math.round(target * (1 - Math.pow(1 - k, 3))));
-   if (k < 1) requestAnimationFrame(step);
- };
- requestAnimationFrame(step);
- },
-
  renderPlayerList() {
  const list = document.getElementById("playerList");
  const status = document.getElementById("searchStatus");
@@ -2567,24 +2575,20 @@ const V = {
  }
  if (pub.loading && !players.length) return note("読み込んでいます…");
  if (!players.length) {
-   return note("該当する選手が見つかりませんでした。姓と名の間の空白を外す・ひらがなで試すなど、表記を変えてお試しください。");
+   if (status) status.textContent = "検索結果 0名";
+   return note("該当する選手が見つかりませんでした。検索語を短くするか、絞り込み条件を外してください。");
  }
  list.style.display = "block";
  if (pub.preview) list.appendChild(h("div", { className: "pdb-preview", role: "status" }, "いまは非公開です。ログインしている運営だけに見えています(確認用)。"));
  const q = (document.getElementById("searchInput").value || "").trim();
  const g = (document.getElementById("searchGender") || {}).value;
  const c = (document.getElementById("searchCat") || {}).value;
- const filtered = !!q || (g && g !== "all") || (c && c !== "all");
+ const tournament = document.getElementById("searchTournament").value.trim();
+ const filtered = !!q || !!tournament || (g && g !== "all") || (c && c !== "all");
  const counts = pub.counts || { male: 0, female: 0 };
 
- // ヒーロー: 登録選手数 (カウントアップ)
- const heroNum = h("span", { className: "pdb-total-num" }, "0");
- list.appendChild(h("div", { className: "pdb-total pdb-hero" },
-   h("div", { className: "pdb-total-main" }, heroNum, h("span", { className: "pdb-total-unit" }, "名")),
-   h("div", { className: "pdb-total-side" },
-     h("div", { className: "pdb-total-lbl" }, filtered ? "検索結果" : "登録選手数"),
-     h("div", { className: "pdb-total-sub" }, `男子 ${counts.male} ・ 女子 ${counts.female}`))));
- V._countUp(heroNum, pub.total || players.length);
+ if (status) status.textContent = (filtered ? "検索結果 " : "登録選手 ") + pub.total + "名　" +
+   `男子 ${counts.male} ・ 女子 ${counts.female}` + (counts.unknown ? ` ・ 未設定 ${counts.unknown}` : "");
 
  // グループ切替 (ふりがな / 支部 / 男女 / 所属チーム / カテゴリ)。並びはサーバー側で決める
  V.groupMode = V.groupMode || "furigana";
@@ -2607,7 +2611,7 @@ const V = {
  ? h("span", { className: "v" }, String(winRate), h("span", { className: "pct-sign" }, "%"))
  : h("span", { className: "v none" }, "記録なし");
  const statsEl = noRecord
- ? h("div", { className: "vp-norec" }, "まだ試合記録がありません")
+ ? h("div", { className: "vp-norec" }, "公開されている試合記録はありません")
  : h("div", { className: "vp-stats" },
  h("div", { className: "vp-stat" }, h("span", { className: "v" }, String(app)), h("span", { className: "k" }, "出場")),
  h("div", { className: "vp-stat" }, h("span", { className: "v" }, String(wins)), h("span", { className: "k" }, "勝")),
@@ -2643,12 +2647,13 @@ const V = {
  players.forEach(p => { const k = keyOf(p); if (!idx.has(k)) { idx.set(k, groups.length); groups.push({ label: k, players: [] }); } groups[idx.get(k)].players.push(p); });
  if (V.groupMode === "branch") groups.forEach(grp => { const bc = TT.branchColor(grp.label); grp.accent = bc.fg; grp.badgeBg = bc.bg; grp.badgeFg = bc.fg; });
  const complete = pub.page >= pub.pages;
- if (!V._pubOpen) { V._pubOpen = new Set(); (q ? groups : groups.slice(0, 1)).forEach(grp => V._pubOpen.add(grp.label)); }
+ if (!V._pubOpen) { V._pubOpen = new Set(); (q || tournament ? groups : groups.slice(0, 1)).forEach(grp => V._pubOpen.add(grp.label)); }
  groups.forEach((grp) => {
    const acc = h("div", { className: "pdb-acc" + (V._pubOpen.has(grp.label) ? " open" : "") });
-   const head = h("div", { className: "pdb-acc-head",
+   const head = h("button", { type: "button", className: "pdb-acc-head", "aria-expanded": String(V._pubOpen.has(grp.label)),
      style: grp.accent ? { borderLeft: "6px solid " + grp.accent } : {},
-     onClick: () => { acc.classList.toggle("open"); if (acc.classList.contains("open")) V._pubOpen.add(grp.label); else V._pubOpen.delete(grp.label); } },
+     onClick: e => { const open = acc.classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open));
+       if (open) V._pubOpen.add(grp.label); else V._pubOpen.delete(grp.label); } },
      h("div", { className: "pdb-row-num", style: grp.badgeBg ? { background: grp.badgeBg, color: grp.badgeFg } : {} }, (grp.label || "").charAt(0)),
      h("div", { className: "pdb-row-label" }, grp.label),
      complete ? h("div", { className: "pdb-row-count" }, grp.players.length + "名") : null);
@@ -2718,8 +2723,8 @@ const V = {
      h("div", { className: "pg-hero-chips" },
        total ? h("span", { className: "pg-hero-chip" }, "通算 " + wins + "–" + losses) : null,
        p.appearances ? h("span", { className: "pg-hero-chip" }, "出場 " + p.appearances + " 大会") : null)),
-   V._winRateRing(winRate, total, gCls));
- head.style.background = TT.branchHeroBg(p.branch || p.team);
+   total ? V._winRateRing(winRate, total, gCls) : null);
+ head.style.background = "linear-gradient(rgba(0,0,0,.34),rgba(0,0,0,.34)), " + TT.branchHeroBg(p.branch || p.team);
  head.style.borderBottomColor = TT.branchGradient(p.branch || p.team).accent;
  const card = h("div", { className: "player-guide-card fi" }, head);
  el.appendChild(card);
@@ -2735,7 +2740,7 @@ const V = {
 
  // 勝敗の履歴(大会・種目ごと)
  el.appendChild(h("h3", { className: "pp-sec" }, "勝敗の履歴"));
- if (!(p.tournaments || []).length) el.appendChild(h("div", { className: "empty-state" }, "まだ試合記録がありません"));
+ if (!(p.tournaments || []).length) el.appendChild(h("div", { className: "empty-state" }, "公開されている試合記録はありません"));
  (p.tournaments || []).forEach(t => {
    el.appendChild(h("div", { className: "pp-tour" }, t.label, t.event ? h("span", { className: "pp-ev" }, " " + t.event) : null));
    t.rows.forEach(r => {
