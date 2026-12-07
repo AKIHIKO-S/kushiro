@@ -96,12 +96,11 @@ function createHistoricalReviewStore(dbPath, connection) {
   const matchesFor = sql.prepare(`SELECT id,event,round,round_order,winner_name,loser_name,winner_team,loser_team,
     winner_id,loser_id,historical_winner_partner_name,historical_loser_partner_name,is_walkover,result_source,review_by,review_note,played_at,status,
     historical_advancement_from,historical_winner_partner_id,historical_loser_partner_id,
-    player1_id,player2_id,winner_sets,loser_sets,review_state
+    player1_id,player2_id,winner_sets,loser_sets,review_state,next_match_id,player1_entrant_id,player2_entrant_id,
+    winner_rating_delta,loser_rating_delta
     FROM matches WHERE tournament_id=? AND event=? ORDER BY round_order,match_no,id`);
   const player = sql.prepare("SELECT id,name,merged_into FROM players WHERE id=?");
   const byNumber = sql.prepare("SELECT id,name,team,player_no FROM players WHERE player_no=? AND merged_into IS NULL");
-  const resultsOnly = sql.prepare(`SELECT CASE WHEN json_valid(state_json) THEN json_extract(state_json,'$.historical_results_only') END AS flag
-    FROM tournaments WHERE id=?`);
   const active = id => id && player.get(id)?.merged_into === null;
   const historic = m => ["historical_manual","historical_pdf"].includes(m.result_source);
   const ownRole = (m,side,partner=false) => ({
@@ -113,17 +112,47 @@ function createHistoricalReviewStore(dbPath, connection) {
     (status='completed' OR (status='void' AND review_state='recheck')) AND result_source IN ('historical_pdf','historical_manual')`);
   const sides = ["winner","loser"];
   const playerNumber = sql.prepare("SELECT player_no FROM players WHERE id=?");
-  const canEdit = m => m && !m.next_match_id && !m.player1_entrant_id && !m.player2_entrant_id &&
-    !m.winner_rating_delta && !m.loser_rating_delta && !m.is_league && !m.is_league_match &&
-    !/(?:団体|総当たり|リーグ戦)/u.test(m.event);
+  const individual = m => !/(?:団体|総当たり|リーグ戦)/u.test(m.event) && !/(?:予選リーグ|決勝リーグ|総当たり|リーグ第)/u.test(m.round);
+  const canEdit = m => m && individual(m) && !m.next_match_id && !m.player1_entrant_id && !m.player2_entrant_id &&
+    !m.winner_rating_delta && !m.loser_rating_delta;
   const viewSide = s => s.map(p=>p?.name).filter(Boolean).join("・");
+  const isDoubles = m => /ダブルス|混合複|ミックス|複(?:の部|$)/u.test(m.event) ||
+    sides.some(side=>ownRole(m,side,true).name || ownRole(m,side,true).id);
+  const rolesOf = (m,side) => [ownRole(m,side),...(isDoubles(m)?[ownRole(m,side,true)]:[])];
+  const sideMatchesSlot = (m,side,s) => matchKey(m,side)===slotKey(s) &&
+    ownRole(m,side).name===s.name && ownRole(m,side,true).name===(s.partner_name || "");
+  const missingIdentity = m => {
+    if (!historic(m) || !individual(m)) return false;
+    const ids=sides.flatMap(side=>rolesOf(m,side).map(p=>p.id));
+    return !ids.every(active) || ids.length!==new Set(ids).size;
+  };
+
+  function matchPositions(m, w, l) {
+    const hints = new Set();
+    const pair = [w,l];
+    for (let i=0;i<2;i++) {
+      const id=m[`player${i+1}_id`], name=m[`player${i+1}_name`];
+      const fromId=pair.map(p=>!!id && p.id===id);
+      const fromName=pair.map((p,j)=>!!name && [p.name,viewSide(rolesOf(m,sides[j]))].includes(name));
+      if (fromId[0]!==fromId[1] && fromName[0]!==fromName[1] && fromId[0]!==fromName[0]) return null;
+      const fits=fromId.some(Boolean)?fromId:fromName;
+      if (fits[0]!==fits[1]) hints.add(fits[0]?i:1-i);
+    }
+    if (hints.size>1) return null;
+    if (!hints.size && (m.player1_id || m.player2_id)) return null;
+    // 位置の記録がない原本では、勝敗側のIDだけを補う。スコアの向きは推定しない。
+    if (!hints.size) return -1;
+    const winnerIndex=[...hints][0], pos=winnerIndex===0?[w,l]:[l,w];
+    if (pos.some((p,i)=>m[`player${i+1}_id`] && p.id && m[`player${i+1}_id`]!==p.id)) return null;
+    return winnerIndex;
+  }
 
   function getMatchReview(tid,event,id) {
     const m=reviewMatch.get(id,tid,event);
     if (!canEdit(m)) return error("この画面から照合・訂正できる試合ではありません");
     return {id,round:m.round,review_state:m.review_state,public:!!m.public_player_history,
-      sides:Object.fromEntries(sides.map(side=>[side,[ownRole(m,side),ownRole(m,side,true)].filter(p=>p.name || p.id)
-        .map(p=>({...p,number:p.id ? playerNumber.get(p.id)?.player_no || "" : ""}))]))};
+      sides:Object.fromEntries(sides.map(side=>[side,rolesOf(m,side)
+        .map(p=>({...p,number:active(p.id) ? playerNumber.get(p.id)?.player_no || "" : ""}))]))};
   }
 
   function saveMatchReview(tid,event,id,data,actor,recordOp,newPlayer) {
@@ -137,13 +166,14 @@ function createHistoricalReviewStore(dbPath, connection) {
       const additions=[];
       const next={};
       for (const side of sides) {
-        const orig=[ownRole(m,side),ownRole(m,side,true)];
-        if (!orig[0].name || /^(?:BYE|不明|未定)$/iu.test(orig[0].name)) return error("原本の対戦相手を確認できる試合だけを訂正できます");
+        const orig=rolesOf(m,side);
         const players=[];
         for (const [index,old] of orig.entries()) {
-          if (!old.name && !old.id) continue;
           const field=input[side]?.[index] || {};
           const number=String(field.number || "").trim();
+          if (!active(old.id) && (!old.name || /^(?:BYE|不明|未定)$/iu.test(old.name)) && field.replace!==true) {
+            return error("氏名が不明な対戦者・相方は、原本を確認して「選手を訂正」から指定してください");
+          }
           if (field.create===true) {
             if (!newPlayer || old.id || number || field.replace===true || flip || m.status!=="completed") {
               return error("新規登録は、登録済み試合の空欄の選手IDを補うときに利用できます");
@@ -152,7 +182,7 @@ function createHistoricalReviewStore(dbPath, connection) {
             const team=teams.length>1 ? String(field.new_team || "") : teams[0] || "";
             if (teams.length>1 && !teams.includes(team)) return error("候補から当時の所属を選んでください");
             const check=newPlayer.validate(old.name,team);
-            if (check.error) return check;
+            if (check.error) return {...check,side,index};
             if (additions.some(p=>p.new_profile.key===check.key)) return error("同じ氏名を複数の位置に新規登録できません");
             const plannedPerson={...old,id:`new:${side}:${index}`,new_profile:check};
             players.push(plannedPerson);
@@ -178,6 +208,9 @@ function createHistoricalReviewStore(dbPath, connection) {
         next[side]=players;
       }
       const ids=[...next.winner,...next.loser].map(p=>p.id).filter(Boolean);
+      if (sides.some(side=>next[side].some(p=>!p.new_profile && !active(p.id)))) {
+        return error(isDoubles(m)?"両ペア4人の選手IDを照合、または新規登録してください":"両選手のIDを照合、または新規登録してください");
+      }
       if (ids.length!==new Set(ids).size) return error("同じ選手IDを複数の位置に指定できません");
       const outcome=flip || replaced || m.status==="void";
       if (outcome && additions.length) return error("勝敗や対戦者の訂正と、選手の新規登録は別々に保存してください");
@@ -234,16 +267,24 @@ function createHistoricalReviewStore(dbPath, connection) {
           holds.push(raw);holdIds.add(row.id);
         }
       }
-      const secondWinner=(m.winner_id && m.winner_id===m.player2_id) ||
-        (m.loser_id && m.loser_id===m.player1_id) || (!m.player1_id && m.player1_name===m.loser_name && m.player1_name!==m.winner_name);
-      const pos1=!outcome && secondWinner ? l : w, pos2=pos1===w ? l : w;
-      if (!outcome && [[m.player1_id,pos1[0].id],[m.player2_id,pos2[0].id]].some(([old,newId])=>old && newId && old!==newId)) {
+      const positions=outcome ? null : matchPositions(m,w[0],l[0]);
+      if (!outcome && positions===null) {
         return error("登録済みの対戦位置と選手IDが矛盾します。対戦者の訂正として原本を確認してください");
+      }
+      const slotLinks=[];
+      const sourceSlots=!outcome ? slotsFor.all(tid,event) : [];
+      for (const [side, people] of [["winner",w],["loser",l]]) {
+        const slot=sourceSlots.find(s=>sideMatchesSlot(m,side,s));
+        if (!slot) continue;
+        if ([slot.player_id,slot.partner_player_id].some((id,i)=>id && id!==people[i]?.id)) {
+          return error("出場枠台帳の選手IDと異なります。原本で選手を確認してください");
+        }
+        if (slot.player_id!==people[0].id || slot.partner_player_id!==(people[1]?.id || null)) slotLinks.push({slot,people});
       }
       const planned={winner:viewSide(w),loser:viewSide(l),winner_players:w,loser_players:l,
         outcome,was_public:!!m.public_player_history,games:ws>ls?[ws,ls]:null,
         holds:holds.map(r=>({round:r.round,winner:viewSide(sideOf(r,"winner")),loser:viewSide(sideOf(r,"loser"))}))};
-      const token=crypto.createHash("sha256").update(JSON.stringify([m,holds,planned])).digest("hex");
+      const token=crypto.createHash("sha256").update(JSON.stringify([m,holds,planned,slotLinks])).digest("hex");
       if (data.preview===true) return {...planned,token};
       if (data.token!==token || data.attested!==true || (holds.length && data.accept_holds!==true)) {
         return error("原本と訂正内容を確認してから保存してください。内容が変わった場合は確認をやり直してください");
@@ -254,6 +295,8 @@ function createHistoricalReviewStore(dbPath, connection) {
         return {name:saved.name,number:saved.player_no};
       });
       const teams=p=>[...new Set(p.map(x=>x.team).filter(Boolean))].join(" / ");
+      const idsAtPosition=outcome || positions===0 ? [w[0].id,l[0].id]
+        : positions===1 ? [l[0].id,w[0].id] : [m.player1_id,m.player2_id];
       sql.prepare(`UPDATE matches SET winner_name=?,winner_team=?,winner_id=?,historical_winner_partner_name=?,historical_winner_partner_id=?,
         loser_name=?,loser_team=?,loser_id=?,historical_loser_partner_name=?,historical_loser_partner_id=?,
         player1_id=?,player2_id=?,player1_name=?,player2_name=?,player1_team=?,player2_team=?,
@@ -261,10 +304,10 @@ function createHistoricalReviewStore(dbPath, connection) {
         public_player_history=?,historical_advancement_from=? WHERE id=?`).run(
         w[0].name,teams(w),w[0].id,w[1]?.name || "",w[1]?.id || null,
         l[0].name,teams(l),l[0].id,l[1]?.name || "",l[1]?.id || null,
-        pos1[0].id || (!outcome?m.player1_id:null),pos2[0].id || (!outcome?m.player2_id:null),
-        outcome?pos1[0].name:m.player1_name,outcome?pos2[0].name:m.player2_name,
-        outcome?teams(pos1):m.player1_team,outcome?teams(pos2):m.player2_team,ws,ls,outcome?"[]":m.sets_json,
+        ...idsAtPosition,outcome?w[0].name:m.player1_name,outcome?l[0].name:m.player2_name,
+        outcome?teams(w):m.player1_team,outcome?teams(l):m.player2_team,ws,ls,outcome?"[]":m.sets_json,
         outcome?"confirmed":m.review_state,actor,outcome?0:m.public_player_history,outcome?null:m.historical_advancement_from,id);
+      for (const {slot,people} of slotLinks) updateSlotIdentity(slot,people[0].id,people[1]?.id || null,slot.evidence,actor);
       const hold=sql.prepare(`UPDATE matches SET status='void',review_state='recheck',public_player_history=0,
         review_by=?,review_at=datetime('now') WHERE id=?`);
       for (const row of holds) hold.run(actor,row.id);
@@ -289,13 +332,15 @@ function createHistoricalReviewStore(dbPath, connection) {
     if (!event || event.length > 100) return error("種目を指定してください");
     const slots = slotsFor.all(tid, event);
     const allMatches = matchesFor.all(tid, event);
-    const matches = allMatches.filter(m => m.status === "completed");
-    const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck");
+    const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m)});
+    const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
+    const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
+    const identityMatches=matches.filter(m=>m.identity_pending).length;
     if (!slots.length) {
       const archived = matches.filter(m=>["historical_pdf","historical_manual"].includes(m.result_source));
       if (!archived.length && !recheck.length) return error("この種目の出場枠台帳は未登録です");
       return {tournament:t,event,has_roster:false,slots:[],matches:archived,pending:[],candidates:[],voided:[],recheck,issues:[],
-        summary:{entrants:0,matches:archived.length,losses:0,absent:0,pending:0,champion:null,complete:false}};
+        summary:{entrants:0,matches:archived.length,losses:0,absent:0,pending:0,identity_slots:0,identity_matches:identityMatches,champion:null,complete:false}};
     }
     const roster = new Map(slots.map(s => [slotKey(s), s]));
     const losses = new Map();
@@ -317,13 +362,15 @@ function createHistoricalReviewStore(dbPath, connection) {
     const finals = matches.filter(m => m.round === "決勝");
     const champion = finals.length === 1 ? roster.get(matchKey(finals[0], "winner"))?.slot : null;
     if (finals.length > 1 || (finals.length === 1 && !champion)) issues.push("決勝の勝者を一意に確認できません");
+    const pairedEvent=isDoubles({event}) || slots.some(s=>s.partner_name);
     const reviewedSlots = slots.map(s => ({ ...s,
       wins: wins.get(s.slot) || 0,
-      identity_pending: !active(s.player_id) || (!!s.partner_name && !active(s.partner_player_id)),
+      identity_pending: !active(s.player_id) || (pairedEvent && (!s.partner_name || !active(s.partner_player_id))),
       result: losses.has(s.slot) ? "敗戦確認済" : s.slot === champion ? "優勝" : s.disposition === "absent" ? "欠場・取消" : "要確認",
       match_id: losses.get(s.slot) || null,
     }));
     const pending = reviewedSlots.filter(s => s.result === "要確認");
+    const identitySlots = reviewedSlots.filter(s=>s.identity_pending && s.result!=="欠場・取消").length;
     const bySlot = new Map(slots.map(s => [s.slot, slotKey(s)]));
     const registered = new Set(matches.concat(recheck).map(m => pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser"))));
     const withSlot = matches.map(m=>({...m,
@@ -347,8 +394,8 @@ function createHistoricalReviewStore(dbPath, connection) {
       voided: allMatches.filter(m => m.status === "void"), recheck, issues,
       summary: { entrants: slots.length, matches: matches.length, losses: losses.size,
         absent: reviewedSlots.filter(s => s.result === "欠場・取消").length,
-        pending: pending.length, champion: champion || null,
-        complete: pending.length === 0 && issues.length === 0 && candidates.length === 0 && !!champion },
+        pending: pending.length, identity_slots:identitySlots, identity_matches:identityMatches, champion: champion || null,
+        complete: !pending.length && !issues.length && !candidates.length && !recheck.length && !identitySlots && !identityMatches && !!champion },
     };
   }
 
@@ -391,7 +438,15 @@ function createHistoricalReviewStore(dbPath, connection) {
   }
 
   function getIdentitySlot(tid,event,number) {
-    return slotsFor.all(tid,event).find(s=>s.slot===Number(number));
+    const slot=slotsFor.all(tid,event).find(s=>s.slot===Number(number));
+    if (!slot) return null;
+    return {...slot, number:active(slot.player_id)?playerNumber.get(slot.player_id)?.player_no || "":"",
+      partner_number:active(slot.partner_player_id)?playerNumber.get(slot.partner_player_id)?.player_no || "":""};
+  }
+
+  function updateSlotIdentity(slot,first,partner,evidence,actor) {
+    sql.prepare(`UPDATE historical_review_slots SET player_id=?,partner_player_id=?,evidence=?,review_by=?,reviewed_at=datetime('now')
+      WHERE tournament_id=? AND event=? AND slot=?`).run(first,partner,evidence,actor,slot.tournament_id,slot.event,slot.slot);
   }
 
   function setIdentity(tid, event, data, actor) {
@@ -404,8 +459,8 @@ function createHistoricalReviewStore(dbPath, connection) {
       const ids = [first.id,partner?.id].filter(Boolean);
       const changes = [];
       for (const m of matchesFor.all(tid,event).filter(m=>m.status==="completed")) {
-        for (const [side,other,position] of [["winner","loser","player1_id"],["loser","winner","player2_id"]]) {
-          if (matchKey(m,side)!==slotKey(slot)) continue;
+        for (const [side,other] of [["winner","loser"],["loser","winner"]]) {
+          if (!sideMatchesSlot(m,side,slot)) continue;
           const own = side+"_id", pair = "historical_"+side+"_partner_id";
           const existing = [m[own],m[pair],slot.player_id,slot.partner_player_id];
           if (existing.some((id,i)=>id && id!==(i%2 ? partner?.id : first.id))) {
@@ -414,11 +469,16 @@ function createHistoricalReviewStore(dbPath, connection) {
           if ([m[other+"_id"],m["historical_"+other+"_partner_id"]].some(id=>ids.includes(id))) {
             return error("同じ試合の相手側に紐づく選手は選べません");
           }
-          // 過去結果の手入力では勝者が1枠目、敗者が2枠目。既存IDは上書きしない。
           if (m[own]===first.id && (!partner || m[pair]===partner.id)) continue;
-          if (m.result_source!=="historical_manual" || (m[position] && m[position]!==first.id)) {
-            return error("この枠の登録済み試合は、元の記録を確認してから照合してください");
+          const raw=reviewMatch.get(m.id,tid,event);
+          if (!canEdit(raw)) return error(`${m.round}に運営用の試合が含まれています。結果の管理画面で選手を確認してください`);
+          if (isDoubles(raw) && !partner) return error(`${m.round}の相方を確認できません。「ID未照合」から該当試合を開き、原本と照合してください`);
+          const people=sides.map(s=>s===side?{name:slot.name,id:first.id}:ownRole(raw,s));
+          const winnerIndex=matchPositions(raw,...people);
+          if (winnerIndex===null) {
+            return error(`${m.round}の対戦位置とIDが一致しません。「ID未照合」から該当試合を開き、原本と照合してください`);
           }
+          const position=winnerIndex===-1 ? null : side==="winner" ? winnerIndex : 1-winnerIndex;
           changes.push([m.id,own,pair,position]);
         }
       }
@@ -427,14 +487,13 @@ function createHistoricalReviewStore(dbPath, connection) {
         return { first: {name, team}, partner: partner ? {name:partner.name, team:partner.team} : null, matches:changes.length };
       }
       const evidence = String(data.evidence || "").trim().slice(0,400) || slot.evidence;
-      sql.prepare(`UPDATE historical_review_slots SET player_id=?,partner_player_id=?,evidence=?,review_by=?,reviewed_at=datetime('now')
-        WHERE tournament_id=? AND event=? AND slot=?`).run(first.id,partner?.id || null,evidence,actor,tid,event,slot.slot);
+      updateSlotIdentity(slot,first.id,partner?.id || null,evidence,actor);
       for (const [id,own,pair,position] of changes) {
-        sql.prepare(`UPDATE matches SET ${own}=?,${pair}=?,${position}=? WHERE id=?`)
-          .run(first.id,partner?.id || null,first.id,id);
+        sql.prepare(`UPDATE matches SET ${own}=?,${pair}=?${position===null?"":`,player${position+1}_id=?`} WHERE id=?`)
+          .run(first.id,partner?.id || null,...(position===null?[]:[first.id]),id);
       }
       return getLedger(tid,event);
-    })();
+    }).immediate();
   }
 
   function setDisposition(tid, event, slotNumber, data, actor) {
@@ -454,7 +513,7 @@ function createHistoricalReviewStore(dbPath, connection) {
     return getLedger(tid,event);
   }
 
-  function checkMatch(ledger, winner, loser, round, linkedOnly) {
+  function checkMatch(ledger, winner, loser, round) {
     if (!winner || !loser) return "出場枠が見つかりません";
     const order=ROUNDS.get(round), w=slotKey(winner), l=slotKey(loser);
     const matches=ledger.matches.map(m=>({round:m.round_order,w:matchKey(m,"winner"),l:matchKey(m,"loser")}));
@@ -463,12 +522,12 @@ function createHistoricalReviewStore(dbPath, connection) {
     if (winner.result === "欠場・取消") return "欠場・取消の選手を勝者にできません";
     if (matches.some(m=>m.round === order && (m.w===w || m.l===w || m.w===l))) return "同じ回戦で別の試合が登録済みです";
     if (round === "決勝" && matches.some(m=>m.round === order)) return "決勝はすでに登録済みです";
-    const isPair=!!(winner.partner_name || loser.partner_name);
+    const isPair=isDoubles({event:ledger.event}) || !!(winner.partner_name || loser.partner_name);
     const ids=[winner.player_id,winner.partner_player_id,loser.player_id,loser.partner_player_id];
     if (isPair && (!winner.partner_name || !loser.partner_name || !ids.every(active) || new Set(ids).size !== 4)) {
       return "両ペア4人を別々の選手IDに照合してください";
     }
-    if (!isPair && linkedOnly && (!active(winner.player_id) || !active(loser.player_id) || winner.player_id === loser.player_id)) {
+    if (!isPair && (!active(winner.player_id) || !active(loser.player_id) || winner.player_id === loser.player_id)) {
       return "両選手を別々の選手IDに照合してください";
     }
     if (matches.some(m=>(m.w===w && m.l===l) || (m.w===l && m.l===w))) return "同じ対戦が登録済みです";
@@ -498,7 +557,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       if (!winner || !loser || voided.has(pairKey(c.round,slotKey(winner),slotKey(loser)))) continue;
       if ([c.slot_a,c.slot_b].some(s=>roundSlots.get(`${c.round}:${s}`)!==1)) continue;
       const result=priorResult(c.source,winner.slot);
-      if (!result || checkMatch(projected,winner,loser,c.round,true)) continue;
+      if (!result || checkMatch(projected,winner,loser,c.round)) continue;
       // 後の未確定対戦に敗者が載る原本では、その場で敗者と断定しない。
       if (pending.some(r=>ROUNDS.get(r.round)>ROUNDS.get(c.round) && [r.slot_a,r.slot_b].includes(loser.slot))) continue;
       const spec={round:c.round,winner,loser,kind:"played",winnerSets:result.sets?.[0] ?? null,loserSets:result.sets?.[1] ?? null,
@@ -564,7 +623,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       }
       const winner = ledger.slots.find(s => s.slot === winnerSlot);
       const loser = ledger.slots.find(s => s.slot === loserSlot);
-      const problem=checkMatch(ledger,winner,loser,round,bracketLine || resultsOnly.get(tid)?.flag === 1);
+      const problem=checkMatch(ledger,winner,loser,round);
       if (problem) return error(problem);
       const corrected = candidate && ![candidate.slot_a,candidate.slot_b].includes(loserSlot);
       if (corrected && ledger.candidates.some(c=>c.candidate_no!==candidate.candidate_no &&
@@ -641,7 +700,7 @@ function createHistoricalReviewStore(dbPath, connection) {
           else hold("登録済みの結果と異なります");
           continue;
         }
-        const problem=checkMatch(projected,winner,loser,c.round,true);
+        const problem=checkMatch(projected,winner,loser,c.round);
         if(problem) { hold(problem);continue; }
         const scores=kind==="played"?priorResult(c.source,winner.slot)?.sets:null;
         const evidence=(`原本を運営が確認し、回戦まとめ入力で${kind==="played"?"勝敗":"不戦勝"}を確定。 `+c.source).slice(0,400);

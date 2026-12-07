@@ -12775,14 +12775,29 @@ function matchPersonToPlayers(person, pool) {
 }
 function historicalIdentityCandidates(slot) {
   const pool = _loadPlayerMatchPool();
+  const active = new Map(pool.rows.map(p=>[p.id,p]));
+  const merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all();
+  const successors = new Map(merged.map(p=>[p.id,p.merged_into]));
   const lookup = name => {
     const key = _playerNameKey(name);
-    return (matchPersonToPlayers({name},pool).candidates || [])
+    if (!key) return [];
+    const result=(matchPersonToPlayers({name},pool).candidates || [])
       .filter(p=>/^\d{6}$/.test(p.player_no))
       .map(({player_no,name,team}) => ({
         number:player_no,name,team,reason:_playerNameKey(name)===key ? "氏名一致" :
           pool.byKey.get(key)?.some(p=>p.player_no===player_no) ? "別名一致" : "氏名が1字違い"
       }));
+    for (const old of merged) {
+      if (_playerNameKey(old.name)!==key) continue;
+      let id=old.merged_into;
+      const seen=new Set();
+      while (successors.has(id) && !seen.has(id)) { seen.add(id); id=successors.get(id); }
+      const p=active.get(id);
+      if (p && /^\d{6}$/.test(p.player_no) && !result.some(c=>c.number===p.player_no)) {
+        result.unshift({number:p.player_no,name:p.name,team:p.team,reason:"旧台帳からの統合先"});
+      }
+    }
+    return result;
   };
   return { first:lookup(slot.name), partner:slot.partner_name ? lookup(slot.partner_name) : [] };
 }
@@ -12803,7 +12818,7 @@ function historicalPlayerRegistration() {
       pool ??= _loadPlayerMatchPool();
       merged ??= sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all().map(p=>_playerNameKey(p.name));
       if (matchPersonToPlayers({name},pool).candidates?.length || merged.includes(key)) {
-        return {error:"既存の選手候補が見つかりました。先に候補を確認してください"};
+        return {error:"既存の選手候補が見つかりました。候補を選んで照合してください",code:"historical_identity_candidate"};
       }
       return {name,key,team};
     },
@@ -12828,27 +12843,18 @@ function saveHistoricalIdentity(tid,event,data,actor) {
     return sqlite.transaction(()=>{
       const slot = store.getIdentitySlot(tid,event,data.slot);
       if (!slot) return {error:"出場枠が見つかりません"};
-      const pool = _loadPlayerMatchPool(), prepared = {...data};
-      const merged = sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all();
+      const registration = historicalPlayerRegistration(), prepared = {...data};
       const names = new Set();
-      for (const [,nameKey,,idKey,numberKey] of requested) {
-        const name = normalizeName(slot[nameKey]), key = _playerNameKey(name);
+      const profiles=[];
+      for (const [flag,nameKey,teamKey,idKey,numberKey] of requested) {
         if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
-        if (!looksLikeValidPlayerName(name).ok || [...key].length<3 ||
-            /\d|[（）()]|名無し|不明|未定|欠場|棄権|希望者/u.test(name) || names.has(key)) {
-          return {error:"原本の出場枠に個人の正式な氏名を登録してください"};
-        }
-        names.add(key);
-        if (matchPersonToPlayers({name},pool).candidates?.length ||
-            merged.some(p=>_playerNameKey(p.name)===key)) {
-          return {error:"既存の選手候補が見つかりました。出場枠を選び直して照合してください"};
-        }
+        const profile=registration.validate(slot[nameKey],slot[teamKey]);
+        if (profile.error) return {...profile,role:flag==="create_first"?"first":"partner"};
+        if (names.has(profile.key)) return {error:"同じ氏名を複数の位置に新規登録できません"};
+        names.add(profile.key);
+        profiles.push([numberKey,profile]);
       }
-      const gender = /^女子(?!男子)/u.test(event) ? "female" : /^男子(?!女子)/u.test(event) ? "male" : "";
-      for (const [,nameKey,teamKey,,numberKey] of requested) {
-        prepared[numberKey] = createPlayer({name:normalizeName(slot[nameKey]),team:slot[teamKey],gender},
-          {historicalRosterPrivate:true}).player_no;
-      }
+      for (const [numberKey,profile] of profiles) prepared[numberKey]=registration.create(profile,event).player_no;
       outcome = store.setIdentity(tid,event,prepared,actor);
       if (data.preview===true || outcome.error) throw rollback;
       return outcome;

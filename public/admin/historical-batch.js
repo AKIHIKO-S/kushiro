@@ -100,8 +100,7 @@
       b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",winner?(kind==="walkover"?"不戦":"勝"):""));
       return b;
     }
-    const incompleteMatch=m=>["historical_pdf","historical_manual"].includes(m.result_source) &&
-      (!m.winner_id || !m.loser_id || ["winner","loser"].some(s=>m["historical_"+s+"_partner_name"] && !m["historical_"+s+"_partner_id"]));
+    const incompleteMatch=m=>m.identity_pending===true;
     function renderSaved(m) {
       const row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
       row.dataset.saved=m.id;
@@ -112,9 +111,11 @@
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
         winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:true,key:m.id+side}));
       row.append(head,pair);
-      if(["historical_pdf","historical_manual"].includes(m.result_source) && openSaved) {
-        const action=make("button","quiet",needsReview?"原本と再照合":incomplete?"ID照合・訂正":"結果を訂正");
+      if(m.identity_editable && openSaved) {
+        const action=make("button","quiet",needsReview?"原本と再照合":incomplete?"選手IDを照合":"結果を訂正");
         action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
+      } else if(incomplete) {
+        row.append(make("p","sub","大会の試合管理から選手を確認してください。"));
       }
       return row;
     }
@@ -185,7 +186,7 @@
       const rows=filter==="unlinked" ? unlinked.map(renderSaved) : filter==="recheck" ? recheck.map(renderSaved) :
         [...(["all","todo"].includes(filter)?candidates.map(renderCandidate):[]),...(filter==="todo"?[]:existing.map(renderSaved))];
       $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",ledger.has_roster?"該当する対戦はありません。":"登録済みの戦績はここで確認できます。")]));
-      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinked.length}試合 / 未登録 ${ledger.candidates.length}試合${recheck.length ? ` / 再確認 ${recheck.length}試合` : ""}`;
+      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinked.length}試合${ledger.summary.identity_slots ? `・出場枠${ledger.summary.identity_slots}件` : ""} / 未登録 ${ledger.candidates.length}試合${recheck.length ? ` / 再確認 ${recheck.length}試合` : ""}`;
       $("batchCounts").textContent=`下書き ${draft.size}件 / 保留 ${new Set([...holds,...ledger.candidates.filter(c=>unlinked(c).length).map(c=>c.candidate_no)]).size}件`;
       $("batchQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>quickEligible(c));
       $("batchImageQuick").hidden=!imageHints.size;

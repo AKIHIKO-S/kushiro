@@ -2409,8 +2409,10 @@ app.post("/api/admin/historical-ledgers/:id/decisions", requireSameOrigin, requi
 app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requireOwner, (req, res) => {
   const data = req.body || {};
   const result = db.saveHistoricalIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
-  if (!result.error && data.preview !== true) auditOwner(req,
-    data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
+  if (!result.error && data.preview !== true) {
+    publicPlayers._reset();
+    auditOwner(req,data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
+  }
   res.status(result.error ? 400 : 200).json(result);
 });
 app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (req,res) => {
@@ -2418,7 +2420,7 @@ app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (
   const event = String(req.query.event || "");
   const slot = event.length <= 100 && historicalReviewStore().getIdentitySlot(req.params.id,event,req.query.slot);
   if (!slot) return res.status(404).json({error:"出場枠が見つかりません"});
-  res.json(db.historicalIdentityCandidates(slot));
+  res.json({...db.historicalIdentityCandidates(slot),first_number:slot.number,partner_number:slot.partner_number});
 });
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
