@@ -131,3 +131,92 @@ test("欠場判断は根拠必須で試合数に含まれず、解除できる",
   assert.ok(win.id);
   assert.match(store.setDisposition("test-cup","女子シングルス",3,{disposition:"absent",evidence:"誤操作"},"owner").error,/勝利記録/);
 });
+
+const candidate = (round,slot_a,slot_b,source="原本p.1。原本セット数 3-1。") => ({round,slot_a,slot_b,source});
+const matchData = (round,winner_slot,loser_slot,kind="played") => ({round,winner_slot,loser_slot,kind,evidence:"原本p.2を確認"});
+function linkedRoster(event, size, pair=false) {
+  return Array.from({length:size},(_,i)=>{
+    const name=`${event}の選手${i+1}`, player_id=db.createPlayer({name}).id;
+    const partner_name=pair?`${name}の相方`:"";
+    return {slot:i+1,name,team:"検証団体",player_id,partner_name,
+      partner_player_id:partner_name?db.createPlayer({name:partner_name}).id:null};
+  });
+}
+
+test("決勝の両出場枠の前の勝利を、表示した分だけ確定して一緒に取り消す", () => {
+  const event="自動反映の決勝", r=linkedRoster(event,8);
+  store.seedRoster("test-cup",event,r,[
+    candidate("決勝",1,2), candidate("準決勝",1,3),
+    candidate("準決勝",4,2,"原本p.1。C勝者枠4対D勝者枠2。D勝者枠2が勝利、原本セット数は3-1。"),
+    candidate("準々決勝",1,5), candidate("準々決勝",2,6),
+    candidate("準々決勝",3,7), candidate("準々決勝",4,8)
+  ]);
+  const independent=store.addMatch("test-cup",event,matchData("準々決勝",4,8),"owner");
+  assert.ok(independent.id,independent.error);
+  const data=matchData("決勝",1,2);
+  const p=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.deepEqual(p.advancement.map(s=>[s.round,s.winner_slot,s.loser_slot]),[
+    ["準決勝",1,3],["準決勝",2,4],["準々決勝",1,5],["準々決勝",2,6]
+  ]);
+  assert.equal(store.getLedger("test-cup",event).matches.length,1);
+  assert.match(store.addMatch("test-cup",event,{...data,advancement_token:"expired"},"owner").error,/変わりました/);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:p.advancement_token},"owner");
+  assert.ok(saved.id,saved.error);
+  assert.equal(saved.ledger.summary.champion,1);
+  assert.deepEqual(saved.advancement,p.advancement);
+  const auto=sql.prepare("SELECT winner_sets,loser_sets,public_player_history FROM matches WHERE historical_advancement_from=?").all(saved.id);
+  assert.deepEqual(auto,Array.from({length:4},()=>({winner_sets:3,loser_sets:1,public_player_history:0})));
+  const undone=store.voidMatch("test-cup",event,saved.id,"owner");
+  assert.deepEqual(undone.matches.map(m=>m.id),[independent.id]);
+  assert.equal(undone.candidates.length,6);
+  assert.equal(undone.summary.champion,null);
+});
+
+test("別の候補、原本との矛盾、ID未照合、セット数なし、欠場、不戦勝を通常勝利にしない", () => {
+  const event="自動反映の除外", r=linkedRoster(event,10);
+  r[5].player_id=null;
+  store.seedRoster("test-cup",event,r,[
+    candidate("準々決勝",1,3),
+    candidate("準々決勝",1,4),
+    candidate("3回戦",1,5,"原本p.1 赤線あり。試合実施区分を原本で要確認。"),
+    candidate("2回戦",1,6),
+    candidate("準々決勝",2,7,"原本p.1 棄権の取消線あり。"),
+    candidate("3回戦",2,8,"原本p.1 原本セット数 3-1。相手は推定。"),
+    candidate("2回戦",2,9),
+    candidate("1回戦",1,10,"原本p.1。赤線の勝者枠は10。原本セット数 3-1。")
+  ]);
+  store.setDisposition("test-cup",event,9,{disposition:"absent",evidence:"棄権を確認"},"owner");
+  const data=matchData("準決勝",1,2);
+  const p=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.deepEqual(p.advancement,[]);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:p.advancement_token},"owner");
+  assert.equal(saved.ledger.matches.length,1);
+  assert.equal(saved.ledger.candidates.length,8);
+
+  const walk="不戦勝からは自動反映なし";
+  store.seedRoster("test-cup",walk,linkedRoster(walk,3),[candidate("準決勝",1,3)]);
+  assert.deepEqual(store.addMatch("test-cup",walk,{...matchData("決勝",1,2,"walkover"),preview:true},"owner").advancement,[]);
+});
+
+test("準決勝からのダブルスの自動反映も4選手にだけ記録し、申込を変更しない", () => {
+  const event="自動反映のダブルス", r=linkedRoster(event,4,true);
+  const source="原本p.1。赤線・セット数 2-0 を確認。";
+  store.seedRoster("test-cup",event,r,[candidate("準々決勝",1,3,source),candidate("準々決勝",2,4,source)]);
+  const before=db.getEntrants("test-cup");
+  const data=matchData("準決勝",1,2);
+  const p=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.equal(p.advancement.length,2);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:p.advancement_token},"owner");
+  for(const [winner,loser] of [[r[0],r[2]],[r[1],r[3]]]){
+    for(const player of [winner.player_id,winner.partner_player_id,loser.player_id,loser.partner_player_id]){
+      const row=db.getPlayer(player).matches.find(m=>m.event===event&&m.round==="準々決勝");
+      assert.deepEqual([row.winner_id,row.winner_partner_id,row.loser_id,row.loser_partner_id],
+        [winner.player_id,winner.partner_player_id,loser.player_id,loser.partner_player_id]);
+    }
+  }
+  assert.deepEqual(db.getEntrants("test-cup"),before);
+  assert.deepEqual(summarizeEntries(db.getEntrants("test-cup")),summarizeEntries(before));
+  db.deleteMatch(saved.id);
+  assert.equal(store.getLedger("test-cup",event).matches.length,0);
+  assert.equal(store.getLedger("test-cup",event).candidates.length,2);
+});

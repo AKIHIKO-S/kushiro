@@ -2391,8 +2391,9 @@ app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requir
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const result = historicalReviewStore().addMatch(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));
-  if (!result.error) auditOwner(req, "historical_match_add", req.params.id);
-  res.status(result.error ? 400 : 201).json(result);
+  const preview = req.body?.preview === true;
+  if (!result.error && !preview) auditOwner(req, "historical_match_add", req.params.id);
+  res.status(result.error ? 400 : preview ? 200 : 201).json(result);
 });
 app.post("/api/admin/historical-ledgers/:id/matches/:matchId/void", requireSameOrigin, requireOwner, (req, res) => {
   const result = historicalReviewStore().voidMatch(req.params.id, String(req.body?.event || ""), req.params.matchId, ownerAuditCode(req));
