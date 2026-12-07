@@ -3,7 +3,14 @@
 //   (過去の「確定ボタン無反応」事故は cache-first/ヒューリスティックキャッシュ由来。network-first で回避)。
 // ・オフライン/本部サーバ不達時のみキャッシュへフォールバックし、リロードでも画面が出る(会場WiFi断対策)。
 // importScripts で /sw.js(scope "/") と /viewer/sw.js(scope "/viewer/", push 併用) から読み込む。
-var KTTA_SHELL_CACHE = "ktta-shell-v1";
+var KTTA_SHELL_CACHE = "ktta-shell-v2";
+
+// ヒットの有無を調べる前に、データ・認証付きURLを対象から外す。
+function isShellUrl(url) {
+  if (!url.search && /^\/(?:admin|viewer(?:\/live)?|ref)(?:\/index\.html|\/)?$/.test(url.pathname)) return true;
+  return /^(?:|\?v=[a-zA-Z0-9._-]+)$/.test(url.search) &&
+    /^\/(?:shared|admin|viewer|ref)\/(?:[\w-]+\/)*[\w.-]+\.(?:css|js|woff2?|png|webp|svg|ico)$/.test(url.pathname);
+}
 
 self.addEventListener("install", function () { self.skipWaiting(); });
 
@@ -23,22 +30,18 @@ self.addEventListener("fetch", function (e) {
   var url;
   try { url = new URL(req.url); } catch (_) { return; }
   if (url.origin !== self.location.origin) return;       // 同一オリジンのみ
-  if (url.pathname.indexOf("/api/") === 0) return;       // データは常にネット(オフラインはアプリの送信キューが担保)
-  if (/^\/players(?:\/|$)/i.test(url.pathname)) return; // 管理者向けの名鑑表示はキャッシュを使わない
-  if (url.pathname.indexOf("/uploads/") === 0) return;   // アップロード画像も素通し
+  if (!isShellUrl(url) || req.headers.has("Authorization") || req.cache === "no-store") return;
   e.respondWith(
     fetch(req).then(function (res) {
-      if (res && res.ok) {                                // 成功した同一オリジンGETをシェルとしてキャッシュ更新
+      if (res && res.status === 200 && !res.redirected &&
+          !/\b(?:private|no-store)\b/i.test(res.headers.get("Cache-Control") || "")) {
         var copy = res.clone();
-        caches.open(KTTA_SHELL_CACHE).then(function (c) { c.put(req, copy); }).catch(function () {});
+        e.waitUntil(caches.open(KTTA_SHELL_CACHE).then(function (c) { return c.put(req, copy); }).catch(function () {}));
       }
       return res;
     }).catch(function () {                                // ネット不達 → キャッシュへフォールバック
-      return caches.match(req).then(function (r) {
-        if (r) return r;
-        if (req.mode === "navigate") return caches.match(url.pathname);  // 末尾クエリ違い等の保険
-        return Response.error();
-      });
+      return caches.open(KTTA_SHELL_CACHE).then(function (c) { return c.match(req); })
+        .then(function (r) { return r || Response.error(); });
     })
   );
 });

@@ -57,6 +57,7 @@ const EVENT_GENDER_SRC = require("fs").readFileSync(require("path").join(__dirna
 function buildEntryFormHTML(tournament, events, opts) {
   opts = opts || {};
   const submitUrl = opts.submit_url || "";
+  const scriptAttr = opts.script_nonce ? ' nonce="' + escapeHtml(opts.script_nonce) + '"' : "";
   const adminEmail = opts.admin_email || "";
   const turnstileSitekey = opts.turnstile_sitekey || "";   // 設定時のみ Turnstile ウィジェットを表示
   const _c = _formPreamble(tournament, opts, events);
@@ -288,7 +289,7 @@ function buildEntryFormHTML(tournament, events, opts) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${tournName} 申込フォーム</title>
-<script>
+<script${scriptAttr}>
 /* ── 安全網: 何が起きても真っ白(クラッシュ)にせず、利用者に分かる案内を出す ──
    初期化/通信エラーを捕捉し、再読み込み導線を提示する。最初の<script>として最優先で設置。*/
 (function () {
@@ -1469,7 +1470,7 @@ function buildEntryFormHTML(tournament, events, opts) {
   .bulk-sheet .bk-foot .bk-ok { grid-column: 1 / 3; min-height: 54px; background: var(--st-navy); color: #fff; font-size: 16px; }
   .bulk-sheet .bk-foot .bk-cancel { border-color: var(--st-line); color: var(--st-mute); }
 </style>
-${turnstileSitekey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
+${turnstileSitekey ? '<script' + scriptAttr + ' src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 </head>
 <body>
 <div class="form-header">
@@ -1578,8 +1579,8 @@ ${turnstileSitekey ? '<div class="cf-turnstile" data-sitekey="' + escapeHtml(tur
   <div>Powered by KTTA Platform</div>
 </div>
 
-<script>${EVENT_GENDER_SRC}</script>
-<script>
+<script${scriptAttr}>${EVENT_GENDER_SRC}</script>
+<script${scriptAttr}>
 const TT_WIZARD = false;   // 3段の申込は2026-12-02に廃止(1画面の申込に置換。旧コードは残すが動かさない)
 const TT_ONE = ${closedReason ? 'false' : 'true'};   // 1画面の申込。受付終了のフォームでは使わない
 const TOURNAMENT_ID = ${escapeJs(tournament.id)};

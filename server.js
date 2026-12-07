@@ -9,7 +9,6 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
-const { moveFile } = require("./lib/move-file");
 const { isConfirmedEntry, savedEntryFee, summarizeEntries } = require("./lib/entry-summary");
 const { spawn } = require("child_process");
 // 子プロセス実行に上限を課す (#20): タイムアウトで SIGKILL し、stdout 肥大も打ち切る。
@@ -321,16 +320,13 @@ function _idempSweep(now) {
   }
   _idempLastSweep = now;
 }
-app.use((req, res, next) => {
-  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
-  // 統計の修正は版照合を正本とし、認証前の応答キャッシュへ個人明細を載せない。
-  if (/^\/api\/admin\/entry-statistics(?:\/|$)/i.test(req.path)) return next();
+// 試合操作だけが、現在の権限と操作対象を確認した後にこの処理を呼ぶ。
+function replayMatchWrite(req, res, next) {
   const opId = (req.body && req.body.op_id) || req.get("X-Op-Id");
   if (!opId) return next();
-  // キーは method+path+op_id に名前空間化する。op_id 単体だと、別ルート/別権限の要求が
-  // 同じ op_id を提示した際に前回応答を取り違える(公開POSTでキャッシュを仕込み、後続の
-  // 管理操作が素通りする等)。同一URL+同一op_idの再送だけが正しくヒットする。
-  const cacheKey = req.method + " " + req.path + "::" + opId;
+  if (typeof opId !== "string" || opId.length > 256) return res.status(400).json({ error: "操作番号が不正です" });
+  const cacheKey = JSON.stringify([req.auth?.principal_type, req.auth?.principal_id,
+    req.refTournament?.id, req.refCourt, req.method, req.path, opId]);
   const hit = _idempCache.get(cacheKey);
   if (hit) {
     if (Date.now() - hit.t <= IDEMP_TTL_MS) { res.set("X-Idempotent-Replay", "1"); return res.status(hit.status).json(hit.body); }
@@ -339,7 +335,7 @@ app.use((req, res, next) => {
   const origJson = res.json.bind(res);
   res.json = (body) => {
     const sc = res.statusCode || 200;
-    if (sc < 400) {
+    if (sc >= 200 && sc < 300) {
       const now = Date.now();
       _idempCache.set(cacheKey, { status: sc, body, t: now });
       if (now - _idempLastSweep > 60000 || _idempCache.size > IDEMP_MAX) _idempSweep(now);
@@ -347,7 +343,7 @@ app.use((req, res, next) => {
     return origJson(body);
   };
   next();
-});
+}
 
 // CORS: 認証Cookieを使うAPIを任意オリジンへ開放しない。外部埋込は画面だけを使い、
 // データ要求は同一オリジンのサーバー経由に限定する。
@@ -370,6 +366,7 @@ app.use((req, res, next) => {
 // セキュリティヘッダ (依存追加なしの簡易 helmet 相当)
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (/^\/api(?:\/|$)/i.test(req.path)) res.setHeader("Cache-Control", "private, no-store");
   // 検索エンジン索引を全面禁止 (#271): 参加者(未成年含む)の氏名・所属が
   // 検索結果から「思わぬところ」で閲覧される事故を防ぐ。robots.txt と二重で抑止。
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
@@ -390,7 +387,7 @@ app.use((req, res, next) => {
   ].join("; "));
   // 旧ブラウザ向けクリックジャッキング対策フォールバック
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-XSS-Protection", "0");
   // HTTPS 配信時のみ HSTS (nginx/Caddy 経由の x-forwarded-proto を信頼)
   if (IS_PROD && (req.secure || req.get("x-forwarded-proto") === "https")) {
@@ -501,13 +498,15 @@ function cookieValue(req, key) {
   }
   return "";
 }
+function effectiveBrowserSession(s, ownerConfigured) {
+  if (!s || s.principal_type !== "owner" || ownerConfigured) return s;
+  // 運営アカウントは通常業務を続けられる。鍵だけで入ったセッションには代替の本人確認がない。
+  return s.kind === "account" ? { ...s, principal_type: "admin" } : null;
+}
 function sessionOf(req) {
   if (req.kttaSession !== undefined) return req.kttaSession;
   const token = cookieValue(req, SESSION_COOKIE);
-  let s = db.getAuthSession(token) || db.operatorAccounts.session(token);
-  // オーナー権限を付けた運営アカウントも、サーバーに OWNER_KEY が無い間は運営権限に留める(フェイルクローズ)。
-  if (s && s.kind === "account" && s.principal_type === "owner" && !OWNER_KEY) s = { ...s, principal_type: "admin" };
-  req.kttaSession = s;
+  req.kttaSession = effectiveBrowserSession(db.getAuthSession(token) || db.operatorAccounts.session(token), !!OWNER_KEY);
   return req.kttaSession;
 }
 function setSessionCookie(res, token, expiresAt) {
@@ -579,6 +578,8 @@ function isAdminAuthed(req) {
 // 取り返しのつかない/全件PIIを動かす操作を、普段使いの ADMIN_KEY から分離した別キー OWNER_KEY の背後に隔離する。
 // フェイルクローズ: OWNER_KEY 未設定なら上級機能は一切使えない(管理キーにフォールバックしない=既存環境を勝手に露出しない)。
 const OWNER_KEY = process.env.OWNER_KEY || "";
+// 未設定の期間にアクセスしなかった端末も、鍵の再設定後に古いセッションを使えないようにする。
+if (!OWNER_KEY) db.revokeOwnerKeySessions();
 // オーナー鍵は最重要(漏れると全PII持ち出し/全削除が可能)。per-IP の連続失敗で一時ブロック。
 const _ownerFail = new Map(); // ip -> { count, resetAt }
 const OWNER_FAIL_MAX = 8, OWNER_FAIL_WINDOW = 10 * 60000;
@@ -611,13 +612,21 @@ function requireOwner(req, res, next) {
 }
 const PASSWORD_RULE_MESSAGE = "パスワードは" + PASSWORD_MIN + "文字以上で、英字・数字・記号(! # $ % など)をそれぞれ1つ以上入れてください(128文字以内)";
 // 招待・再設定メールに載せる管理画面のURL。本番は PUBLIC_BASE_URL(HTTPS・パスなし)だけを使う(Hostヘッダを信用しない)。
-function operatorLinkBase(req) {
-  const configured = (process.env.PUBLIC_BASE_URL || "").trim();
+function configuredLinkBase() {
   try {
-    const url = new URL(IS_PROD ? configured : appOriginOf(req));
-    if (IS_PROD && (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash)) return null;
+    const url = new URL((process.env.PUBLIC_BASE_URL || "").trim());
+    if (!(url.protocol === "https:" || (!IS_PROD && url.protocol === "http:")) ||
+        url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
     return url;
   } catch { return null; }
+}
+function operatorLinkBase(req) {
+  if (IS_PROD || process.env.PUBLIC_BASE_URL) return configuredLinkBase();
+  try { return new URL(appOriginOf(req)); } catch { return null; }
+}
+function entryOfficeLink(view, id) {
+  const base = configuredLinkBase();
+  return base ? base.origin + "/admin#" + view + "/" + encodeURIComponent(id) : "";
 }
 // オーナーキーを入力した本人か(オーナー権限を付けた運営アカウントではないか)。
 // 権限の付与・剥奪はキー保持者だけにする。付与されたアカウントが別アカウントへ権限を広げられないようにするため。
@@ -710,9 +719,9 @@ function requireReferee(req, res, next) {
   // URL能力トークンは初回の /api/ref/session 交換だけに使う。以後はHttpOnly Cookieの
   // スコープ(大会・コート)を優先し、ブラウザ履歴やオフラインキューへトークンを残さない。
   const session = sessionOf(req);
-  if (session && session.principal_type === "referee" && session.scope && session.scope.tournament_id) {
+  if (req.path !== "/api/ref/session" && session && session.principal_type === "referee" && session.scope && session.scope.tournament_id) {
     const t = db.getTournament(session.scope.tournament_id);
-    if (t) {
+    if (t && t.referee_input_enabled) {
       setPrincipal(req, "referee", session.principal_id, session.scope);
       req.refTournament = t;
       req.refCourt = session.scope.court == null ? null : Number(session.scope.court);
@@ -1197,17 +1206,18 @@ app.post("/api/auth/owner/session", rateLimit({ windowMs: 60000, max: 8, message
   createBrowserSession(req, res, "owner", actor, {}, 60 * 60);
   res.json({ ok: true, principal_type: "owner", principal_id: actor });
 });
-app.post("/api/auth/coach/session", (req, res) => {
+function loginCoach(req, res) {
   const ip = _coachIp(req);
   if (coachBlocked(ip)) return res.status(429).json({ error: COACH_BLOCK_MSG });
   const coach = db.coachByCode((req.body || {}).code);
   if (!coach) { coachFail(ip); return res.status(401).json({ error: "コードが無効です。本部にご確認ください。" }); }
   coachOk(ip);
-  createBrowserSession(req, res, "coach", coach.id, { team: coach.team || "" }, 60 * 60 * 8);
+  createBrowserSession(req, res, "coach", coach.id, { team: coach.team || "", member_id: coach.member_id ?? null }, 60 * 60 * 8);
   const count = db.getCoachRoster(coach.id).length;
   res.json({ ok: true, coach: { id: coach.id, name: coach.name, team: coach.team || "", player_cap: coach.player_cap, player_count: count,
     member_name: coach.member_name || "", member_role: coach.member_role || "" } });
-});
+}
+app.post("/api/auth/coach/session", loginCoach);
 app.post("/api/auth/applicant/session", applicantLookupRateLimit, (req, res) => {
   const body = req.body || {};
   const sub = db.getSubmissionByToken(String(body.token || ""));
@@ -1448,7 +1458,7 @@ async function deliverEntryMail(submissionId = null) {
       const data = db.getEntryMailContent(job.submission_id, job.recipient);
       if (!data) skipped = true;
       else {
-        const origin = (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+        const origin = configuredLinkBase()?.origin || "";
         const send = job.recipient === "applicant" ? mailer.sendConfirmationEmail : mailer.sendAdminNotification;
         ok = !!(await send({ ...data, appOrigin: origin,
           adminUrl: origin ? `${origin}/admin#tournament/${encodeURIComponent(data.tournament.id)}` : "" })).ok;
@@ -1457,16 +1467,15 @@ async function deliverEntryMail(submissionId = null) {
     db.finishEntryMail(job, ok, Date.now(), skipped);
   }));
 }
-async function deliverEntryChangeMail(origin = process.env.PUBLIC_BASE_URL || "") {
+async function deliverEntryChangeMail() {
   if (!mailer.isEnabled()) return;
   await Promise.all(db.claimEntryChangeMail().map(async job => {
     let ok=false;
     try {
       const data=db.getEntryChangeMailContent(job);
       if (data) {
-        const base=origin.trim().replace(/\/+$/,"");
         const result=await mailer.sendEntryChangeNotification({...data,
-          adminUrl:base ? `${base}/admin#desk/${encodeURIComponent(data.tournament.id)}` : ""});
+          adminUrl:entryOfficeLink("desk", data.tournament.id)});
         ok=Array.isArray(result?.accepted) && result.accepted.length>0;
       }
     } catch (_) { /* SMTPのエラー本文に含まれる宛先は記録しない。 */ }
@@ -1474,10 +1483,10 @@ async function deliverEntryChangeMail(origin = process.env.PUBLIC_BASE_URL || ""
   }));
 }
 let entryChangeMailRunning=false;
-function scheduleEntryChangeMail(origin) {
+function scheduleEntryChangeMail() {
   if (entryChangeMailRunning) return;
   entryChangeMailRunning=true;
-  deliverEntryChangeMail(origin).catch(()=>console.error("[entry mail] 修正通知の送信処理を完了できませんでした"))
+  deliverEntryChangeMail().catch(()=>console.error("[entry mail] 修正通知の送信処理を完了できませんでした"))
     .finally(()=>{entryChangeMailRunning=false;});
 }
 let entryMailRunning = false;
@@ -1525,7 +1534,7 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
     let payload = req.body;
     if (typeof payload === "string") {
       try { payload = JSON.parse(payload); }
-      catch { return res.status(400).json({ error: "JSON parse error", raw: payload.slice(0, 200) }); }
+      catch { return res.status(400).json({ error: "申込データの形式が正しくありません" }); }
     }
     if (!payload || typeof payload !== "object") {
       return res.status(400).json({ error: "ペイロードが空です" });
@@ -1541,8 +1550,7 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
     }
     try {
       const tournament = db.getTournament(req.params.id);
-      // op_id(X-Op-Id ヘッダ / body)を渡し、メモリキャッシュ非ヒット(再起動後など)でも
-      // DBレベルで replay 判定する (Phase4残: 真のDB冪等)。
+      // 受付済みの再送はDBで判定し、平文の申込番号を応答キャッシュに残さない。
       const opId = db.publicEntryOperationId(req.params.id, req.get("X-Op-Id") || payload.op_id);
       // enforce:true = 公開フォーム経路は field_config の必須項目をサーバ側で強制(クライアント不信)。
       if (!mailer.validRecipient(payload.contact_email)) {
@@ -1563,7 +1571,7 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       res.status(201).json({ ...base, mail: created ? { queued: true } : null });
     } catch (e) {
       recordError(e, req, res, 500);
-      res.status(500).json({ error: "申込処理エラー: " + e.message });
+      res.status(500).json({ error: "申込処理に失敗しました。受付状況を確認してください" });
     }
   }
 );
@@ -1591,7 +1599,7 @@ app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), a
     if (mailer.isEnabled() && r.tournament) {
       await mailer.sendEntryChangeNotification({
         tournament: r.tournament, kind: "replace", before: r.before, after: r.after,
-        reason: b.reason || "", adminUrl: `${appOriginOf(req)}/admin#tournament/${r.tournament.id}`,
+        reason: b.reason || "", adminUrl: entryOfficeLink("tournament", r.tournament.id),
       });
     }
   } catch (e) { recordError(e, req, res, 0); }
@@ -1608,7 +1616,7 @@ app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), as
     if (mailer.isEnabled() && r.tournament) {
       await mailer.sendEntryChangeNotification({
         tournament: r.tournament, kind: "cancel", before: r.before, after: null,
-        reason, adminUrl: `${appOriginOf(req)}/admin#tournament/${r.tournament.id}`,
+        reason, adminUrl: entryOfficeLink("tournament", r.tournament.id),
       });
     }
   } catch (e) { recordError(e, req, res, 0); }
@@ -1634,7 +1642,7 @@ app.post("/api/applicant/submission", requireSession(["applicant"]), (req, res) 
   if (r.error) return res.status(400).json({ error: r.error });
   const notification=r.group ? db.entryChangeMailStatus(r.submission_id,r.group) : null;
   if (!r.unchanged) {
-    if (notification?.state==="pending") scheduleEntryChangeMail(process.env.PUBLIC_BASE_URL || appOriginOf(req));
+    if (notification?.state==="pending") scheduleEntryChangeMail();
     backupSubmission(r.submission_id,"修正");
   }
   res.json({ ok: true, unchanged: !!r.unchanged, changes: r.changes || [],
@@ -1691,7 +1699,7 @@ app.post("/api/submissions/:sid/mail-resend", requireAdmin, (req, res) => {
     ? db.retryEntryChangeMail(req.params.sid,String(req.body?.notice_id || ""))
     : db.retryEntryMail(req.params.sid,recipient);
   if (!changed) return res.status(409).json({ error: "再送できるメールがありません。" });
-  if (recipient==="change") scheduleEntryChangeMail(process.env.PUBLIC_BASE_URL || appOriginOf(req));
+  if (recipient==="change") scheduleEntryChangeMail();
   else scheduleEntryMail(req.params.sid);
   res.status(202).json({ ok: true });
 });
@@ -2122,9 +2130,7 @@ const COACH_BLOCK_MSG = "試行回数が多すぎます。しばらく待って�
 // 監督コードは本番ではログイン時の一度だけ受け取り、以後はCookieセッションに限定する。
 function requireCoach(req, res, next) {
   if (sessionHas(req, "coach")) {
-    const coach = db.getCoachAccount(req.auth.principal_id);
-    if (!coach) return res.status(401).json({ error: "監督アカウントが見つかりません" });
-    req.coach = coach;
+    req.coach = sessionOf(req).coach;
     return requireSameOrigin(req, res, next);
   }
   if (IS_PROD) return res.status(401).json({ error: "監督ログインが必要です" });
@@ -2139,18 +2145,7 @@ function requireCoach(req, res, next) {
   next();
 }
 // 監督ログイン (コード→アカウント情報。コード自体は返さない)
-app.post("/api/coach/login", (req, res) => {
-  const ip = _coachIp(req);
-  if (coachBlocked(ip)) return res.status(429).json({ error: COACH_BLOCK_MSG });
-  const coach = db.coachByCode((req.body || {}).code);
-  if (!coach) { coachFail(ip); return res.status(401).json({ error: "コードが無効です。本部にご確認ください。" }); }
-  coachOk(ip);
-  // 旧URLもCookieセッションを発行する互換入口にする。ブラウザ側は /api/auth/coach/session を使用する。
-  createBrowserSession(req, res, "coach", coach.id, { team: coach.team || "" }, 60 * 60 * 8);
-  const count = db.getCoachRoster(coach.id).length;
-  res.json({ ok: true, coach: { id: coach.id, name: coach.name, team: coach.team || "", player_cap: coach.player_cap, player_count: count,
-    member_name: coach.member_name || "", member_role: coach.member_role || "" } });
-});
+app.post("/api/coach/login", loginCoach);
 app.get("/api/coach/me", requireCoach, (req, res) => {
   res.json({ id: req.coach.id, name: req.coach.name, team: req.coach.team || "", player_cap: req.coach.player_cap,
     player_count: db.getCoachRoster(req.coach.id).length,
@@ -4139,51 +4134,11 @@ app.get("/api/tournaments/:id/receipts.json", requireAdmin, (req, res) => {
 const SEAL_DIR_PERSISTENT = process.env.SEAL_DIR || "";
 const SEAL_DIR_DEFAULT = path.join(__dirname, "public", "shared", "assets");
 
-app.post("/api/settings/seal", requireOwner, upload.single("seal"), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
-  if (req.file.size < 100) {
-    try { fs.unlinkSync(req.file.path); } catch {}
-    return res.status(400).json({ error: "ファイルが空または小さすぎます (画像が破損している可能性)" });
-  }
-  const mt = req.file.mimetype || "";
-  if (!mt.startsWith("image/")) {
-    try { fs.unlinkSync(req.file.path); } catch {}
-    return res.status(400).json({ error: "画像ファイル (.png/.jpg) を選択してください: " + mt });
-  }
-  const targetDir = SEAL_DIR_PERSISTENT || SEAL_DIR_DEFAULT;
-  fs.mkdirSync(targetDir, { recursive: true });
-  const ext = path.extname(req.file.originalname || ".png").toLowerCase() || ".png";
-  const dest = path.join(targetDir, "seal" + ext);
-  moveFile(req.file.path, dest);   // 一時フォルダと保存先が別のディスクでも保存できる(EXDEV対策)
-  // 公開URL
-  const url = SEAL_DIR_PERSISTENT
-    ? "/uploads/seal" + ext
-    : "/shared/assets/seal" + ext;
-  res.json({ ok: true, path: url, size: req.file.size });
-});
-
-// ─── 協会ロゴ画像アップロード (領収書ヘッダ用) #272 ───
-app.post("/api/settings/logo", requireOwner, upload.single("logo"), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
-  if (req.file.size < 100) {
-    try { fs.unlinkSync(req.file.path); } catch {}
-    return res.status(400).json({ error: "ファイルが空または小さすぎます (画像が破損している可能性)" });
-  }
-  const mt = req.file.mimetype || "";
-  if (!mt.startsWith("image/")) {
-    try { fs.unlinkSync(req.file.path); } catch {}
-    return res.status(400).json({ error: "画像ファイル (.png/.jpg) を選択してください: " + mt });
-  }
-  const targetDir = SEAL_DIR_PERSISTENT || SEAL_DIR_DEFAULT;
-  fs.mkdirSync(targetDir, { recursive: true });
-  const ext = path.extname(req.file.originalname || ".png").toLowerCase() || ".png";
-  const dest = path.join(targetDir, "logo" + ext);
-  moveFile(req.file.path, dest);   // 一時フォルダと保存先が別のディスクでも保存できる(EXDEV対策)
-  const url = SEAL_DIR_PERSISTENT
-    ? "/uploads/logo" + ext
-    : "/shared/assets/logo" + ext;
-  res.json({ ok: true, path: url, size: req.file.size });
-});
+const { receiptImageUpload } = require("./lib/receipt-image-upload");
+const imageUpload = name => receiptImageUpload(name, SEAL_DIR_PERSISTENT || SEAL_DIR_DEFAULT,
+  SEAL_DIR_PERSISTENT ? "/uploads" : "/shared/assets");
+app.post("/api/settings/seal", requireOwner, imageUpload("seal"));
+app.post("/api/settings/logo", requireOwner, imageUpload("logo"));
 
 // 永続ディスク用 印鑑/ロゴ画像 配信
 if (SEAL_DIR_PERSISTENT) {
@@ -4872,7 +4827,7 @@ app.all("/api/public/players/:id/live-status", (req, res) => {
   res.status(410).json({ error: "このURLは廃止されました。本人確認後のマイページをご利用ください。" });
 });
 
-app.post("/api/matches/:id/call", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   const before = db.snapshotMatchRows(pre ? [pre.id] : [req.params.id]);
   const r = db.callMatch(
@@ -4919,7 +4874,7 @@ app.post("/api/matches/:id/call", requireAdmin, (req, res) => {
   } catch (e) { /* 通知失敗は無視 (呼出本体は成功済み) */ }
 });
 
-app.post("/api/matches/:id/uncall", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/uncall", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   const before = db.snapshotMatchRows(pre ? [pre.id] : [req.params.id]);
   const r = db.uncallMatch(req.params.id);
@@ -4983,7 +4938,7 @@ app.put("/api/matches/:id/call-count", requireAdmin, (req, res) => {
 
 // 再コール +1 (admin)
 // body: { slot?: 1|2 } - slot 未指定で両方+1 (互換性)
-app.post("/api/matches/:id/recall", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/recall", requireAdmin, replayMatchWrite, (req, res) => {
   const slot = parseInt(req.body?.slot);
   res.json(db.bumpCallCount(req.params.id, slot === 1 || slot === 2 ? slot : null));
 });
@@ -5002,7 +4957,7 @@ app.put("/api/tournaments/:id/op-settings", requireAdmin, (req, res) => {
   res.json(r);
 });
 
-app.post("/api/matches/:id/finish", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/finish", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   // 前方チェーン全体を snapshot/undo 対象に。BYE連鎖の自動進行は1回の確定で次戦より先
   // (C,D..)まで書き換えるため、1ホップ[A,B]だと undo が下流の進出を戻せない(#undo)。
@@ -5021,7 +4976,7 @@ app.post("/api/matches/:id/finish", requireAdmin, (req, res) => {
 // 結果修正 (完了済み試合の再編集)
 // body: { winner_slot: 1|2, sets: [[w,l]...], winner_sets?, loser_sets? }
 // 次の試合に既に進出済みなら自動で取消 → 新勝者で再進出
-app.post("/api/matches/:id/correct", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/correct", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   // 前方チェーン全体を snapshot/undo 対象に。BYE連鎖の自動進行は1回の確定で次戦より先
   // (C,D..)まで書き換えるため、1ホップ[A,B]だと undo が下流の進出を戻せない(#undo)。
@@ -5211,9 +5166,7 @@ app.post("/api/ref/verify-passcode",
 });
 // 審判による結果送信。winner-only 可 (sets 空でOK / セット数も任意で送れる)。
 // セキュリティ: そのトークンの大会の「台に入っている」試合だけ確定可能。
-app.post("/api/ref/matches/:id/finish",
-  rateLimit({ windowMs: 60000, max: 120, message: "送信が多すぎます。少し待って再試行してください。" }),
-  requireReferee, (req, res) => {
+function requireRefMatchWrite(req, res, next) {
   // 会場パスコード (#261): 要求ONの大会は、正しいパスコードが無いと報告不可。
   // 総当たり対策: verify-passcode と同じ per-IP 失敗ゲートで保護。
   const _refIp = _coachIp(req);
@@ -5235,6 +5188,13 @@ app.post("/api/ref/matches/:id/finish",
     return res.status(403).json({ error: "このリンクはコート" + req.refCourt + "専用です。担当コートの試合のみ報告できます。" });
   if (m.status !== "on_table")
     return res.status(409).json({ error: "この試合は現在コートに入っていません。本部にご確認ください。" });
+  req.refMatch = m;
+  next();
+}
+app.post("/api/ref/matches/:id/finish",
+  rateLimit({ windowMs: 60000, max: 120, message: "送信が多すぎます。少し待って再試行してください。" }),
+  requireReferee, requireRefMatchWrite, replayMatchWrite, (req, res) => {
+  const m = req.refMatch;
   // 確定せず「本部承認待ち」の暫定結果として保存 (承認されるまでコートに残す #223)
   const r = db.setPendingResult(req.params.id, req.body || {});
   if (r && r.error) return res.status(400).json(r);
@@ -5255,25 +5215,7 @@ app.post("/api/ref/matches/:id/finish",
 // recordOp は呼ばない(undo対象の結果操作ではない・セット毎の更新でop_logを埋めない)。
 app.post("/api/ref/matches/:id/live-score",
   rateLimit({ windowMs: 60000, max: 240, message: "送信が多すぎます。少し待って再試行してください。" }),
-  requireReferee, (req, res) => {
-  const _refIp = _coachIp(req);
-  if (refPassBlocked(_refIp)) return res.status(429).json({ error: REF_PASS_BLOCK_MSG, passcode_error: true });
-  if (!db.verifyRefereePasscode(req.refTournament.id, req.body && req.body.passcode)) {
-    refPassFail(_refIp);
-    return res.status(403).json({
-      error: "会場パスコードが正しくありません。本部にご確認ください。",
-      passcode_error: true,
-    });
-  }
-  refPassOk(_refIp);
-  const m = db.getMatch(req.params.id);
-  if (!m) return res.status(404).json({ error: "試合が見つかりません" });
-  if (m.tournament_id !== req.refTournament.id)
-    return res.status(403).json({ error: "この試合はこのリンクの対象外です" });
-  if (req.refCourt && Number(m.table_no) !== Number(req.refCourt))
-    return res.status(403).json({ error: "このリンクはコート" + req.refCourt + "専用です。担当コートの試合のみ報告できます。" });
-  if (m.status !== "on_table")
-    return res.status(409).json({ error: "この試合は現在コートに入っていません。" });
+  requireReferee, requireRefMatchWrite, replayMatchWrite, (req, res) => {
   const r = db.setLiveScore(req.params.id, { s1: req.body && req.body.s1, s2: req.body && req.body.s2, by: "referee" });
   if (r && r.error) return res.status(400).json(r);
   res.json({ ok: true, live: r.live });
@@ -5868,11 +5810,12 @@ app.get("/api/public/tournaments/:id/entry-template.xlsx", entryRateLimit, requi
     res.status(500).json({ error: "テンプレートを作成できませんでした" });
   }
 });
+const { readPublicEntry, INPUT_BYTES } = require("./lib/entry-upload");
 app.post("/api/public/tournaments/:id/entry-template/read",
   entryRateLimit,
   express.text({ limit: "2mb", type: ["text/plain", "application/json"] }),
   requireOpenEntryOrAdmin,
-  (req, res) => {
+  async (req, res) => {
     const origin = req.get("Origin");
     if (origin && origin !== appOriginOf(req) && !CORS_ALLOW_ORIGINS.has(origin)) {
       return res.status(403).json({ error: "許可されていない送信元です" });
@@ -5881,10 +5824,10 @@ app.post("/api/public/tournaments/:id/entry-template/read",
     try { if (typeof body === "string") body = JSON.parse(body); } catch (_) { body = null; }
     const b64 = body && typeof body.file === "string" ? body.file.replace(/^data:[^,]*,/, "") : "";
     if (!b64) return res.status(400).json({ error: "ファイルが空です" });
-    const buf = Buffer.from(b64, "base64");
-    if (!buf.length || buf.length > 1024 * 1024) {
-      return res.status(400).json({ error: "ファイルが大きすぎます(1MBまで)。テンプレートの .xlsx を読み込んでください。" });
+    if (b64.length > 4 * Math.ceil(INPUT_BYTES / 3)) {
+      return res.status(400).json({ error: "Excelファイルは1 MiBまでです。" });
     }
+    const buf = Buffer.from(b64, "base64");
     // .xlsx は zip(PK)。古い .xls(OLE)も SheetJS で読めるので許す。それ以外は読まない。
     const sig = buf.slice(0, 4).toString("hex");
     if (sig !== "504b0304" && sig !== "d0cf11e0") {
@@ -5892,9 +5835,9 @@ app.post("/api/public/tournaments/:id/entry-template/read",
     }
     try {
       const tournament = req.entryTournament;
-      const out = entryTemplate.readEntryTemplate(buf, { events: _templateEvents(tournament),
+      const out = await readPublicEntry(buf, { events: _templateEvents(tournament),
         fieldConfig: db.resolveFieldConfig(tournament) });
-      if (out.error) return res.status(400).json({ error: out.error });
+      if (out.error) return res.status(out.busy ? 503 : 400).json({ error: out.error });
       res.setHeader("Cache-Control", "no-store");
       res.json(out);
     } catch (e) {
@@ -6019,11 +5962,15 @@ app.get("/entry/:id", requireOpenEntryOrAdmin, (req, res) => {
   try {
     const tournament = req.entryTournament;
     const events = _resolveEvents(tournament);
-    // 送信先は本サーバー。正規オリジン(appOriginOf)を使う。X-Forwarded-Host は信用しない(送信先のすり替え防止)。
-    const postUrl = `${appOriginOf(req)}/api/public/tournaments/${tournament.id}/submit-team-entry`;
+    // 設定がない会場サーバーは相対URLを使う。Hostヘッダから送信先を生成しない。
+    const origin = configuredLinkBase()?.origin || "";
+    const postUrl = origin + "/api/public/tournaments/" + encodeURIComponent(tournament.id) + "/submit-team-entry";
+    const nonce = crypto.randomBytes(18).toString("base64");
+    const challenge = process.env.TURNSTILE_SITEKEY ? " https://challenges.cloudflare.com" : "";
 
     const html = entryForm.buildEntryFormHTML(tournament, events, {
       submit_url: postUrl,
+      script_nonce: nonce,
       // 締切・参加料の案内は大会の設定だけから作る(URLの引数で書き換えさせない)
       deadline: db.entryDeadlineLabel(tournament) || "",
       payment_note: tournament.entry_payment_note || "",
@@ -6034,10 +5981,13 @@ app.get("/entry/:id", requireOpenEntryOrAdmin, (req, res) => {
     });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    // 申込フォームは他サイトに埋め込ませない(frame-ancestors 'self' / X-Frame-Options は共通ヘッダが付ける)。
-    // 他の制限(送信先・外部スクリプト)は従来どおり緩めておく: 旧アドレスで開いた申込ページが
-    // 新しい正規アドレスへ送信できること、Turnstile を使う場合に外部スクリプトが読めることを保つため。
-    res.setHeader("Content-Security-Policy", "frame-ancestors 'self';");
+    res.setHeader("Content-Security-Policy", [
+      "default-src 'none'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'self'",
+      "script-src 'nonce-" + nonce + "'" + challenge, "script-src-attr 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'", "font-src 'self' data: " + origin, "img-src 'self' data: blob: " + origin,
+      "connect-src 'self' " + origin, "form-action 'self' " + origin,
+      challenge ? "frame-src" + challenge : "frame-src 'none'",
+    ].join("; "));
     res.send(html);
   } catch (e) {
     recordError(e, req, res, 500);
@@ -6092,7 +6042,7 @@ function lanIPv4s() {
 }
 // テスト時(require('../server'))はサーバを起動せず app と内部関数だけ公開する。
 // 本番(node server.js)は require.main===module が真になり従来どおり起動・常駐する。
-module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, makeSuggestTicket, useSuggestTicket } };
+module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, makeSuggestTicket, useSuggestTicket, effectiveBrowserSession } };
 
 if (require.main === module) {
 setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); }, 15000).unref();

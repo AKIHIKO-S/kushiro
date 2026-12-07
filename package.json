@@ -20,7 +20,7 @@
     "express": "^4.21.0",
     "fflate": "^0.3.8",
     "multer": "^2.1.1",
-    "nodemailer": "^8.0.9",
+    "nodemailer": "10.6.4",
     "pdfjs-dist": "^4.10.38",
     "qrcode": "^1.5.4",
     "web-push": "^3.6.7",

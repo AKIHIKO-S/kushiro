@@ -145,4 +145,5 @@ test("申込修正は保存済みの詳細を返し、事務局への未送信�
   assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"sent");
   assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,409);
   assert.equal(send.mock.callCount(),2);
+  assert.equal(send.mock.calls[1].arguments[0].adminUrl,process.env.PUBLIC_BASE_URL+"/admin#desk/"+tournament.id);
 });

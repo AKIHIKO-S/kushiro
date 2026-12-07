@@ -24,13 +24,22 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 // クラッシュループ→恒久502になり得る。これを防ぐため (1)差し替えは「.incoming へコピー→
 // fsync→rename」の原子的手順、(2)起動時に開けない/破損なら安全網スナップショットから
 // 自動復旧、の2段で守る。
-function _atomicReplaceFile(srcPath, destPath) {
-  // 同一FS内の一時ファイルへコピー→fsync→rename。rename(2) は同一ボリュームで原子的なので、
-  // 途中で死んでも destPath は「旧 or 新」の一貫状態のまま(中間状態が観測されない)。
-  const inc = destPath + ".incoming";
-  try { fs.rmSync(inc, { force: true }); } catch (e) {}
+function _prepareRestoreCopy(srcPath, inc) {
+  // 前回中断した作業用DBのジャーナルを、新しいコピーに適用させない。
+  for (const suffix of ["-journal", "-wal", "-shm", ""]) fs.rmSync(inc + suffix, { force: true });
   fs.copyFileSync(srcPath, inc);
+  const staged = new Database(inc, { fileMustExist: true });
+  try {
+    staged.pragma("journal_mode = DELETE");
+    staged.pragma("foreign_keys = OFF");
+    // セッション表だけを捨て、通常の起動時スキーマで空の表を作り直す。表のない旧版にも対応する。
+    staged.exec("DROP TABLE IF EXISTS main.auth_sessions");
+  } finally { staged.close(); }
   const fd = fs.openSync(inc, "r+"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+function _atomicReplaceFile(srcPath, destPath) {
+  const inc = destPath + ".incoming";
+  _prepareRestoreCopy(srcPath, inc);
   try { fs.rmSync(destPath + "-wal", { force: true }); } catch (e) {}
   try { fs.rmSync(destPath + "-shm", { force: true }); } catch (e) {}
   fs.renameSync(inc, destPath);
@@ -528,6 +537,20 @@ sqlite.exec(`
     FOREIGN KEY (coach_id) REFERENCES coach_accounts(id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS idx_cmember_coach ON coach_members(coach_id);
+
+  -- チーム停止は全員、コード変更はそのコードで入った本人だけ。同じ更新の中で全端末を失効させる。
+  CREATE TRIGGER IF NOT EXISTS coach_account_revoke_sessions AFTER UPDATE OF active, login_code ON coach_accounts
+  WHEN NEW.active=0 OR NEW.login_code<>OLD.login_code
+  BEGIN
+    DELETE FROM auth_sessions WHERE principal_type='coach' AND principal_id=NEW.id
+      AND (NEW.active=0 OR json_extract(scope_json, '$.member_id') IS NULL);
+  END;
+  CREATE TRIGGER IF NOT EXISTS coach_member_revoke_sessions AFTER UPDATE OF active, login_code ON coach_members
+  WHEN NEW.active=0 OR NEW.login_code<>OLD.login_code
+  BEGIN
+    DELETE FROM auth_sessions WHERE principal_type='coach' AND principal_id=NEW.coach_id
+      AND json_extract(scope_json, '$.member_id')=NEW.id;
+  END;
 
   -- 登録団体マスタ(クラブ・学校)。取込で団体名を選手名に誤判定しないための正本リスト。
   -- normalized は照合用(全半角統一/空白除去/異体字畳み/ラテン小文字)。管理画面で追加/削除。
@@ -15817,9 +15840,7 @@ function _swapDbWithSafety(srcPath, restoredLabel) {
   // (差し替え後は this forge では DB 操作不可・要再起動)
   const incoming = DB_PATH + ".incoming";
   try {
-    try { fs.rmSync(incoming, { force: true }); } catch (e) {}
-    fs.copyFileSync(srcPath, incoming);
-    const fd = fs.openSync(incoming, "r+"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    _prepareRestoreCopy(srcPath, incoming);
   } catch (e) {
     try { fs.rmSync(incoming, { force: true }); } catch (e2) {}
     // コピー失敗。DBハンドルは開いたまま=本番は通常どおり継続。再起動不要。
@@ -15985,13 +16006,28 @@ function getAuthSession(token) {
   if (!token) return null;
   const row = sqlite.prepare(`SELECT * FROM auth_sessions WHERE token_hash=?`).get(_hashAuthSecret(token));
   if (!row) return null;
-  if (Date.parse(row.expires_at) <= Date.now()) {
+  let scope = {}; try { scope = JSON.parse(row.scope_json || "{}") || {}; } catch (_) {}
+  let coach;
+  if (row.principal_type === "coach") {
+    // 主監督は明示的な null。識別子のない旧セッションは共同監督と区別できないので再ログインを求める。
+    const member = scope.member_id;
+    if (member === null || typeof member === "string") {
+      coach = sqlite.prepare(`SELECT c.id, c.name, c.team, c.player_cap, m.name AS member_name, m.role AS member_role
+        FROM coach_accounts c LEFT JOIN coach_members m ON m.coach_id=c.id AND m.id=@member AND m.active=1
+        WHERE c.id=@id AND c.active=1 AND (@member IS NULL OR m.id IS NOT NULL)`).get({ id: row.principal_id, member });
+    }
+  }
+  if (Date.parse(row.expires_at) <= Date.now() || (row.principal_type === "coach" && !coach)) {
     sqlite.prepare("DELETE FROM auth_sessions WHERE id=?").run(row.id);
     return null;
   }
   sqlite.prepare("UPDATE auth_sessions SET last_seen_at=datetime('now','localtime') WHERE id=?").run(row.id);
-  let scope = {}; try { scope = JSON.parse(row.scope_json || "{}") || {}; } catch (_) {}
-  return { id: row.id, principal_type: row.principal_type, principal_id: row.principal_id, scope, expires_at: row.expires_at };
+  const session = { id: row.id, principal_type: row.principal_type, principal_id: row.principal_id, scope, expires_at: row.expires_at };
+  if (coach) { session.coach = coach; scope.team = coach.team || ""; }
+  return session;
+}
+function revokeOwnerKeySessions() {
+  sqlite.prepare("DELETE FROM auth_sessions WHERE principal_type='owner'").run();
 }
 function destroyAuthSession(token) {
   if (!token) return { ok: true };
@@ -16047,6 +16083,13 @@ function genRefereeToken() {
   return require("crypto").randomBytes(12).toString("base64url");
 }
 // トークン発行/再発行。enable 指定時は有効/無効も同時に設定。
+function writeRefereeSettings(tournamentId, token, enabled, revoke) {
+  sqlite.transaction(() => {
+    sqlite.prepare("UPDATE tournaments SET referee_token=?, referee_input_enabled=? WHERE id=?")
+      .run(token, enabled ? 1 : 0, tournamentId);
+    if (revoke) sqlite.prepare("DELETE FROM auth_sessions WHERE principal_type='referee' AND json_extract(scope_json, '$.tournament_id')=?").run(tournamentId);
+  })();
+}
 function setRefereeToken(tournamentId, opts) {
   const t = getTournament(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
@@ -16054,8 +16097,7 @@ function setRefereeToken(tournamentId, opts) {
   const enabled = (opts && opts.enable !== undefined)
     ? (opts.enable ? 1 : 0)
     : (t.referee_input_enabled || 0);
-  sqlite.prepare("UPDATE tournaments SET referee_token=?, referee_input_enabled=? WHERE id=?")
-    .run(token, enabled, tournamentId);
+  writeRefereeSettings(tournamentId, token, enabled, true);
   return { token, enabled: !!enabled };
 }
 function setRefereeInputEnabled(tournamentId, enabled) {
@@ -16064,8 +16106,7 @@ function setRefereeInputEnabled(tournamentId, enabled) {
   // 有効化するのにトークン未発行なら同時に発行する
   let token = t.referee_token || "";
   if (enabled && !token) token = genRefereeToken();
-  sqlite.prepare("UPDATE tournaments SET referee_token=?, referee_input_enabled=? WHERE id=?")
-    .run(token, enabled ? 1 : 0, tournamentId);
+  writeRefereeSettings(tournamentId, token, enabled, !enabled);
   return { enabled: !!enabled, token };
 }
 function getRefereeConfig(tournamentId) {
@@ -16386,7 +16427,7 @@ module.exports = {
   kvGet, kvSet, savePushSubscription, getPushSubscriptionsForPlayer, deletePushSubscription, deletePushSubscriptionForPlayer, getPushPlayerIds,
   getPushSubscribersDetailed, deletePushSubscriptionsForPlayer,
   // 認証セッション・本人確認コード・個人情報を含まないアクセス監査
-  createAuthSession, getAuthSession, destroyAuthSession,
+  createAuthSession, getAuthSession, destroyAuthSession, revokeOwnerKeySessions,
   operatorAccounts: require("./lib/operator-accounts").createOperatorAccounts(DB_PATH),
   issuePlayerAccessCode, verifyPlayerAccessCode, logAccessAudit, listAccessAudit,
   // DB スナップショット (バックアップ/復元)

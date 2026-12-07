@@ -32,6 +32,21 @@ const firstReal = (tid) => db.getMatchesByTournament(tid)
     m.player1_name !== "BYE" && m.player2_name !== "BYE" && m.status !== "completed");
 const rowOf = (id) => db.getMatch(id);
 
+test("審判リンクの再発行と入力停止は対象大会の審判セッションだけを失効させる", () => {
+  const a = setup(2), b = setup(2);
+  const session = t => db.createAuthSession({ principal_type:"referee", principal_id:t.id + ":1", scope:{ tournament_id:t.id, court:1 } }).token;
+  db.setRefereeToken(a.id, { enable:true });
+  db.setRefereeToken(b.id, { enable:true });
+  const first = session(a), other = session(b);
+  db.setRefereeToken(a.id, { enable:true });
+  assert.equal(db.getAuthSession(first), null);
+  const renewed = session(a);
+  db.setRefereeInputEnabled(a.id, false);
+  db.setRefereeInputEnabled(a.id, true);
+  assert.equal(db.getAuthSession(renewed), null);
+  assert.equal(db.getAuthSession(other).scope.tournament_id, b.id);
+});
+
 test("on_table でない試合には書けない(pending は 409相当のエラー)", () => {
   const t = setup(4);
   const m = firstReal(t.id);

@@ -193,6 +193,10 @@ test("④ nginx 設定: 必須の指示が入り、秘密を含まない。置�
   }
   assert.strictEqual((c.match(/__SERVER_NAME__/g) || []).length >= 2, true, "置換の目印");
   assert.ok(!/BEGIN (RSA |EC )?PRIVATE KEY|BEGIN CERTIFICATE/.test(c), "鍵・証明書の中身は入れない");
+  for (const config of [c, fs.readFileSync(path.join(D, "nginx.conf"), "utf8")]) {
+    assert.doesNotMatch(config, /add_header\s+(?:Access-Control-Allow-Origin\s+"\*"|X-Frame-Options\s+"ALLOWALL"|Cache-Control\s+"public)/i,
+      "配備用設定はアプリの閲覧制限や保存禁止を緩和しない");
+  }
   assert.match(fs.readFileSync(path.join(D, "nginx-ktta-cache.conf"), "utf8"), /keys_zone=ktta_cache/);
   const env = fs.readFileSync(path.join(D, "ktta.env.example"), "utf8");
   for (const name of ["ADMIN_KEY", "OWNER_KEY", "PUBLIC_BASE_URL", "SMTP_HOST", "GOOGLE_SA_KEY_FILE", "OFFSITE_R2_REMOTE"]) assert.match(env, new RegExp("^" + name + "=$", "m"), name + " は項目名だけ(値なし)");

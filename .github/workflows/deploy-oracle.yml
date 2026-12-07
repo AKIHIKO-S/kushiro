@@ -14,6 +14,9 @@
 
 name: Deploy to Oracle Cloud
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -32,13 +35,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [22, 24]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node }}
+      - name: バックアップ検査に必要なSQLiteを確認
+        run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
       - name: 依存インストール
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: 回帰テスト
         run: npm test
 
@@ -49,7 +57,7 @@ jobs:
     steps:
       # checkout は実際には不要 (deploy は SSH で実行)。スキップして高速化。
       - name: SSH and deploy
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
         with:
           host: ${{ secrets.ORACLE_HOST }}
           username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
@@ -68,11 +76,11 @@ jobs:
             sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
             sudo -u ktta git -C /opt/ktta reset --hard origin/main
 
-            # 念のためバックアップ (失敗しても継続)
-            sudo -u ktta bash /opt/ktta/deploy/backup.sh || echo "backup skipped"
+            # 復元可能な大会DBの控えを作れなければ、依存更新と再起動には進まない。
+            sudo -u ktta bash /opt/ktta/deploy/backup.sh
 
             # 依存更新
-            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev"
+            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
 
             # サービス再起動
             sudo /bin/systemctl restart ktta

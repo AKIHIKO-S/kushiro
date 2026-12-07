@@ -60,10 +60,15 @@ test("受付・本部登録・本人修正・確定件数を実HTTPで検証す�
   });
   const a = tournament("架空大会A");
   const b = tournament("架空大会B");
-  const formHtml = await (await request("/entry/" + a.id)).text();
-  const inlineScripts = [...formHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.ok(inlineScripts.some(x => x[1].includes("async function submitForm")));
-  for (const [, source] of inlineScripts) assert.doesNotThrow(() => new Script(source));
+  const formResponse = await request("/entry/" + a.id);
+  const formHtml = await formResponse.text();
+  const nonce = formResponse.headers.get("content-security-policy").match(/'nonce-([^']+)'/)[1];
+  const inlineScripts = [...formHtml.matchAll(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/g)];
+  assert.ok(inlineScripts.some(x => x[2].includes("async function submitForm")));
+  for (const [, actual, source] of inlineScripts) {
+    assert.equal(actual, nonce);
+    assert.doesNotThrow(() => new Script(source));
+  }
   const submit = (id, entries, opId) => request(`/api/public/tournaments/${id}/submit-team-entry`, "POST",
     { ...form(entries), tournament_id: "偽の大会", action: "update" }, { "X-Op-Id": opId, Origin: base });
   assert.equal((await request(`/api/public/tournaments/${a.id}/submit-team-entry`, "POST",
@@ -71,6 +76,9 @@ test("受付・本部登録・本人修正・確定件数を実HTTPで検証す�
   const first = await submit(a.id, [entrant("検証 甲")], "same-request-id");
   assert.equal(first.status, 201);
   const subA = await first.json();
+  const receipt = await (await submit(a.id, [entrant("検証 甲")], "same-request-id")).json();
+  assert.equal(receipt.replayed, true);
+  assert.equal(receipt.applicant_token, "");
   const subB = await (await submit(b.id, [entrant("検証 乙")], "same-request-id")).json();
   assert.ok(subA.applicant_token && subB.applicant_token);
   assert.notEqual(subA.submission_id, subB.submission_id, "同じ申込IDでも別の大会なら別の申込になる");

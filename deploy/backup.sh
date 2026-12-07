@@ -10,7 +10,9 @@
 # ローテーション: 30日分保持
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+set +x
 set -euo pipefail
+umask 077
 
 # 既定値
 APP_DIR="${APP_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -42,31 +44,48 @@ BACKUP_FILE="$BACKUP_DIR/ktta-$STAMP.db.gz"
 
 # SQLite VACUUM INTO で整合性のあるバックアップ作成
 # (実行中のサーバーがあっても WAL モードで安全にコピー可能)
-TMP_DB="$BACKUP_DIR/.tmp-$STAMP.db"
-if command -v sqlite3 >/dev/null 2>&1; then
-  log "sqlite3 VACUUM INTO でバックアップ中..."
-  sqlite3 "$DB_FILE" "VACUUM INTO '$TMP_DB'"
-  gzip -9 "$TMP_DB"
-  mv "$TMP_DB.gz" "$BACKUP_FILE"
-else
-  # フォールバック: 単純コピー (停止時推奨)
-  log "[WARN] sqlite3 コマンドが無いため単純コピー (実行中の場合 WAL がコピーされない可能性)"
-  gzip -9 -c "$DB_FILE" > "$BACKUP_FILE"
+if ! command -v sqlite3 >/dev/null 2>&1; then
+  log "[ERROR] sqlite3 がないため整合性のあるバックアップを作成できません。転送と世代削除は行いません。"
+  exit 1
 fi
+WORK_DIR=$(mktemp -d "$BACKUP_DIR/.backup-XXXXXXXX")
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+# 出力先を固定の相対名にし、ディレクトリ名を SQL に埋め込まない。
+case "$DB_FILE" in /*) ;; *) DB_FILE="$PWD/$DB_FILE" ;; esac
+log "sqlite3 VACUUM INTO でバックアップ中..."
+(cd -- "$WORK_DIR" && sqlite3 -batch -readonly "$DB_FILE" "VACUUM INTO 'snapshot.db'")
+gzip -9 -c "$WORK_DIR/snapshot.db" > "$WORK_DIR/snapshot.gz"
+# 同じ秒に別の実行があっても、完成済みの世代を上書きしない。
+ln "$WORK_DIR/snapshot.gz" "$BACKUP_FILE"
 
 SIZE=$(stat -f%z "$BACKUP_FILE" 2>/dev/null || stat -c%s "$BACKUP_FILE" 2>/dev/null || echo "?")
-log "[OK] バックアップ完了: $BACKUP_FILE (${SIZE} bytes)"
+log "[OK] バックアップ完了: ktta-$STAMP.db.gz (${SIZE} bytes)"
 
 # ── オフサイト退避(任意・env で有効化) ──
 # 既定では全バックアップが本機 /var/data に同居し、メディア/VM喪失・誤削除・課金切れで全損する。
-# OFFSITE_CMD を設定すると、バックアップ毎に「<コマンド> <バックアップファイル> <宛先>」を実行して別ロケーション
-# へ1コピー退避する(別アカウント/別リージョン推奨)。転送失敗でも本体バックアップは成功扱い(WARNのみ)。
+# 以下の3形式だけを受け付ける。シェル式・追加オプションは解釈しない。
+# 設定不備・転送失敗でも本体バックアップは成功扱い(WARNのみ)。
 #   OCI Object Storage : OFFSITE_CMD='oci os object put -bn ktta-backups --force --file'
 #   S3互換             : OFFSITE_CMD='aws s3 cp'         OFFSITE_DEST='s3://ktta-backups/'
 #   rclone             : OFFSITE_CMD='rclone copy'       OFFSITE_DEST='myremote:ktta-backups'
+copy_offsite() {
+  local dest="${OFFSITE_DEST:-}"
+  local oci_form='^oci os object put -bn ([A-Za-z0-9_][A-Za-z0-9_.-]*) --force --file$'
+  case "$OFFSITE_CMD" in
+    'aws s3 cp')
+      [[ "$dest" == s3://?* ]] || return 1
+      aws s3 cp "$BACKUP_FILE" "$dest" ;;
+    'rclone copy')
+      [[ "$dest" =~ ^[[:alnum:]_][[:alnum:]_.\ -]*: ]] || return 1
+      rclone copy "$BACKUP_FILE" "$dest" ;;
+    *)
+      [[ -z "$dest" && "$OFFSITE_CMD" =~ $oci_form ]] || return 1
+      oci os object put -bn "${BASH_REMATCH[1]}" --force --file "$BACKUP_FILE" ;;
+  esac
+}
 if [ -n "${OFFSITE_CMD:-}" ]; then
-  log "オフサイト退避: $OFFSITE_CMD <file> ${OFFSITE_DEST:-}"
-  if eval "$OFFSITE_CMD \"$BACKUP_FILE\" ${OFFSITE_DEST:-}"; then
+  # 転送ツールの標準出力・標準エラーにも認証情報や宛先が含まれ得る。
+  if copy_offsite >/dev/null 2>&1; then
     log "[OK] オフサイト退避完了"
   else
     log "[WARN] オフサイト退避に失敗(本体バックアップは成功)。OFFSITE_CMD/認証を確認してください。"
