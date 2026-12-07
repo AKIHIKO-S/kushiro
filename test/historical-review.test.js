@@ -232,6 +232,48 @@ function linkedRoster(event, size, pair=false) {
   });
 }
 
+test("先に上位回戦で敗退した選手を下位回戦の勝者として登録できる", () => {
+  const event="上位から手入力", r=linkedRoster(event,4);
+  store.seedRoster("test-cup",event,r,[candidate("1回戦",2,3)]);
+  const final=store.addMatch("test-cup",event,matchData("決勝",1,2),"owner");
+  assert.ok(final.id,final.error);
+  assert.deepEqual(final.ledger.candidates[0].advanced_slots,[2]);
+  const data={...matchData("1回戦",2,3),candidate_no:1};
+  assert.match(store.addMatch("test-cup",event,{...data,winner_slot:3,loser_slot:2},"owner").error,/後の回戦に進出済み/);
+  const preview=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:preview.advancement_token},"owner");
+  assert.ok(saved.id,saved.error);
+  assert.equal(saved.ledger.candidates.length,0);
+  const rows=db.getPlayer(r[1].player_id).matches;
+  assert.equal(rows.find(m=>m.round==="決勝").loser_id,r[1].player_id);
+  assert.equal(rows.find(m=>m.round==="1回戦").winner_id,r[1].player_id);
+});
+
+test("確認待ちの敗者を変更しても、元の敗者や下位候補を誤登録しない", () => {
+  const event="敗者の変更", r=linkedRoster(event,6,true);
+  store.seedRoster("test-cup",event,r,[candidate("準決勝",1,2),candidate("1回戦",1,4),candidate("準決勝",1,5)]);
+  const data={...matchData("準決勝",1,3),candidate_no:1};
+  assert.match(store.addMatch("test-cup",event,{...data,loser_slot:5,preview:true},"owner").error,/別の確認待ち行/);
+  assert.match(store.addMatch("test-cup",event,{...data,candidate_no:9},"owner").error,/開き直して/);
+  assert.match(store.addMatch("test-cup",event,data,"owner").error,/確認してから/);
+  const preview=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.deepEqual(preview.advancement,[]);
+  assert.equal(store.getLedger("test-cup",event).summary.matches,0);
+  assert.match(store.addMatch("test-cup",event,{...data,loser_slot:6,advancement_token:preview.advancement_token},"owner").error,/変わりました/);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:preview.advancement_token},"owner");
+  assert.ok(saved.id,saved.error);
+  assert.deepEqual(saved.ledger.candidates.map(c=>c.candidate_no),[2,3]);
+  assert.ok(saved.ledger.pending.some(s=>s.slot===2));
+  assert.ok(!saved.ledger.pending.some(s=>s.slot===3));
+  for (const slot of [r[0],r[2]]) for (const id of [slot.player_id,slot.partner_player_id]) {
+    assert.equal(db.getPlayer(id).matches[0].id,saved.id);
+  }
+  for (const slot of [r[1],r[3]]) assert.equal(db.getPlayer(slot.player_id).matches.length,0);
+  const reopened=store.voidMatch("test-cup",event,saved.id,"owner").candidates[0];
+  assert.deepEqual([reopened.slot_a,reopened.slot_b],[1,3]);
+  assert.match(reopened.source,/原本の確認が必要/);
+});
+
 test("決勝の両出場枠の前の勝利を、表示した分だけ確定して一緒に取り消す", () => {
   const event="自動反映の決勝", r=linkedRoster(event,8);
   store.seedRoster("test-cup",event,r,[
