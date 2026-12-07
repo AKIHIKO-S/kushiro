@@ -61,6 +61,7 @@ function buildEntryFormHTML(tournament, events, opts) {
   const turnstileSitekey = opts.turnstile_sitekey || "";   // 設定時のみ Turnstile ウィジェットを表示
   const _c = _formPreamble(tournament, opts, events);
   const { deadline, paymentNote, notes, tournName, tournDate } = _c;
+  const titleParts = tournName.trim().split(/\s+/).map(part => '<span class="title-part">' + part + '</span>').join(' ');
   // 書体・ロゴは配信元(このアプリ)から読む。絶対URLにして、配信元が変わっても同じ見た目にする
   const assetOrigin = ((String(submitUrl).match(/^https?:\/\/[^/]+/) || [""])[0]);
   events = _c.events;   // 壊れた event_config (name=オブジェクト) は _formPreamble で正規化済み
@@ -1473,7 +1474,7 @@ ${turnstileSitekey ? '<script src="https://challenges.cloudflare.com/turnstile/v
 <body>
 <div class="form-header">
   <div class="st-brand"><img src="${assetOrigin}/shared/assets/ktta-logo-256.png" alt="" width="64" height="64"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small></span></div>
-  <h1><span class="seal">大会申込</span>${tournName.trim().split(/\s+/).map(part => '<span class="title-part">' + part + '</span>').join(' ')}</h1>
+  <h1><span class="seal">大会申込</span>${titleParts}</h1>
   <div class="meta">
     <span>開催日 ${tournDate || "日程未定"}</span>
     ${tournament.venue ? "<span>会場 " + escapeHtml(tournament.venue) + "</span>" : ""}
