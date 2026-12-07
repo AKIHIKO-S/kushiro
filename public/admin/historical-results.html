@@ -253,6 +253,7 @@
     const base = "/api/admin/historical-ledgers/" + encodeURIComponent(tid);
     const $ = id => document.getElementById(id);
     let ledger = null, mode = "match", candidate = null;
+    const roundLabel=round=>ledger?.round_labels?.[round] || round;
     function notifyHistoryChanged() {
       if (typeof BroadcastChannel !== "function") return;
       const channel = new BroadcastChannel("ktta-player-history");
@@ -330,7 +331,7 @@
       $("loserLabel").textContent=mode==="absence" ? "対象の枠" : "敗者（対戦相手）";
       $("entryContext").classList.toggle("hidden",mode==="absence");
       const label=s=>s?`枠${s.slot} ${names(s)}${teams(s)?`（${teams(s)}）`:""}`:"未選択";
-      for (const [id,value] of [["contextRound",currentRound()||"未選択"],
+      for (const [id,value] of [["contextRound",roundLabel(currentRound())||"未選択"],
         ["contextWinner",label(slotByNumber(winner))],["contextLoser",label(slotByNumber(select.value))]]) {
         if ($(id).textContent!==value) $(id).textContent=value;
       }
@@ -393,8 +394,9 @@
       $("entrySection").scrollIntoView({block:"start"});$("candidateWinner").focus({preventScroll:true});
     }
     function render() {
-      $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event}`;
+      $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event_label || ledger.event}`;
       batchView.setLedger(ledger);
+      for (const option of $("round").options) if(option.value) option.textContent=roundLabel(option.value);
       for(const id of ["pendingList","entrySection","identitySection"]) $(id).classList.toggle("hidden",!ledger.has_roster);
       $("sEntrants").textContent = ledger.summary.entrants;
       $("sMatches").textContent = ledger.summary.matches;
@@ -404,13 +406,13 @@
       $("showUnlinked").hidden=!ledger.summary.identity_matches;
       $("candidateSection").classList.toggle("hidden",!ledger.candidates?.length);
       const ordered=[...(ledger.candidates || [])].sort((a,b)=>roundPriority.indexOf(b.round)-roundPriority.indexOf(a.round)||a.candidate_no-b.candidate_no);
-      const top=ordered.filter(c=>c.round==="決勝"||c.round==="準決勝");
-      const earlier=ordered.filter(c=>roundPriority.indexOf(c.round)<6);
+      const top=ordered.filter(c=>["決勝","準決勝"].includes(roundLabel(c.round)));
+      const earlier=ordered.filter(c=>!top.includes(c));
       function candidateRow(c) {
         const row=document.createElement("div");row.className="row";
         const label=document.createElement("span");label.className="slot";label.textContent=c.candidate_no;
         const pair=document.createElement("span");pair.className="person";
-        pair.textContent=c.round+" "+[c.slot_a,c.slot_b].map(n=>names(ledger.slots.find(s=>s.slot===n))).join(" 対 ");
+        pair.textContent=roundLabel(c.round)+" "+[c.slot_a,c.slot_b].map(n=>names(ledger.slots.find(s=>s.slot===n))).join(" 対 ");
         const source=document.createElement("small");source.textContent=c.source;pair.append(source);
         const button=document.createElement("button");button.type="button";
         button.textContent=c.round==="決勝" || c.round==="準決勝" ? "勝ち上がりを確認" : "判定する";
@@ -469,9 +471,9 @@
     function renderHistory() {
       const term=$("historySearch").value.trim().toLowerCase();
       const body=$("historyBody"); body.replaceChildren();
-      for (const m of [...ledger.matches].reverse().filter(m=>`${m.round} ${matchNames(m,"winner")} ${matchNames(m,"loser")}`.toLowerCase().includes(term))) {
+      for (const m of [...ledger.matches].reverse().filter(m=>`${roundLabel(m.round)} ${matchNames(m,"winner")} ${matchNames(m,"loser")}`.toLowerCase().includes(term))) {
         const row=document.createElement("tr");
-        for (const value of [m.round,matchNames(m,"winner"),matchNames(m,"loser"),m.is_walkover?"不戦勝":m.historical_advancement_from?"勝ち上がりから登録":"試合",m.review_note || (m.result_source==="historical_manual"?"手入力":"原本確認")]) {
+        for (const value of [roundLabel(m.round),matchNames(m,"winner"),matchNames(m,"loser"),m.is_walkover?"不戦勝":m.historical_advancement_from?"勝ち上がりから登録":"試合",m.review_note || (m.result_source==="historical_manual"?"手入力":"原本確認")]) {
           const cell=document.createElement("td");cell.textContent=value;row.append(cell);
         }
         if(m.result_source==="historical_manual") {
@@ -508,7 +510,7 @@
       const url=`${base}/matches/${encodeURIComponent(m.id)}/review`;
       const key=savedReviewRequest={url,fields:{}};
       savedReviewReset();
-      $("savedReviewRound").textContent=m.round;
+      $("savedReviewRound").textContent=roundLabel(m.round);
       $("savedReviewPeople").replaceChildren();$("savedReviewWinner").replaceChildren();
       $("savedReviewWon").value=$("savedReviewLost").value="";$("savedReviewGames").open=false;
       $("savedReviewPreview").disabled=true;
@@ -606,7 +608,7 @@
           (result.outcome && result.was_public ? "訂正した対戦は、再確認まで非公開になります。" : "");
         const holds=$("savedReviewHolds");holds.replaceChildren();
         if(result.holds.length) for (const row of result.holds) {
-          const li=document.createElement("li");li.textContent=`確認待ちへ戻す：${row.round} ${row.winner} 対 ${row.loser}`;holds.append(li);
+          const li=document.createElement("li");li.textContent=`確認待ちへ戻す：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
         }
         $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;$("savedReviewAttest").focus();
       } catch(e) { await showSavedReviewError(review,e); }
@@ -640,7 +642,7 @@
         $("tournamentTitle").textContent=overview.tournament.name;
         $("chooser").classList.remove("hidden");
         $("eventChoice").add(new Option(overview.events.length ? "種目・ブロックを選択" : "台帳は未登録です",""));
-        overview.events.forEach(name=>$("eventChoice").add(new Option(name,name,false,name===event)));
+        overview.events.forEach(name=>$("eventChoice").add(new Option(overview.event_labels?.[name] || name,name,false,name===event)));
         if(event) { ledger=await request(`${base}?event=${encodeURIComponent(event)}`); $("ledgerContent").classList.remove("hidden"); render(); }
         message("");
       }
@@ -823,10 +825,10 @@
             bracket_line:$("bracketLine").checked,...(candidate?{candidate_no:candidate.candidate_no}:{})};
           const preview=await request(`${base}/matches`,"POST",{...data,preview:true});
           const nameOf=slot=>names(ledger.slots.find(s=>s.slot===slot));
-          const additions=preview.advancement.map(p=>`${p.round}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
+          const additions=preview.advancement.map(p=>`${roundLabel(p.round)}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
           const score=data.winner_sets!==""?`（${data.winner_sets}-${data.loser_sets}）`:"";
           const line=data.bracket_line ? "（勝ち上がり線で確認）" : "";
-          if(!await confirmMatch(`${round}：勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}${line}`,additions,corrected))return;
+          if(!await confirmMatch(`${roundLabel(round)}：勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}${line}`,additions,corrected))return;
           const out=await request(`${base}/matches`,"POST",{...data,advancement_token:preview.advancement_token});
           ledger=out.ledger;
           advanced=out.advancement.length;

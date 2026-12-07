@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
 const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
+const { historicalRoundView } = require("./lib/historical-rounds");
 const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダー検証 (admin と同一実装)
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
@@ -1534,6 +1535,14 @@ function getPlayer(id) {
     sets: [], opp_team: _oppTeamOf(m, player.id, m.winner_id === player.id || m.historical_winner_partner_id === player.id),
     withdrew: m.loser_id === player.id || m.historical_loser_partner_id === player.id, tournament_label: tournamentLabel(m.tournament_name, m.tournament_date)
   }));
+  const roundViews = new Map();
+  const tournamentRound = m => {
+    if (!["historical_pdf","historical_manual"].includes(m.result_source)) return m;
+    if (!roundViews.has(m.tournament_id)) roundViews.set(m.tournament_id,historicalRoundView(sqlite,m.tournament_id));
+    return roundViews.get(m.tournament_id).match(m);
+  };
+  player.matches=player.matches.map(tournamentRound);
+  player.walkovers=player.walkovers.map(tournamentRound);
   // 出場回数は試合データ由来の自動集計に一本化(オーナー決定 2026-07-18・手動appearances列は表示に使わない)。
   // = その選手が対戦した(winner/loser)大会の異なり数。閲覧・詳細の「出場大会」と同義になり、カードの
   //   「出場N回」と食い違わない。統合(merged_into)後はmatchesがsurvivorへ張り替わるので統合先で合算される。

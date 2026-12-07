@@ -40,6 +40,7 @@
     const storageKey="ktta.historical.batch:"+key;
     const draft=new Map(), holds=new Set(), imageHints=new Map();
     let ledger, slots=new Map(), round="", pending, sending=false;
+    const roundLabel=round=>ledger?.round_labels?.[round] || round;
     const scan={url:"",level:1,image:null,points:[],state:null,cursor:null,sequence:0};
     const make=(tag,cls,text)=>{
       const node=document.createElement(tag);
@@ -108,7 +109,7 @@
       row.dataset.saved=m.id;
       const incomplete=incompleteMatch(m);
       const needsReview=m.review_state==="recheck";
-      head.append(make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
+      head.append(make("span","",roundLabel(m.round)),make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
         needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
       const canLink=!!m.identity_editable && typeof openSaved==="function";
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
@@ -143,14 +144,14 @@
             if(!draft.has(no)&&draft.size>=128){notice("一度に確認できるのは128試合までです。",true);return;}
             draft.set(no,{candidate_no:no,winner_slot:slot,kind:value?.kind||"played"});
             const next=downstream(c,slot);
-            notice(next?`${names(s)}：次の対戦候補は ${next.round}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
+            notice(next?`${names(s)}：次の対戦候補は ${roundLabel(next.round)}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
             saveDraft();render();
           }}));
       }
       const foot=make("div","hb-rowfoot");
       const next=value && downstream(c,value.winner_slot);
       const source=make("p","sub",[hint.text && (hint.slot?`${hint.text}：${names(slots.get(hint.slot))}`:hint.text),
-        next?`${next.round}の対戦 ${next.candidate_no}に進出候補`:""].filter(Boolean).join(" / "));
+        next?`${roundLabel(next.round)}の対戦 ${next.candidate_no}に進出候補`:""].filter(Boolean).join(" / "));
       if(c.source)source.title=c.source;
       foot.append(source);
       if(blocked.length) {
@@ -174,7 +175,7 @@
       found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));
       if(!found.includes(round))round=found[0]||"";
       $("batchRounds").replaceChildren(...found.map(r=>{
-        const b=button(r||"回戦なし",()=>{round=r;notice("");render();},"");
+        const b=button(roundLabel(r)||"回戦なし",()=>{round=r;notice("");render();},"");
         b.dataset.hbFocus="round-"+found.indexOf(r);
         b.setAttribute("aria-current",String(r===round));
         b.append(make("small","",`${ledger.matches.filter(m=>m.round===r).length} 登録済み`));
@@ -210,7 +211,7 @@
     }
     $("batchQuick").onclick=()=>quick(quickEligible,c=>c.confirmed_winner_slot);
     $("batchImageQuick").onclick=()=>quick(imageEligible,c=>imageHints.get(c.candidate_no));
-    const resultLine=r=>`${r.round}：${names(slots.get(r.winner_slot))} 対 ${names(slots.get(r.loser_slot))}${r.kind==="walkover"?"（不戦勝）":""}`;
+    const resultLine=r=>`${roundLabel(r.round)}：${names(slots.get(r.winner_slot))} 対 ${names(slots.get(r.loser_slot))}${r.kind==="walkover"?"（不戦勝）":""}`;
     $("batchPreview").onclick=async()=>{
       const batch=[...draft.values()].map(row=>({...row}));
       sending=true;render();
@@ -219,7 +220,7 @@
         pending={batch,result};
         const items=$("batchReviewItems");items.replaceChildren();
         for(const [label,rows,format] of [["新規",result.add,resultLine],["登録済み",result.existing,resultLine],
-          ["保存せず保留",result.hold,r=>`${r.round} 対戦 ${r.candidate_no}：${r.reason}`]]){
+          ["保存せず保留",result.hold,r=>`${roundLabel(r.round)} 対戦 ${r.candidate_no}：${r.reason}`]]){
           items.append(make("h3","",`${label} ${rows.length}試合`));
           if(rows.length){const list=make("ul","");list.append(...rows.map(r=>make("li","",format(r))));items.append(list);}
         }

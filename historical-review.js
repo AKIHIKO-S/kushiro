@@ -31,6 +31,8 @@ function priorResult(source, advancingSlot) {
   return null;
 }
 
+const { historicalRoundView } = require("./lib/historical-rounds");
+
 function createHistoricalReviewStore(dbPath, connection) {
   const sql = connection || new Database(dbPath);
   sql.pragma("busy_timeout = 5000");
@@ -323,7 +325,9 @@ function createHistoricalReviewStore(dbPath, connection) {
     const events = sql.prepare(`SELECT event FROM historical_review_slots WHERE tournament_id=?
       UNION SELECT event FROM matches WHERE tournament_id=? AND result_source IN ('historical_pdf','historical_manual')
         AND (status='completed' OR (status='void' AND review_state='recheck')) AND event<>'' ORDER BY event`).all(tid,tid);
-    return { tournament: t, events: events.map(row => row.event) };
+    const view=historicalRoundView(sql,tid);
+    return { tournament: t, events: events.map(row => row.event),
+      event_labels:Object.fromEntries(events.map(row=>[row.event,view.eventInfo(row.event).label])) };
   }
 
   function getLedger(tid, event) {
@@ -332,6 +336,10 @@ function createHistoricalReviewStore(dbPath, connection) {
     if (!event || event.length > 100) return error("種目を指定してください");
     const slots = slotsFor.all(tid, event);
     const allMatches = matchesFor.all(tid, event);
+    const view=historicalRoundView(sql,tid);
+    const presentation={event_label:view.eventInfo(event).label,
+      round_labels:Object.fromEntries([...new Set([...ROUNDS.keys(),...allMatches.map(m=>m.round)])]
+        .map(round=>[round,view.roundLabel(event,round)]))};
     const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m)});
     const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
     const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
@@ -339,7 +347,7 @@ function createHistoricalReviewStore(dbPath, connection) {
     if (!slots.length) {
       const archived = matches.filter(m=>["historical_pdf","historical_manual"].includes(m.result_source));
       if (!archived.length && !recheck.length) return error("この種目の出場枠台帳は未登録です");
-      return {tournament:t,event,has_roster:false,slots:[],matches:archived,pending:[],candidates:[],voided:[],recheck,issues:[],
+      return {tournament:t,event,...presentation,has_roster:false,slots:[],matches:archived,pending:[],candidates:[],voided:[],recheck,issues:[],
         summary:{entrants:0,matches:archived.length,losses:0,absent:0,pending:0,identity_slots:0,identity_matches:identityMatches,champion:null,complete:false}};
     }
     const roster = new Map(slots.map(s => [slotKey(s), s]));
@@ -390,7 +398,7 @@ function createHistoricalReviewStore(dbPath, connection) {
           confirmed_winner_slot:confirmed ? original : null};
       });
     return {
-      tournament: t, event, has_roster:true, slots: reviewedSlots, matches:withSlot, pending, candidates,
+      tournament: t, event, ...presentation, has_roster:true, slots: reviewedSlots, matches:withSlot, pending, candidates,
       voided: allMatches.filter(m => m.status === "void"), recheck, issues,
       summary: { entrants: slots.length, matches: matches.length, losses: losses.size,
         absent: reviewedSlots.filter(s => s.result === "欠場・取消").length,
