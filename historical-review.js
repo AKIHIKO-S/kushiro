@@ -90,7 +90,10 @@ function createHistoricalReviewStore(dbPath, connection) {
   const key = (name, team) => `${name}\u0000${team}`;
   const pairTeam = s => [...new Set([s.team, s.partner_team].filter(Boolean))].join(" / ");
   const slotKey = s => key([s.name, s.partner_name].filter(Boolean).join("・"), pairTeam(s));
-  const matchKey = (m, side) => key([m[side + "_name"], m["historical_" + side + "_partner_name"]].filter(Boolean).join("・"), m[side + "_team"]);
+  const matchKey = (m, side) => {
+    const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
+    return key(p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n,m[side+"_team"]);
+  };
   const pairKey = (round,a,b) => JSON.stringify([round,...[a,b].sort()]);
   const error = (message) => ({ error: message });
   const tournament = sql.prepare("SELECT id,name,date FROM tournaments WHERE id=?");
@@ -129,6 +132,133 @@ function createHistoricalReviewStore(dbPath, connection) {
     return !ids.every(active) || ids.length!==new Set(ids).size;
   };
 
+  const identityKey = value => String(value || "").replace(/[\s\u3000]+/gu,"");
+  const identityTeam = value => value && !/\/|／|^(?:不明|未定|個人|無所属)$/u.test(value) ? identityKey(value) : "";
+  const archiveEntry = sql.prepare(`SELECT name,team,partner_name,partner_team,player_id,partner_player_id
+    FROM entrants WHERE tournament_id=? AND id=?`);
+  const bulkEligible = m => m?.status==="completed" && historic(m) && !/(?:団体|リーグ|総当たり)/u.test(m.event+" "+m.round)
+    && !m.next_match_id && !m.winner_rating_delta && !m.loser_rating_delta && m.review_state!=="recheck";
+
+  function bulkMatchPeople(m,slots) {
+    if (!bulkEligible(m)) return null;
+    const hasRefs=!!(m.player1_entrant_id || m.player2_entrant_id);
+    const winnerIndex=hasRefs ?
+      [m.player1_entrant_id,m.player2_entrant_id].findIndex(r=>r && r===m.winner_entrant_id) :
+      matchPositions(m,ownRole(m,"winner"),ownRole(m,"loser"));
+    if (winnerIndex===null || (hasRefs && winnerIndex===-1))return null;
+    const groups=sides.map((side,i)=>{
+      const index=winnerIndex===-1 ? -1 : i===0 ? winnerIndex : 1-winnerIndex;
+      const raw=rolesOf(m,side);
+      const source=hasRefs ? archiveEntry.get(m.tournament_id,m[`player${index+1}_entrant_id`]) :
+        slots.find(slot=>slot.event===m.event && sideMatchesSlot(m,side,slot));
+      if (hasRefs && !source) return null;
+      if (source) {
+        const names=[source.name,source.partner_name || ""];
+        const printed=m[side+"_name"];
+        if ((printed!==names[0] && printed!==names.filter(Boolean).join("・")) ||
+          (raw[1]?.name && raw[1].name!==names[1]) || (isDoubles(m) && !names[1]) ||
+          (index>=0 && m[`player${index+1}_name`] && ![names[0],names.filter(Boolean).join("・")].includes(m[`player${index+1}_name`]))) return null;
+      }
+      return raw.map((original,j)=>{
+        const sourceId=j===0?source?.player_id:source?.partner_player_id;
+        const positionId=j===0 && index>=0?m[`player${index+1}_id`]:null;
+        const ids=[...new Set([original.id,sourceId,positionId].filter(Boolean))];
+        return {name:(j===0?source?.name:source?.partner_name) || original.name,
+          team:source ? (j===0 ? source.team : source.partner_team || (identityTeam(original.team) ? source.team : "")) : original.team,
+          id:ids[0] || null, conflicted:ids.length>1, rowId:original.id, position:j===0?index:-1};
+      });
+    });
+    if (groups.some(g=>!g) || groups.flat().some(p=>p.conflicted)) return null;
+    return Object.fromEntries(sides.map((side,i)=>[side,groups[i]]));
+  }
+
+  function bulkIdentity(tid,event,matchId,data,actor,recordOp) {
+    return sql.transaction(()=>{
+      const t=tournament.get(tid);
+      const role=data.bulk_identity;
+      const index=role?.index;
+      const selected=/^\d{6}$/u.test(role?.number) ? byNumber.get(role.number) : null;
+      if (!t || !selected || ![0,1].includes(index) || (matchId && !sides.includes(role.side)))
+        return error("対象の選手と6桁の選手IDを確認してください");
+      const slots=sql.prepare("SELECT * FROM historical_review_slots WHERE tournament_id=? ORDER BY event,slot").all(tid);
+      const slotPerson=(s,i)=>i===0 ? {name:s.name,team:s.team,id:s.player_id} :
+        {name:s.partner_name,team:s.partner_team || s.team,id:s.partner_player_id};
+      const anchorSlot=!matchId && slots.find(s=>s.event===event && s.slot===Number(data.slot) &&
+        s.disposition!=="absent" && !/団体|リーグ|総当たり/u.test(s.event));
+      const anchorMatch=matchId && reviewMatch.get(matchId,tid,event);
+      const anchor=matchId ? bulkMatchPeople(anchorMatch,slots)?.[role.side]?.[index] : anchorSlot && slotPerson(anchorSlot,index);
+      const name=identityKey(anchor?.name), team=identityTeam(anchor?.team);
+      if (!name || !team) return error("原本で選手ごとの氏名・所属を確認できないため、一括照合できません");
+      if (anchor.id && anchor.id!==selected.id) return error("照合済みの選手IDは変更できません");
+      const affiliation=sql.prepare(`SELECT team FROM affiliations WHERE player_id=? AND
+        (start_date IS NULL OR start_date='' OR start_date<=?) AND (end_date IS NULL OR end_date='' OR end_date>=?)`);
+      const belongs=p=>identityTeam(p.team)===team || affiliation.all(p.id,t.date,t.date).some(r=>identityTeam(r.team)===team);
+      if (!anchor.id && (identityKey(selected.name)!==name || !belongs(selected)))
+        return error("氏名と当時の所属が選手DBと一致しません。元の枠で原本を確認して個別に照合してください");
+      if (sql.prepare("SELECT id,name,team FROM players WHERE merged_into IS NULL AND id<>?").all(selected.id)
+        .some(p=>identityKey(p.name)===name && belongs(p))) return error("氏名と所属が同じ選手が複数います。個別に照合してください");
+
+      const fits=p=>identityKey(p.name)===name && identityTeam(p.team)===team;
+      const counts=new Map();
+      const append=(evt,field)=>{const r=counts.get(evt) || {event:evt,matches:0,slots:0,skipped:0};r[field]++;counts.set(evt,r);};
+      const slotHits=slots.flatMap(s=>s.disposition!=="absent" && !/団体|リーグ|総当たり/u.test(s.event)
+        ? [0,1].filter(i=>fits(slotPerson(s,i))).map(i=>({s,i,p:slotPerson(s,i)})) : []);
+      const rows=sql.prepare(`SELECT * FROM matches WHERE tournament_id=? AND status='completed'
+        AND result_source IN ('historical_pdf','historical_manual') ORDER BY event,round_order,match_no,id`).all(tid);
+      const groupsByMatch=new Map(rows.filter(bulkEligible).map(m=>[m.id,bulkMatchPeople(m,slots)]));
+      const invalidEvents=new Set(slotHits.filter(h=>(h.p.id && h.p.id!==selected.id) ||
+        slotHits.some(x=>x!==h && x.s.event===h.s.event)).map(h=>h.s.event));
+      for (const m of rows) {
+        const groups=groupsByMatch.get(m.id);
+        if (groups && Object.values(groups).flat().some(p=>fits(p) && p.id && p.id!==selected.id)) invalidEvents.add(m.event);
+      }
+      const slotChanges=[];
+      for (const hit of slotHits) {
+        const {s,p}=hit;
+        if (invalidEvents.has(s.event) || (p.id && p.id!==selected.id)) {append(s.event,"skipped");continue;}
+        if (p.id!==selected.id){slotChanges.push(hit);append(s.event,"slots");}
+      }
+      const changes=[];
+      for (const m of rows) {
+        if (!bulkEligible(m)) continue;
+        const groups=groupsByMatch.get(m.id);
+        if (!groups) {
+          if (sides.some(side=>rolesOf(m,side).some(p=>identityKey(p.name)===name)))append(m.event,"skipped");
+          continue;
+        }
+        const matching=sides.flatMap(side=>groups[side].flatMap((p,i)=>fits(p)?[{side,p,i}]:[]));
+        if (!matching.length) {
+          if (Object.values(groups).flat().some(p=>identityKey(p.name)===name && !p.id))append(m.event,"skipped");
+          continue;
+        }
+        const [{side,p,i}]=matching;
+        const others=Object.values(groups).flat().filter(x=>x!==p);
+        const ids=[selected.id,...others.map(x=>x.rowId)].filter(Boolean);
+        if (invalidEvents.has(m.event) || matching.length!==1 || (p.id && p.id!==selected.id) ||
+          others.some(x=>x.id===selected.id) || (m.public_player_history && (!others.every(x=>active(x.rowId)) || new Set(ids).size!==ids.length))) {
+          append(m.event,"skipped");continue;
+        }
+        if (p.rowId===selected.id && (p.position<0 || m[`player${p.position+1}_id`]===selected.id))continue;
+        const fields=i===1 ? {[`historical_${side}_partner_id`]:selected.id} : {[`${side}_id`]:selected.id};
+        if (i===1 && !m[`historical_${side}_partner_name`])fields[`historical_${side}_partner_name`]=p.name;
+        if (p.position>=0)fields[`player${p.position+1}_id`]=selected.id;
+        changes.push({m,fields});append(m.event,"matches");
+      }
+      const planned={person:{name:anchor.name,team:anchor.team,number:selected.player_no},
+        matches:changes.length,slots:slotChanges.length,events:[...counts.values()]};
+      const token=crypto.createHash("sha256").update(JSON.stringify([tid,event,matchId,data.slot,role,anchor,selected,planned,slotChanges,changes])).digest("hex");
+      if (data.preview===true)return {...planned,token};
+      if (!changes.length && !slotChanges.length) return error("この大会に反映できる未照合の枠・試合はありません");
+      if (data.token!==token || data.attested!==true) return error("反映する枠や試合が変わりました。もう一度確認してください");
+      for (const {s,i} of slotChanges)updateSlotIdentity(s,i===0?selected.id:s.player_id,i===1?selected.id:s.partner_player_id,s.evidence,actor);
+      for (const {m,fields} of changes)
+        sql.prepare(`UPDATE matches SET ${Object.keys(fields).map(c=>c+"=?").join(",")} WHERE id=?`).run(...Object.values(fields),m.id);
+      if (recordOp) recordOp(tid,"historical_identity_bulk","過去大会の選手IDを一括照合",
+        changes.map(x=>x.m.id),{matches:changes.map(x=>x.m),historicalSlots:slotChanges.map(x=>x.s)});
+      return {...planned,ledger:getLedger(tid,event)};
+    }).immediate();
+  }
+
   function matchPositions(m, w, l) {
     const hints = new Set();
     const pair = [w,l];
@@ -151,9 +281,13 @@ function createHistoricalReviewStore(dbPath, connection) {
 
   function getMatchReview(tid,event,id) {
     const m=reviewMatch.get(id,tid,event);
-    if (!canEdit(m)) return error("この画面から照合・訂正できる試合ではありません");
-    return {id,round:m.round,review_state:m.review_state,public:!!m.public_player_history,
-      sides:Object.fromEntries(sides.map(side=>[side,rolesOf(m,side)
+    const editable=canEdit(m);
+    const roster=m && slotsFor.all(tid,event);
+    const bulk=m && bulkMatchPeople(m,roster);
+    if (!editable && !bulk) return error("この画面から照合・訂正できる試合ではありません");
+    return {id,round:m.round,review_state:m.review_state,public:!!m.public_player_history,bulk_only:!editable,
+      sides:Object.fromEntries(sides.map(side=>[side,(editable?rolesOf(m,side):bulk[side])
+        .map((p,i)=>({...p,bulk:!!identityTeam(bulk?.[side]?.[i]?.team) && !!bulk[side][i].name}))
         .map(p=>({...p,number:active(p.id) ? playerNumber.get(p.id)?.player_no || "" : ""}))]))};
   }
 
@@ -340,7 +474,9 @@ function createHistoricalReviewStore(dbPath, connection) {
     const presentation={event_label:view.eventInfo(event).label,
       round_labels:Object.fromEntries([...new Set([...ROUNDS.keys(),...allMatches.map(m=>m.round)])]
         .map(round=>[round,view.roundLabel(event,round)]))};
-    const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m)});
+    const fullMatch = sql.prepare("SELECT * FROM matches WHERE id=?");
+    const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m),
+      identity_bulk:!canEdit(m) && bulkEligible(m) && !!bulkMatchPeople(fullMatch.get(m.id),slots)});
     const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
     const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
     const identityMatches=matches.filter(m=>m.identity_pending).length;
@@ -739,7 +875,7 @@ function createHistoricalReviewStore(dbPath, connection) {
     })();
   }
 
-  return { overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, voidMatch, close: () => { if (!connection) sql.close(); } };
+  return { overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, voidMatch, close: () => { if (!connection) sql.close(); } };
 }
 
 module.exports = { createHistoricalReviewStore };

@@ -61,7 +61,10 @@
     } catch {}
     const names=s=>[s?.name,s?.partner_name].filter(Boolean).join("・");
     const teams=s=>[...new Set([s?.team,s?.partner_team].filter(Boolean))].join(" / ");
-    const matchNames=(m,side)=>[m[side+"_name"],m["historical_"+side+"_partner_name"]].filter(Boolean).join("・");
+    const matchNames=(m,side)=>{
+      const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
+      return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;
+    };
     const notice=(text,isError=false)=>{
       $("batchNotice").textContent=text;
       $("batchNotice").classList.toggle("error",isError);
@@ -111,13 +114,13 @@
       const needsReview=m.review_state==="recheck";
       head.append(make("span","",roundLabel(m.round)),make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
         needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
-      const canLink=!!m.identity_editable && typeof openSaved==="function";
+      const canLink=!!(m.identity_editable || m.identity_bulk) && typeof openSaved==="function";
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
         winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
         click:canLink?()=>openSaved(m,side):undefined}));
       row.append(head,pair);
-      if(m.identity_editable && openSaved) {
-        const action=make("button","quiet",needsReview?"原本と再照合":incomplete?"選手IDを照合":"結果を訂正");
+      if(canLink) {
+        const action=make("button","quiet",needsReview?"原本と再照合":incomplete || m.identity_bulk?"選手IDを照合":"結果を訂正");
         action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
       } else if(incomplete) {
         row.append(make("p","sub","大会の試合管理から選手を確認してください。"));

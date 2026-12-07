@@ -21,6 +21,94 @@ const roster = [
 ];
 const withIds = list => list.map(row=>({...row,player_id:db.createPlayer({name:row.name,team:row.team}).id}));
 
+test("大会内の照合は1人ずつ、別種目・登録済み対戦・出場枠へ反映し、別所属と公開途中の試合を保留する",()=>{
+  const tid=db.createTournament({name:"一括照合の検証",date:"2026-09-01"}).id;
+  const other=db.createTournament({name:"別大会"}).id;
+  const [p,mate,c,d]=["帯広 一郎","浦幌 次郎","広尾 三郎","様似 四郎"].map(name=>db.createPlayer({name,team:"架空クラブ"}));
+  const entry=db.createPlayer({name:"帯広 一郎",team:"別の架空団体"});
+  const singles="男子シングルス", doubles="混合ダブルス";
+  assert.ok(!store.seedRoster(tid,singles,[{slot:1,name:p.name,team:p.team,player_id:p.id},{slot:2,name:c.name,team:c.team,player_id:c.id}]).error);
+  assert.ok(!store.seedRoster(tid,doubles,[{slot:1,name:mate.name,team:"相方所属",partner_name:p.name,partner_team:p.team},
+    {slot:2,name:c.name,team:c.team,partner_name:d.name,partner_team:d.team}]).error);
+  const add=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,winner_id,loser_id,historical_winner_partner_name,historical_loser_partner_name,
+    historical_loser_partner_id,public_player_history,winner_sets,loser_sets,player1_name,player2_name)
+    VALUES(?,?,?,'1回戦',1,'completed','historical_pdf',?,?,?,?,?,?,?,?,?,?,3,1,?,?)`);
+  const single=(id,t,event,team,winnerId=null,pub=0,opponentId=c.id)=>add.run(id,t,event,p.name,c.name,team,c.team,winnerId,opponentId,"","",null,pub,p.name,c.name);
+  single("bulk-single",tid,singles,p.team);
+  single("bulk-next",tid,singles,p.team);
+  sql.prepare("UPDATE matches SET round='2回戦' WHERE id='bulk-next'").run();
+  add.run("bulk-double",tid,doubles,mate.name,c.name,"相方所属 / 架空クラブ",c.team,null,c.id,p.name,d.name,d.id,0,mate.name,c.name);
+  single("bulk-public-incomplete",tid,"男子シングルスC",p.team,null,1,null);
+  single("bulk-different-team",tid,"男子シングルスB",entry.team,entry.id);
+  single("bulk-foreign-tournament",other,singles,p.team);
+  single("bulk-live-league",tid,"個人リーグ",p.team);
+  single("bulk-conflicting-id",tid,"年代別",p.team,entry.id);
+  single("bulk-conflicting-id-sibling",tid,"年代別",p.team);
+  const bulk={event:singles,slot:1,bulk_identity:{index:0,number:p.player_no}};
+  const run=data=>db.historicalReviewStore().bulkIdentity(tid,singles,null,{...bulk,...data},"test-owner",db.recordOp);
+  const initial=run({preview:true});
+  assert.equal(initial.matches,3);
+  assert.equal(initial.slots,1);
+  assert.equal(initial.events.find(e=>e.event==="年代別").skipped,2);
+  assert.equal(db.getPlayer(p.id).matches.length,0);
+  assert.match(run({token:initial.token}).error,/もう一度/);
+  sql.prepare("UPDATE matches SET winner_sets=4 WHERE id='bulk-next'").run();
+  assert.match(run({token:initial.token,attested:true}).error,/もう一度/);
+  const fresh=run({preview:true});
+  const saved=run({token:fresh.token,attested:true});
+  assert.equal(saved.matches,3);
+  assert.equal(store.getLedger(tid,doubles).summary.identity_matches,1);
+  assert.equal(store.getLedger(tid,doubles).slots[0].partner_player_id,p.id);
+  const archive=sql.prepare("SELECT * FROM matches WHERE id=?");
+  assert.equal(archive.get("bulk-single").player1_id,p.id);
+  assert.equal(archive.get("bulk-next").winner_sets,4);
+  assert.equal(archive.get("bulk-double").historical_winner_partner_id,p.id);
+  assert.equal(archive.get("bulk-double").winner_id,null);
+  assert.equal(archive.get("bulk-public-incomplete").winner_id,null);
+  assert.equal(archive.get("bulk-foreign-tournament").winner_id,null);
+  assert.equal(archive.get("bulk-live-league").winner_id,null);
+  assert.equal(archive.get("bulk-different-team").winner_id,entry.id);
+  assert.equal(archive.get("bulk-conflicting-id-sibling").winner_id,null);
+  assert.deepEqual(new Set(db.getPlayer(p.id).matches.map(m=>m.id)),new Set(["bulk-single","bulk-next","bulk-double"]));
+  assert.equal(run({preview:true}).matches,0);
+  assert.equal(db.undoLastOp(tid).action,"historical_identity_bulk");
+  assert.equal(archive.get("bulk-double").historical_winner_partner_id,null);
+  assert.equal(store.getLedger(tid,doubles).slots[0].partner_player_id,null);
+});
+
+test("原本PDFでペアを連結した登録済み対戦も、出場者を書き換えずに相方のIDだけを付けられる",()=>{
+  const tid=db.createTournament({name:"PDFペア照合",date:"2026-08-01"}).id;
+  const event="男子ダブルス Aブロック";
+  const [a,b,c,d]=["倉本 光","川中 誠","長岡 正","原田 実"].map((name,i)=>db.createPlayer({name,team:"架空クラブ"+i}));
+  const ent=sql.prepare(`INSERT INTO entrants (id,tournament_id,event,name,team,partner_name,partner_team,is_doubles,player_id,partner_player_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`);
+  ent.run("bulk-ent-a",tid,event,a.name,a.team,b.name,b.team,a.id,null);
+  ent.run("bulk-ent-b",tid,event,c.name,c.team,d.name,d.team,c.id,d.id);
+  const aLabel=a.name+"・"+b.name,bLabel=c.name+"・"+d.name;
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,status,result_source,winner_name,loser_name,winner_team,loser_team,
+    winner_id,loser_id,historical_loser_partner_id,player1_name,player2_name,player1_entrant_id,player2_entrant_id,winner_entrant_id,
+    winner_sets,loser_sets,player1_id,player2_id)
+    VALUES ('bulk-pdf-pair',?,?,'completed','historical_pdf',?,?,?,?,?,?,?,?,?,?,?,?,3,1,?,?)`)
+    .run(tid,event,aLabel,bLabel,a.team+" / "+b.team,c.team+" / "+d.team,a.id,c.id,d.id,bLabel,aLabel,"bulk-ent-b","bulk-ent-a","bulk-ent-a",c.id,a.id);
+  assert.equal(store.getLedger(tid,event).matches[0].identity_bulk,true);
+  const old=store.getMatchReview(tid,event,"bulk-pdf-pair");
+  assert.equal(old.bulk_only,true);
+  assert.equal(old.sides.winner[1].team,b.team);
+  const payload={bulk_identity:{side:"winner",index:1,number:b.player_no}};
+  const run=data=>store.bulkIdentity(tid,event,"bulk-pdf-pair",{...payload,...data},"test-owner");
+  const preview=run({preview:true});
+  assert.equal(preview.matches,1);
+  assert.equal(run({token:preview.token,attested:true}).ledger.summary.identity_matches,0);
+  const row=sql.prepare("SELECT * FROM matches WHERE id='bulk-pdf-pair'").get();
+  assert.equal(row.historical_winner_partner_name,b.name);
+  assert.equal(row.historical_winner_partner_id,b.id);
+  assert.equal(row.winner_name,aLabel);
+  assert.equal(row.winner_sets,3);
+  assert.equal(row.player1_id,c.id);
+  assert.equal(sql.prepare("SELECT partner_player_id FROM entrants WHERE id='bulk-ent-a'").get().partner_player_id,null);
+});
+
 test("出場枠台帳がなくても、登録済みダブルスの4人を元の勝敗と公開状態を変えずに照合できる",()=>{
   const event="検証ダブルス未照合";
   const people=["照合甲","照合乙","照合丙","照合丁"].map(name=>db.createPlayer({name,team:"架空クラブ"}));

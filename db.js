@@ -15720,7 +15720,14 @@ function undoLastOp(tournamentId) {
   ).get(tournamentId);
   if (!row) return { error: "取り消せる操作がありません" };
   let before = [];
-  try { before = JSON.parse(row.before_json || "[]"); } catch (e) {}
+  let historicalSlots = [];
+  try {
+    const saved=JSON.parse(row.before_json || "[]");
+    if (row.action==="historical_identity_bulk") {
+      before=saved.matches;
+      historicalSlots=saved.historicalSlots;
+    } else before=saved;
+  } catch (e) {}
   let matchIds = [];
   try { matchIds = JSON.parse(row.match_ids || "[]"); } catch (e) {}
   let beforeEntrants = [];
@@ -15737,6 +15744,11 @@ function undoLastOp(tournamentId) {
     // entrants 列を書き換えた操作(ペア入替/選手1↔2 入替)は entrant 行も before へ復元。
     // 非正規化名は matches スナップショット(before)で一緒に戻るため再 sync は不要。
     for (const r of beforeEntrants) _restoreEntrantRow(r);
+    if (historicalSlots.length) {
+      const restoreSlot=sqlite.prepare(`UPDATE historical_review_slots SET player_id=@player_id,partner_player_id=@partner_player_id,
+        review_by=@review_by,reviewed_at=@reviewed_at WHERE tournament_id=@tournament_id AND event=@event AND slot=@slot`);
+      for (const slot of historicalSlots) restoreSlot.run(slot);
+    }
     sqlite.prepare(`UPDATE op_log SET undone=1 WHERE id=?`).run(row.id);
   });
   tx();

@@ -243,6 +243,25 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.equal((await sendBatch(historyHeaders,batchCommit)).status,201);
   assert.equal((await sendBatch(historyHeaders,batchCommit).then(r=>r.json())).added,0);
   assert.equal((await fetch(ledgerURL+"?"+new URLSearchParams({event:batchEvent}),{headers:adm})).headers.get("cache-control"),"no-store");
+  const bulkEvent="大会内一括照合の権限検証";
+  const bulkPlayers=await Promise.all(["合成 真紀","合成 由佳"].map(name=>fetch(BASE+"/api/players",{
+    method:"POST",headers:adm,body:JSON.stringify({name,team:"合成所属"})
+  }).then(r=>r.json())));
+  assert.equal((await fetch(ledgerURL+"/roster",{method:"POST",headers:historyHeaders,body:JSON.stringify({
+    event:bulkEvent,roster:bulkPlayers.map((p,i)=>({slot:i+1,name:p.name,team:p.team}))
+  })})).status,201);
+  const bulkPayload={event:bulkEvent,slot:1,bulk_identity:{index:0,number:bulkPlayers[0].player_no}};
+  const sendBulk=(headers,data)=>fetch(ledgerURL+"/identity",{method:"POST",headers,body:JSON.stringify(data)});
+  assert.ok([401,403].includes((await sendBulk({...adm,Origin:BASE},{...bulkPayload,preview:true})).status));
+  assert.equal((await sendBulk({...historyHeaders,Origin:"https://outside.example"},{...bulkPayload,preview:true})).status,403);
+  const bulkPreview=await sendBulk(historyHeaders,{...bulkPayload,preview:true});
+  assert.equal(bulkPreview.status,200);
+  assert.equal(bulkPreview.headers.get("cache-control"),"no-store");
+  const bulkPlan=await bulkPreview.json();
+  assert.equal(bulkPlan.slots,1);
+  const bulkCommit={...bulkPayload,token:bulkPlan.token,attested:true};
+  assert.equal((await sendBulk(historyHeaders,{...bulkCommit,attested:false})).status,400);
+  assert.equal((await sendBulk(historyHeaders,bulkCommit)).status,200);
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status), "一般の運営(管理キーだけ)は切り替えられない");
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);

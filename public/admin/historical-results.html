@@ -78,6 +78,9 @@
     #savedReview fieldset { min-width:0; border:1px solid var(--line); padding:12px; border-radius:6px; }
     #savedReview fieldset p { margin:2px 0 10px; }
     #savedReview [hidden] { display:none !important; }
+    #bulkIdentityEvents { max-height:240px; overflow:auto; overflow-wrap:anywhere; }
+    #bulkIdentityStatus { overflow-wrap:anywhere; }
+    .bulk-action { justify-self:start; min-height:44px; text-align:left; }
     @media (max-width:600px) { #savedReviewPeople { grid-template-columns:1fr; } }
     .preview-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
     .history { margin-top:22px; }
@@ -199,6 +202,10 @@
         </div>
         <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox">原本の氏名・所属で選手を新規登録</label>
         <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox">原本の氏名・所属で相方を新規登録</label>
+        <div class="identity-links hidden" id="bulkSlotActions">
+          <button class="quiet bulk-action" type="button" id="bulkFirst">選手を大会内で一括照合</button>
+          <button class="quiet bulk-action" type="button" id="bulkPartner">相方を大会内で一括照合</button>
+        </div>
         <p id="identityMessage" class="form-status" role="status"></p>
         <button class="primary" type="submit" id="identitySubmit">選手を確認して紐づける</button>
       </form>
@@ -212,7 +219,7 @@
     <p id="savedReviewRound" class="sub"></p>
     <form id="savedReviewForm">
       <div id="savedReviewPeople" class="two"></div>
-      <label>原本で確認した勝者<select id="savedReviewWinner"></select></label>
+      <label id="savedReviewWinnerField">原本で確認した勝者<select id="savedReviewWinner"></select></label>
       <details id="savedReviewGames"><summary>訂正後のゲーム数（任意）</summary><div class="two">
         <label>勝者<input id="savedReviewWon" type="number" min="1" max="9"></label>
         <label>敗者<input id="savedReviewLost" type="number" min="0" max="8"></label>
@@ -225,6 +232,17 @@
       <div class="preview-actions"><button class="quiet" type="button" id="savedReviewClose">閉じる</button>
         <button class="primary" type="submit" id="savedReviewPreview">変更内容を確認</button>
         <button class="primary" type="button" id="savedReviewCommit" disabled hidden>この内容で保存</button></div>
+    </form>
+  </dialog>
+  <dialog class="save-preview" id="bulkIdentityDialog" aria-labelledby="bulkIdentityTitle">
+    <h2 id="bulkIdentityTitle">大会内の同じ選手に反映</h2>
+    <p id="bulkIdentityPerson"></p>
+    <p id="bulkIdentityStatus" role="status"></p>
+    <ul id="bulkIdentityEvents" aria-label="種目ごとの反映対象"></ul>
+    <p id="bulkIdentityHold" class="sub" hidden>所属や登録先が異なる枠、対戦者を区別できない試合は変更しません。</p>
+    <form method="dialog" class="preview-actions">
+      <button class="quiet" autofocus>戻る</button>
+      <button class="primary" type="button" id="bulkIdentityCommit" disabled>まとめて照合する</button>
     </form>
   </dialog>
   <dialog class="save-preview" id="batchReview" aria-labelledby="batchReviewTitle">
@@ -275,7 +293,10 @@
     const teams = s => [...new Set([s.team,s.partner_team].filter(Boolean))].join(" / ");
     const slotByNumber = number => ledger?.slots.find(s=>s.slot===Number(number));
     const roundPriority = ["予備戦","1回戦","2回戦","3回戦","4回戦","準々決勝","準決勝","決勝"];
-    const matchNames = (m,side) => [m[side+"_name"],m["historical_"+side+"_partner_name"]].filter(Boolean).join("・");
+    const matchNames = (m,side) => {
+      const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
+      return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;
+    };
     function openIndividual() {
       $("singleEntry").classList.remove("hidden");
       $("batchIndividual").setAttribute("aria-expanded","true");
@@ -486,8 +507,8 @@
             catch(e){message(e.message,"error");b.disabled=false;}});
           row.lastChild.append(" ",b);
         }
-        if(m.identity_editable) {
-          const b=document.createElement("button");b.type="button";b.className="quiet";b.textContent=m.identity_pending?"選手IDを照合":"結果を訂正";
+        if(m.identity_editable || m.identity_bulk) {
+          const b=document.createElement("button");b.type="button";b.className="quiet";b.textContent=m.identity_bulk?"選手IDを照合":m.identity_pending?"選手IDを照合":"結果を訂正";
           b.onclick=()=>openSavedReview(m);
           row.lastChild.append(" ",b);
         }
@@ -496,6 +517,59 @@
     }
     let savedReviewRequest,savedReviewTrial;
     const savedSide = ["winner","loser"];
+    let bulkPreview=null, bulkVersion=0;
+    async function openBulkIdentity(url,data,input,trigger,replaceOrCreate=false) {
+      const number=input.value.trim();
+      if (!/^[0-9]{6}$/.test(number) || replaceOrCreate) {
+        if (trigger.closest("#savedReview")) $("savedReviewStatus").textContent="一括照合する選手の6桁のIDを指定してください。訂正・新規登録は先に個別に保存してください。";
+        else message("一括照合する選手の6桁のIDを指定してください。新規登録は先に個別に保存してください。","error","identityMessage");
+        input.focus();
+        return;
+      }
+      data.bulk_identity.number=number;
+      const version=++bulkVersion, dialog=$("bulkIdentityDialog");
+      bulkPreview=null;
+      $("bulkIdentityCommit").disabled=true;
+      $("bulkIdentityPerson").textContent="";
+      $("bulkIdentityEvents").replaceChildren();
+      $("bulkIdentityHold").hidden=true;
+      $("bulkIdentityStatus").textContent="反映する試合と出場枠を確認しています。";
+      dialog.showModal();
+      try {
+        const result=await request(url,"POST",{...data,preview:true});
+        if(version!==bulkVersion || !dialog.open)return;
+        $("bulkIdentityPerson").textContent=`${result.person.name}（${result.person.team}・${result.person.number}）`;
+        $("bulkIdentityStatus").textContent=result.matches || result.slots
+          ? `試合 ${result.matches}件・出場枠 ${result.slots}件に反映します。`
+          : "反映できる未照合の試合・出場枠はありません。";
+        for(const row of result.events) {
+          const li=document.createElement("li");
+          li.textContent=`${row.event}：試合 ${row.matches}件、出場枠 ${row.slots}件`+(row.skipped?`、除外 ${row.skipped}件`:"");
+          $("bulkIdentityEvents").append(li);
+        }
+        $("bulkIdentityHold").hidden=!result.events.some(r=>r.skipped);
+        bulkPreview={url,data,result};
+        $("bulkIdentityCommit").disabled=!result.matches && !result.slots;
+      } catch(err){if(version===bulkVersion && dialog.open)$("bulkIdentityStatus").textContent=err.message;}
+    }
+    $("bulkIdentityCommit").onclick=async()=>{
+      const preview=bulkPreview;
+      if(!preview)return;
+      const dialog=$("bulkIdentityDialog"), button=$("bulkIdentityCommit");
+      button.disabled=true;
+      $("bulkIdentityStatus").textContent="照合結果を保存しています。";
+      try {
+        const result=await request(preview.url,"POST",{...preview.data,token:preview.result.token,attested:true});
+        ledger=result.ledger;notifyHistoryChanged();
+        if(dialog.open)dialog.close();
+        if($("savedReview").open)$("savedReview").close();
+        render();
+        $("batchFilter").focus();
+        message(`${result.person.name}のIDを試合 ${result.matches}件・出場枠 ${result.slots}件に反映しました。`,"ok");
+      } catch(err){
+        if(dialog.open && bulkPreview===preview)$("bulkIdentityStatus").textContent=err.message;
+      }
+    };
     function fillIdentityChoices(select,rows,caption) {
       select.replaceChildren(new Option(caption,""));
       for (const c of rows) select.add(new Option(`${c.name} / ${c.team || "登録所属なし"} / ${c.number}（${c.reason}）`,c.number));
@@ -521,6 +595,7 @@
       try {
         const info=await request(url+"?"+new URLSearchParams({event}));
         if (key!==savedReviewRequest || !dialog.open) return;
+        for(const id of ["savedReviewWinnerField","savedReviewGames","savedReviewPreview"]) $(id).hidden=!!info.bulk_only;
         for (const side of savedSide) {
           const label=side==="winner"?"登録時の勝者側":"登録時の敗者側";
           const set=node("fieldset");set.append(node("legend",label));
@@ -542,6 +617,7 @@
             const team=Object.assign(node("input"),{value:p.team,maxLength:120});
             const teamField=field("当時の所属",team);teamField.hidden=true;
             const changeField=node("label","");changeField.className="create-player";changeField.append(change,"原本を確認して選手を訂正");
+            changeField.hidden=!!info.bulk_only;
             const selectField=field("選手IDの候補",choose);
             const allow=()=>{
               number.readOnly=(!!p.number && !change.checked) || create.checked;
@@ -555,6 +631,12 @@
             change.onchange=()=>{if(!change.checked)number.value=p.number;choose.value="";allow();};
             create.onchange=()=>{if(create.checked){number.value="";choose.value="";}allow();};
             set.append(name,node("p",p.team || "原本の所属なし"),selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,changeField,teamField);
+            if (p.bulk) {
+              const bulk=Object.assign(node("button","大会内の同じ選手に反映"),{type:"button",className:"quiet bulk-action"});
+              bulk.setAttribute("aria-label",`${p.name}のIDを大会内の同じ選手に反映`);
+              bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
+              set.append(bulk);
+            }
             return {number,change,team,create,registerTeam,createField,choose,allow};
           });
           $("savedReviewPeople").append(set);
@@ -563,7 +645,7 @@
         const targetFields=key.fields[targetSide] || Object.values(key.fields).flat();
         const firstPending=targetFields.find(f=>!f.number.value);
         const focusField=firstPending || (targetSide && targetFields[0]);
-        (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $("savedReviewPreview")).focus();
+        (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $(info.bulk_only?"savedReviewClose":"savedReviewPreview")).focus();
       } catch(e) { if(key===savedReviewRequest)$("savedReviewStatus").textContent=e.message; }
     }
     async function showSavedReviewError(review,err) {
@@ -586,6 +668,7 @@
     $("savedReviewAttest").onchange=()=>{$("savedReviewCommit").disabled=!$("savedReviewAttest").checked;};
     $("savedReviewForm").onsubmit=async e=>{
       e.preventDefault();savedReviewReset();
+      if($("savedReviewPreview").hidden)return;
       const review=savedReviewRequest;
       const data={event,winner_side:$("savedReviewWinner").value,
         sides:Object.fromEntries(savedSide.map(side=>[side,review.fields[side].map(f=>({
@@ -710,6 +793,8 @@
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       const pair=!!slot?.partner_name;
       $("partnerField").classList.toggle("hidden",!pair);
+      $("bulkSlotActions").classList.toggle("hidden",!slot);
+      $("bulkPartner").hidden=!pair;
       for(const id of ["createFirst","createPartner"]) {
         if(!retryRole || id===(retryRole==="partner"?"createPartner":"createFirst")) $(id).checked=false;
         if(!retryRole)$(id+"Field").classList.add("hidden");
@@ -751,6 +836,9 @@
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
     $("firstChoices").onchange=e=>{$("firstNumber").value=e.target.value;};
     $("partnerChoices").onchange=e=>{$("partnerNumber").value=e.target.value;};
+    for (const [index,button,input,create] of [[0,"bulkFirst","firstNumber","createFirst"],[1,"bulkPartner","partnerNumber","createPartner"]]) {
+      $(button).onclick=()=>openBulkIdentity(base+"/identity",{event,slot:Number($("identitySlot").value),bulk_identity:{index}},$(input),$(button),$(create).checked);
+    }
     $("identityForm").onsubmit=async e=>{
       e.preventDefault();const btn=e.submitter;btn.disabled=true;
       try {
