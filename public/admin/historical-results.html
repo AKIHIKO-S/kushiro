@@ -426,7 +426,7 @@
           const data={event,round,winner_slot:winnerSlot,loser_slot:loserSlot,kind:$("kind").value,winner_sets:scored?$("winnerSets").value:"",loser_sets:scored?$("loserSets").value:"",evidence};
           const preview=await request(`${base}/matches`,"POST",{...data,preview:true});
           const nameOf=slot=>names(ledger.slots.find(s=>s.slot===slot));
-          const additions=preview.advancement.map(p=>`${p.round}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets.join("-")}）`);
+          const additions=preview.advancement.map(p=>`${p.round}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
           const extra=additions.length?`\n\n一緒に登録する前の回戦（${additions.length}試合）\n${additions.join("\n")}`:"";
           const score=data.winner_sets!==""?`（${data.winner_sets}-${data.loser_sets}）`:"";
           if(!confirm(`${round}：勝者 ${names(winner)} 対 ${names(loser)}${score}\n根拠: ${evidence}${extra}\n\nこの内容で登録しますか？`))return;

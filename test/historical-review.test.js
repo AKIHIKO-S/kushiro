@@ -210,7 +210,7 @@ test("決勝の両出場枠の前の勝利を、表示した分だけ確定し�
   assert.equal(undone.summary.champion,null);
 });
 
-test("別の候補、原本との矛盾、ID未照合、セット数なし、欠場、不戦勝を通常勝利にしない", () => {
+test("別の候補、原本との矛盾、ID未照合、試合実施の疑義、欠場、不戦勝を通常勝利にしない", () => {
   const event="自動反映の除外", r=linkedRoster(event,10);
   r[5].player_id=null;
   store.seedRoster("test-cup",event,r,[
@@ -234,6 +234,34 @@ test("別の候補、原本との矛盾、ID未照合、セット数なし、欠
   const walk="不戦勝からは自動反映なし";
   store.seedRoster("test-cup",walk,linkedRoster(walk,3),[candidate("準決勝",1,3)]);
   assert.deepEqual(store.addMatch("test-cup",walk,{...matchData("決勝",1,2,"walkover"),preview:true},"owner").advancement,[]);
+});
+
+test("上位の対戦に出た両方の勝ち上がりを、ゲーム数の記録がなくても1回戦まで登録する", () => {
+  const event="ゲーム数なしの勝ち上がり", r=linkedRoster(event,10);
+  store.seedRoster("test-cup",event,r,[
+    candidate("準決勝",1,3,"原本p.2。朱線で勝ち上がりを確認。ゲーム数の記載なし。"),
+    candidate("準決勝",2,4),
+    candidate("準々決勝",1,5,"原本p.2。勝者枠は1。"),
+    candidate("1回戦",6,1,"原本p.2。通常試合。勝者枠1。得ゲーム数は記載なし。"),
+    candidate("1回戦",2,7,"原本p.2。勝ち上がり線あり。"),
+    candidate("準々決勝",2,8,"赤線あり。ただし対戦カードが見つからない。"),
+    candidate("2回戦",1,9,"原本p.2。赤線は未確認。"),
+    candidate("2回戦",2,10,"原本p.2。組み合わせ表のみ。"),
+  ]);
+  const data=matchData("決勝",1,2);
+  const preview=store.addMatch("test-cup",event,{...data,preview:true},"owner");
+  assert.deepEqual(preview.advancement.map(m=>[m.round,m.winner_slot,m.loser_slot,m.sets]),[
+    ["準決勝",1,3,null],["準決勝",2,4,[3,1]],["準々決勝",1,5,null],["1回戦",1,6,null],["1回戦",2,7,null],
+  ]);
+  const saved=store.addMatch("test-cup",event,{...data,advancement_token:preview.advancement_token},"owner");
+  assert.ok(saved.id,saved.error);
+  assert.deepEqual(saved.ledger.candidates.map(c=>c.candidate_no),[6,7,8]);
+  const rows=sql.prepare("SELECT winner_id,loser_id,winner_sets,loser_sets FROM matches WHERE historical_advancement_from=? ORDER BY rowid").all(saved.id);
+  assert.deepEqual(rows.map(m=>[m.winner_id,m.loser_id,m.winner_sets,m.loser_sets]),[
+    [r[0].player_id,r[2].player_id,0,0],[r[1].player_id,r[3].player_id,3,1],[r[0].player_id,r[4].player_id,0,0],
+    [r[0].player_id,r[5].player_id,0,0],[r[1].player_id,r[6].player_id,0,0],
+  ]);
+  assert.equal(store.voidMatch("test-cup",event,saved.id,"owner").matches.length,0);
 });
 
 test("準決勝からのダブルスの自動反映も4選手にだけ記録し、申込を変更しない", () => {

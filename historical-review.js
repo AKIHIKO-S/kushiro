@@ -7,14 +7,19 @@ const ROUNDS = new Map([
   ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
 ]);
 
-function priorScore(source, advancingSlot) {
-  if (/棄権|不戦|取消|失格|欠場|「キ」|推定|疑義|矛盾|未判読|要確認|要照合|照合が必要/u.test(source)) return null;
+function priorResult(source, advancingSlot) {
+  if (/棄権|不戦|取消|失格|欠場|「キ」|\bBYE\b|推定|疑義|矛盾|不明|未判読|未確認|未確定|判読できない|確定できない|要確認|要照合|確認が必要|照合が必要|組[み]?合[わ]?せ表のみ|対戦(?:カード|票|相手).{0,16}(?:なし|ない|未発見|空欄)|(?:赤線|朱線|勝ち上がり線).{0,5}(?:なし|ない|空欄)/iu.test(source)) return null;
   const statedWinners = [...source.matchAll(/(?:勝者(?:枠は|は枠)\s*(\d+)|枠\s*(\d+)\s*が(?:勝利|進出)|(?:^|[\s。／])勝者枠\s*(\d+)(?=[。 、,\s]|$))/gu)];
   if (statedWinners.some(m => Number(m[1] || m[2] || m[3]) !== advancingSlot)) return null;
-  const found = [...source.matchAll(/(?:原本セット数|赤線・セット数)(?:は|\s+)\s*([1-9][0-9]?)-([0-9]{1,2})(?=\s|。|／|$)/gu)];
-  if (found.length !== 1) return null;
-  const [,w,l] = found[0];
-  return Number(w) > Number(l) ? [Number(w),Number(l)] : null;
+  const found = [...source.matchAll(/(?:原本(?:の)?(?:セット|ゲーム)数|赤線・セット数)(?:は|\s+)\s*([0-9]{1,2})[-–－]([0-9]{1,2})(?=\s|。|／|$)/gu)];
+  if (found.length > 1) return null;
+  if (found.length === 1) {
+    const w = Number(found[0][1]), l = Number(found[0][2]);
+    return w > l ? {sets:[w,l]} : null;
+  }
+  // ゲーム数がなくても、対戦表に結果の記入がある候補なら進出した選手の勝利を確定できる。
+  if (statedWinners.length || /(?:赤線|朱線|勝ち上がり線)(?:あり|で|による|を確認|確認済み)|通常試合|試合実施を確認|勝敗を確認/u.test(source)) return {sets:null};
+  return null;
 }
 
 function createHistoricalReviewStore(dbPath, connection) {
@@ -287,11 +292,11 @@ function createHistoricalReviewStore(dbPath, connection) {
       const loser=slots.get(winner?.slot===c.slot_a?c.slot_b:c.slot_a);
       if (!winner || !loser || voided.has(pairKey(c.round,slotKey(winner),slotKey(loser)))) continue;
       if ([c.slot_a,c.slot_b].some(s=>roundSlots.get(`${c.round}:${s}`)!==1)) continue;
-      const score=priorScore(c.source,winner.slot);
-      if (!score || checkMatch(projected,winner,loser,c.round,true)) continue;
+      const result=priorResult(c.source,winner.slot);
+      if (!result || checkMatch(projected,winner,loser,c.round,true)) continue;
       // 後の未確定対戦に敗者が載る原本では、その場で敗者と断定しない。
       if (pending.some(r=>ROUNDS.get(r.round)>ROUNDS.get(c.round) && [r.slot_a,r.slot_b].includes(loser.slot))) continue;
-      const spec={round:c.round,winner,loser,kind:"played",winnerSets:score[0],loserSets:score[1],
+      const spec={round:c.round,winner,loser,kind:"played",winnerSets:result.sets?.[0] ?? null,loserSets:result.sets?.[1] ?? null,
         evidence:`勝ち上がり確認（${anchor.round}）: ${c.source}`.slice(0,400),candidate:c.candidate_no};
       planned.push(spec);
       projected.matches.push(projectedMatch(spec));
@@ -351,7 +356,8 @@ function createHistoricalReviewStore(dbPath, connection) {
       if (problem) return error(problem);
       const spec={round,winner,loser,kind,winnerSets,loserSets,evidence};
       const plan=data.preview === true || data.advancement_token !== undefined ? advancementPlan(ledger,spec) : [];
-      const summary=plan.map(p=>({round:p.round,winner_slot:p.winner.slot,loser_slot:p.loser.slot,sets:[p.winnerSets,p.loserSets]}));
+      const summary=plan.map(p=>({round:p.round,winner_slot:p.winner.slot,loser_slot:p.loser.slot,
+        sets:p.winnerSets===null ? null : [p.winnerSets,p.loserSets]}));
       if (data.preview === true || data.advancement_token !== undefined) {
         const token=crypto.createHash("sha256").update(JSON.stringify([tid,event,anchorSignature(spec),plan])).digest("hex");
         if (data.preview === true) return {advancement:summary,advancement_token:token};
