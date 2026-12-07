@@ -10,9 +10,11 @@ function entry(t,p,opts={}){return db.createEntrant({tournament_id:t.id,event:EV
 function settings(t,extra={}){return stats.saveSettings(db,t.id,{series_key:'統計テスト',data_status:'complete',...extra});}
 test('年度全体は4月始まりで複数大会を合算し、選手ID・取消・参加費不明を区別する',()=>{
  const a=db.createTournament({name:'年度集計A',date:'2035-04-01'}),b=db.createTournament({name:'年度集計B',date:'2036-03-31'}),next=db.createTournament({name:'翌年度大会',date:'2036-04-01'});
+ const archive=db.createTournament({name:'集計に混ぜない過去結果',date:'2035-09-01',state:{historical_results_only:true}});
  for(const t of [a,b,next])db.updateEntrySettings(t.id,{event_config:EV});
  const p=person('年度集計一'),q=person('年度集計二');
  entry(a,p);entry(a,p);entry(b,p);entry(b,q,{event:'料金未設定',player_id:null,fee:0});entry(b,q,{status:'cancelled'});entry(next,q);
+ entry(archive,q);
  settings(a);
  const r=stats.buildAnnualStatistics(db,2035);
  assert.deepEqual(r.tournaments.map(t=>t.tournament_id),[a.id,b.id]);

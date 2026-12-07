@@ -7,8 +7,8 @@ const ROUNDS = new Map([
   ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
 ]);
 
-function createHistoricalReviewStore(dbPath) {
-  const sql = new Database(dbPath);
+function createHistoricalReviewStore(dbPath, connection) {
+  const sql = connection || new Database(dbPath);
   sql.pragma("busy_timeout = 5000");
   sql.pragma("foreign_keys = ON");
   sql.exec(`
@@ -60,6 +60,8 @@ function createHistoricalReviewStore(dbPath) {
     FROM matches WHERE tournament_id=? AND event=? ORDER BY round_order,match_no,id`);
   const player = sql.prepare("SELECT id,name,merged_into FROM players WHERE id=?");
   const byNumber = sql.prepare("SELECT id,name,team FROM players WHERE player_no=? AND merged_into IS NULL");
+  const resultsOnly = sql.prepare(`SELECT CASE WHEN json_valid(state_json) THEN json_extract(state_json,'$.historical_results_only') END AS flag
+    FROM tournaments WHERE id=?`);
   const active = id => id && player.get(id)?.merged_into === null;
 
   function overview(tid) {
@@ -225,6 +227,10 @@ function createHistoricalReviewStore(dbPath) {
       if (isPair && (!winner.partner_name || !loser.partner_name || !ids.every(active) || new Set(ids).size !== 4)) {
         return error("両ペア4人を別々の選手IDに照合してください");
       }
+      if (!isPair && resultsOnly.get(tid)?.flag === 1 &&
+          (!active(winner.player_id) || !active(loser.player_id) || winner.player_id === loser.player_id)) {
+        return error("両選手を別々の選手IDに照合してください");
+      }
       const pair = new Set([slotKey(winner),slotKey(loser)]);
       if (ledger.matches.some(m => pair.has(matchKey(m,"winner")) && pair.has(matchKey(m,"loser")))) return error("同じ対戦が登録済みです");
       if (ledger.matches.some(m => matchKey(m,"loser") === slotKey(winner) && m.round_order <= ROUNDS.get(round))) {
@@ -260,7 +266,7 @@ function createHistoricalReviewStore(dbPath) {
     })();
   }
 
-  return { overview, getLedger, seedRoster, setIdentity, setDisposition, addMatch, voidMatch, close: () => sql.close() };
+  return { overview, getLedger, seedRoster, setIdentity, setDisposition, addMatch, voidMatch, close: () => { if (!connection) sql.close(); } };
 }
 
 module.exports = { createHistoricalReviewStore };

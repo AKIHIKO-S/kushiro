@@ -110,7 +110,7 @@
           </div>
           <label id="winnerField">勝者<select id="winner" required></select></label>
           <label id="loserField">対象の枠<select id="loser" required></select></label>
-          <label id="kindField">種別<select id="kind"><option value="played">試合</option><option value="walkover">不戦勝</option></select></label>
+          <label id="kindField">種別<select id="kind" required><option value="">通常勝・不戦勝を選択</option><option value="played">試合</option><option value="walkover">不戦勝</option></select></label>
           <div id="scoreFields" class="two"><label>勝者セット数（記録がある場合）<input id="winnerSets" type="number" min="0" inputmode="numeric"></label><label>敗者セット数（記録がある場合）<input id="loserSets" type="number" min="0" inputmode="numeric"></label></div>
           <label>確認根拠<textarea id="evidence" required maxlength="400" placeholder="資料名とページ、または運営確認の内容"></textarea></label>
           <button class="primary" id="saveButton" type="submit">内容を確認して登録</button>
@@ -164,6 +164,7 @@
       $("absenceMode").setAttribute("aria-pressed", String(mode === "absence"));
       for (const id of ["roundField","winnerField","kindField","scoreFields"]) $(id).classList.toggle("hidden", mode === "absence");
       $("round").required = $("winner").required = mode === "match";
+      $("kind").required = mode === "match";
       $("saveButton").textContent = mode === "match" ? "内容を確認して登録" : "欠場・取消を確認して保存";
     }
     function clearCandidate() {

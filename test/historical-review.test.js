@@ -41,6 +41,16 @@ test("不戦勝の決勝も優勝者を確定し、照合完了を判定する",
   assert.equal(added.ledger.summary.complete, true);
 });
 
+test("結果専用大会のシングルスにも、別々の照合済み選手IDが必要", () => {
+  const t=db.createTournament({name:"確認専用",state:{historical_results_only:true}});
+  const event="シングルス", people=["照合元一","照合元二"].map(name=>db.createPlayer({name}));
+  store.seedRoster(t.id,event,roster.slice(0,2));
+  const data={winner_slot:1,loser_slot:2,round:"決勝",kind:"played",evidence:"確認資料"};
+  assert.match(store.addMatch(t.id,event,data,"owner").error,/両選手/);
+  for(let i=0;i<2;i++)store.setIdentity(t.id,event,{slot:i+1,number:people[i].player_no,evidence:"本人確認"},"owner");
+  assert.ok(store.addMatch(t.id,event,data,"owner").id);
+});
+
 test("ダブルスを4人に反映し、申込枠を増やさず、取消後は戦績にも残さない", () => {
   const event = "男子ダブルス Aブロック";
   const people = ["甲組一","甲組二","乙組一","乙組二"].map(name => db.createPlayer({name}));
