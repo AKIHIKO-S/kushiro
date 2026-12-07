@@ -16,6 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="マイ番号">
 <link rel="stylesheet" href="/shared/common.css">
 <link rel="stylesheet" href="/shared/site-tokens.css">
+<link rel="stylesheet" href="/shared/player-record.css">
 <link rel="preload" href="/shared/common.js" as="script"><!-- 末尾<script>の発見を前倒し(高RTT会場のクリティカルパス短縮)。?v=は版注入で自動付与 -->
 <style>
  /* viewer 専用の追加スタイル */
@@ -2715,65 +2716,137 @@ const V = {
  renderPlayerPub(p) {
  const el = document.getElementById("playerDetail");
  clear(el);
- const wins = p.wins || 0, losses = p.losses || 0, total = wins + losses;
- const winRate = total ? Math.round(wins / total * 100) : 0;
- const gCls = p.gender === "female" ? "female" : "";
- const head = h("div", { className: "player-guide-head pg-head-rich " + gCls },
-   h("div", { className: "player-guide-portrait " + gCls }, V._initials(p.name)),
-   h("div", { className: "pg-id" },
-     h("div", { className: "player-guide-name" }, p.name),
-     h("div", { className: "player-guide-team" }, p.team || "所属なし"),
-     h("div", { className: "pg-badges" },
-       h("span", { className: "pg-cat-badge" }, p.category_label || TT.catLabel(p.category)),
-       p.gender ? h("span", { className: "pg-cat-badge " + (p.gender === "female" ? "alt" : "alt2") }, p.gender === "female" ? "女子" : "男子") : null,
-       p.branch ? TT.branchBadge(p.branch, { fontSize: "14px", padding: "5px 14px", borderRadius: "13px", fontWeight: 800 }) : null),
-     h("div", { className: "pg-hero-chips" },
-       total ? h("span", { className: "pg-hero-chip" }, "通算 " + wins + "–" + losses) : null,
-       p.appearances ? h("span", { className: "pg-hero-chip" }, "出場 " + p.appearances + " 大会") : null)),
-   total ? V._winRateRing(winRate, total, gCls) : null);
- head.style.background = "linear-gradient(rgba(0,0,0,.34),rgba(0,0,0,.34)), " + TT.branchHeroBg(p.branch || p.team);
- head.style.borderBottomColor = TT.branchGradient(p.branch || p.team).accent;
- const card = h("div", { className: "player-guide-card fi" }, head);
- el.appendChild(card);
+ const groups = p.tournaments || [];
+ const years = [...new Set(groups.map(t => t.year))];
+ const labels = {singles:"シングルス", doubles:"ダブルス", mixed:"混合ダブルス"};
+ if (groups.some(t => t.kind === "other")) labels.other = "その他";
+ const saved = V.state.playerRecordFilter?.pid === p.pid ? V.state.playerRecordFilter : {};
+ let year = years.includes(saved.year) ? saved.year : years[0];
+ let kind = Object.hasOwn(labels, saved.kind) ? saved.kind
+   : Object.keys(labels).find(k => groups.some(t => t.year === year && t.kind === k)) || "singles";
+ let pair = saved.pair || "";
+ const link = (pid, name) => pid
+   ? h("a", {href:"#player/" + pid}, name)
+   : name;
+ const root = h("article", {className:"kt-record"});
+ const picture = h("div", {className:"kt-record-art", "aria-hidden":"true"});
+ const name = h("h1", {}, p.name);
+ root.append(h("header", {className:"kt-record-mast"}, picture,
+   h("p", {className:"kt-record-kicker", lang:"en"}, "PLAYER RECORD"), name,
+   h("p", {className:"kt-record-team"}, [p.team || "所属なし", p.category_label, p.branch].filter(Boolean).join(" ／ "))));
+ const dashboard = h("div", {className:"kt-record-dashboard", id:"ktRecordDashboard"});
+ const status = h("p", {className:"kt-record-sr", role:"status"});
 
- // 年度別の成績
- if ((p.years || []).length) {
-   el.appendChild(h("h3", { className: "pp-sec" }, "年度別の成績"));
-   const tb = h("table", { className: "pp-years" }, h("thead", {}, h("tr", {}, h("th", {}, "年度"), h("th", {}, "大会"), h("th", {}, "勝"), h("th", {}, "敗"))));
-   const body = h("tbody", {});
-   p.years.forEach(y => body.appendChild(h("tr", {}, h("td", {}, y.year), h("td", {}, String(y.tournaments)), h("td", {}, String(y.wins)), h("td", {}, String(y.losses)))));
-   tb.appendChild(body); el.appendChild(tb);
+ function historyRow(t, r) {
+   const state = {win:"勝", loss:"敗", walkover_win:"不戦勝", withdrew:"棄権"}[r.result];
+   const played = r.result === "win" || r.result === "loss";
+   const score = r.score ? r.score.replace("-", "–") : "―";
+   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t.date);
+   return h("li", {}, h("details", {className:"kt-record-match"},
+     h("summary", {},
+       day ? h("time", {datetime:t.date, "aria-label":day[1] + "年" + Number(day[2]) + "月" + Number(day[3]) + "日"}, Number(day[2]) + "." + Number(day[3]))
+         : h("span", {className:"kt-record-date", "aria-label":"日付不明"}, "―"),
+       h("span", {},
+         h("span", {className:"kt-record-context"}, t.label,
+           r.round ? h("span", {className:"kt-record-round"}, "／ " + r.round) : null),
+         h("strong", {}, r.opp_name || "対戦相手不明")),
+       h("span", {className:"kt-record-result"},
+         h("span", {className:"kt-record-flag" + (played ? " " + r.result : "")}, state),
+         h("span", {className:"kt-record-score", "aria-hidden":"true"}, score),
+         h("span", {className:"kt-record-sr"}, r.score ? "ゲーム " + r.score.replace("-", "対") : "ゲーム数なし")),
+       h("span", {className:"kt-record-chevron", "aria-hidden":"true"})),
+     h("div", {className:"kt-record-detail"},
+       h("p", {}, "種目：", t.event || "不明"),
+       h("p", {}, "対戦相手：", link(r.opp_pid, r.opp_name || "不明"), "（", r.opp_team, "）"),
+       r.partner_name ? h("p", {}, "ペア：", link(r.partner_pid, r.partner_name)) : null,
+       h("p", {}, !played ? state + "（勝敗・勝率の集計対象外）" : r.score ? "ゲーム数：" + score : "ゲーム数の記録なし"),
+       r.sets.length ? h("p", {className:"kt-record-points"}, "各ゲーム：", r.sets.map(s => s.replace("-", "–")).join("　")) : null)));
  }
 
- // 勝敗の履歴(大会・種目ごと)
- el.appendChild(h("h3", { className: "pp-sec" }, "勝敗の履歴"));
- if (!(p.tournaments || []).length) el.appendChild(h("div", { className: "empty-state" }, "公開されている試合記録はありません"));
- (p.tournaments || []).forEach(t => {
-   el.appendChild(h("div", { className: "pp-tour" }, t.label, t.event ? h("span", { className: "pp-ev" }, " " + t.event) : null));
-   t.rows.forEach(r => {
-     const wo = r.result === "walkover_win" || r.result === "withdrew", won = r.result === "win" || r.result === "walkover_win";
-     const opp = r.opp_pid
-       ? h("a", { href: "#player/" + r.opp_pid, onClick: (e) => { e.preventDefault(); V.openPlayer(r.opp_pid); } }, r.opp_name || "?")
-       : h("span", {}, r.opp_name || "?");
-     el.appendChild(h("div", { className: "pm-row " + (wo ? "wo" : won ? "win" : "loss") },
-       h("div", { className: "pm-result" }, wo ? (r.result === "withdrew" ? "棄権" : "不戦\n勝") : won ? "○\n勝ち" : "×\n負け"),
-       h("div", { className: "pm-opp" },
-         h("div", { className: "pm-opp-label" }, "対戦相手"),
-         h("div", { className: "pm-opp-name" }, opp, h("span", { className: "pm-opp-team" }, " (" + (r.opp_team || "所属不明") + ")")),
-         r.round ? h("div", { className: "pm-opp-ev" }, r.round) : null,
-         r.partner_name ? h("div", { className: "pm-opp-ev" }, "ペア: " + r.partner_name) : null),
-       r.score ? h("div", { className: "pm-score" }, String(r.score).replace("-", " - "),
-         (r.sets || []).length ? h("span", { className: "pm-score-sets" }, r.sets.join("  ")) : null) : null));
-   });
- });
- el.appendChild(h("p", { className: "pp-note" }, "棄権・不戦勝は、勝ち負けの数に入れていません。"));
+ const types = h("div", {className:"kt-record-events", role:"group", "aria-label":"種目"});
+ Object.entries(labels).forEach(([id, label]) => types.append(h("button", {type:"button", "aria-controls":dashboard.id,
+   "aria-pressed":String(kind === id), dataset:{kind:id}, onClick:() => {
+     if (kind === id) return;
+     kind = id; pair = ""; render();
+   }}, label)));
+ if (years.length) {
+   const select = h("select", {"aria-controls":dashboard.id, onChange:e => { year = e.target.value; pair = ""; render(); }},
+     years.map(y => h("option", {value:y, selected:y === year}, y)));
+   root.append(h("section", {className:"kt-record-filters", "aria-label":"成績の表示条件"},
+     h("label", {className:"kt-record-year"}, h("span", {}, "年度"), h("span", {className:"kt-record-year-input"}, select)), types));
+ }
+ root.append(status, dashboard);
+ el.append(root);
 
- // 同じ学校・クラブの選手
+ function render() {
+   if (!years.length) {
+     dashboard.replaceChildren(h("p", {className:"kt-record-empty"}, "公開されている試合記録はありません。"));
+     return;
+   }
+   [...types.children].forEach(button => button.setAttribute("aria-pressed", String(button.dataset.kind === kind)));
+   const entries = groups.filter(t => t.year === year && t.kind === kind).flatMap(t => t.rows.map(r => ({t, r})));
+   const counts = rows => rows.reduce((o, row) => {
+     if (row.r.result === "win") o.wins++;
+     if (row.r.result === "loss") o.losses++;
+     return o;
+   }, {wins:0, losses:0});
+   const {wins, losses} = counts(entries), total = wins + losses;
+   const metrics = [
+     ["出場大会", new Set(entries.map(({t}) => t.key)).size, "大会"],
+     ["試合数", total, "試合"],
+     ["勝敗", total ? [wins, h("small", {}, "勝"), losses, h("small", {}, "敗")] : "―"],
+     ["勝率", total ? Math.round(wins * 100 / total) + "%" : "―"],
+   ];
+   const scores = h("section", {"aria-labelledby":"ktRecordStatsTitle"},
+     h("header", {className:"kt-record-title"},
+       h("h2", {id:"ktRecordStatsTitle"}, labels[kind] + "成績"), h("span", {}, year)),
+     h("dl", {className:"kt-record-stats"}, metrics.map(([label, value, unit]) =>
+       h("div", {}, h("dt", {}, label), h("dd", {}, value, unit ? h("small", {}, unit) : null)))));
+
+   // 未照合の同名選手を同じペアにまとめない。氏名は各試合の内訳に残す。
+   const pairs = new Map();
+   entries.filter(({r}) => r.partner_pid && r.partner_name).forEach(row => {
+     const id = row.r.partner_pid;
+     if (!pairs.has(id)) pairs.set(id, []);
+     pairs.get(id).push(row);
+   });
+   if (!pairs.has(pair)) pair = "";
+   V.state.playerRecordFilter = {pid:p.pid, year, kind, pair};
+   const visible = pair ? entries.filter(({r}) => r.partner_pid === pair) : entries;
+   const pairLabel = pair ? pairs.get(pair)?.[0].r.partner_name : "";
+   const history = h("section", {className:"kt-record-history", "aria-labelledby":"ktRecordHistoryTitle"},
+     h("header", {className:"kt-record-title"},
+       h("h2", {id:"ktRecordHistoryTitle"}, "対戦結果"), h("span", {}, pairLabel ? pairLabel + " ／ " + visible.length + "件" : visible.length + "件")),
+     visible.length ? h("ol", {className:"kt-record-games"}, visible.map(({t, r}) => historyRow(t, r)))
+       : h("p", {className:"kt-record-empty"}, "この年度・種目の公開戦績はありません。"));
+   const pairButtons = [];
+   function pairButton(id, label, summary) {
+     const button = h("button", {type:"button", "aria-pressed":String(pair === id), onClick:() => {
+       if (pair === id) return;
+       pair = id; render();
+       [...dashboard.querySelectorAll("[data-pair]")].find(b => b.dataset.pair === id)?.focus();
+     }, dataset:{pair:id}}, h("span", {}, label),
+     summary ? h("b", {}, summary.wins + "勝 " + summary.losses + "敗") : null);
+     pairButtons.push(h("li", {}, button));
+   }
+   if (pairs.size) {
+     pairButton("", "すべてのペア");
+     pairs.forEach((rows, id) => pairButton(id, rows[0].r.partner_name, counts(rows)));
+   }
+   const pairPanel = pairButtons.length ? h("section", {className:"kt-record-pair"},
+     h("h2", {}, "ペア別成績"), h("ul", {}, pairButtons)) : null;
+   const notes = h("aside", {className:"kt-record-notes"},
+     h("h2", {}, "記録の内訳"),
+     h("p", {}, total + "試合のうち、ゲーム数の記録は" + entries.filter(({r}) => r.score).length + "試合。"),
+     h("p", {}, "不戦勝・棄権は試合数、勝敗、勝率に含めません。"));
+   dashboard.replaceChildren(scores, h("div", {className:"kt-record-grid"}, pairPanel, history, notes));
+   status.textContent = [year, labels[kind], pairLabel, "対戦結果" + visible.length + "件"].filter(Boolean).join("、");
+ }
+ render();
  if ((p.same_school || []).length) {
-   el.appendChild(h("h3", { className: "pp-sec" }, "同じ学校・クラブの選手"));
-   const box = h("div", { className: "pp-mates" });
-   p.same_school.forEach(m => box.appendChild(h("a", { href: "#player/" + m.pid, onClick: (e) => { e.preventDefault(); V.openPlayer(m.pid); } }, m.name)));
-   el.appendChild(box);
+   root.append(h("section", {className:"kt-record-mates"},
+     h("h2", {}, "同じ学校・クラブの選手"),
+     h("ul", {}, p.same_school.map(m => h("li", {}, link(m.pid, m.name))))));
  }
  },
 

@@ -80,7 +80,10 @@ test("② 許可リスト以外の項目が、どの応答にも出ない", () =
   const me = pp.listPlayers({ q: "本人 太郎" }).items[0];
   const page = pp.playerPage(me.pid);
   assert.deepEqual(Object.keys(page).sort(), PP.DETAIL_KEYS.slice().sort());
-  page.tournaments.forEach(t => t.rows.forEach(r => assert.deepEqual(Object.keys(r).sort(), PP.ROW_KEYS.slice().sort())));
+  page.tournaments.forEach(t => {
+    assert.deepEqual(Object.keys(t).sort(), PP.GROUP_KEYS.slice().sort());
+    t.rows.forEach(r => assert.deepEqual(Object.keys(r).sort(), PP.ROW_KEYS.slice().sort()));
+  });
   const dumps = JSON.stringify([lists, page, pp.listTournaments(() => true)]);
   [SECRET_KANA, SECRET_NOTE, "furigana", "rating", "player_no", "note", "merged", "email", "tel", "birth"].forEach(w =>
     assert.ok(!dumps.includes(w), "応答に含まれてはいけない: " + w));
@@ -131,6 +134,9 @@ test("④⑤ 選手ページ: 棄権・不戦勝・相手の所属・年度つ�
   assert.equal(d.name, "本人 太郎"); assert.equal(d.category_label, "中学生");
   assert.deepEqual(d.years, [{ year: "2026年度", tournaments: 1, wins: 1, losses: 1 }]);
   assert.equal(d.tournaments[0].label, "2026年度 検証新人戦");
+  assert.equal(d.tournaments[0].date, "2026-11-22");
+  assert.equal(d.tournaments[0].year, "2026年度");
+  assert.equal(d.tournaments[0].kind, "singles");
   const rows = d.tournaments[0].rows;
   assert.equal(rows.length, 2);
   assert.equal(rows[0].result, "win"); assert.equal(rows[0].score, "3-1"); assert.deepEqual(rows[0].sets, ["11-5", "11-7", "7-11", "11-9"]);
@@ -228,6 +234,39 @@ test("⑩ 非公開大会でも確認済みの履歴試合だけを選手戦績�
   } finally {
     sqlite.close();
   }
+});
+
+test("詳細の大会キーと種目種別: 年度境界、同名・同日開催、混合と団体、ダブルスの相方", () => {
+  const names = ["検証 選手", "検証 相方", "検証 対戦"];
+  const [id, partner, opp] = names.map((_, i) => "internal-test-" + i);
+  const tours = ["tournament-test-1", "tournament-test-2", "tournament-test-3"];
+  const win = (tid, date, event, extra = {}) => ({
+    tournament_id: tid, tournament_name: "検証杯", tournament_date: date, event,
+    winner_id: id, loser_id: opp, loser_name: names[2], status: "completed", ...extra,
+  });
+  const read = PP.create({
+    kvGet: () => "fixture-secret",
+    getPlayers: () => [{id, name:names[0]}, {id:partner, name:names[1]}, {id:opp, name:names[2]}],
+    getTournaments: () => tours.map(id => ({id, public_view_enabled:1, event_config:'[{"name":"一般の部","type":"singles"}]'})),
+    getPlayer: () => ({matches:[
+      win(tours[0], "2027-04-01", "一般の部"),
+      win(tours[0], "2027-04-01", "女子一般", {winner_partner_id:partner, winner_partner_name:names[1]}),
+      win(tours[1], "2027-04-01", "混合ダブルス", {winner_partner_id:partner, winner_partner_name:names[1]}),
+      win(tours[2], "2027-03-31", "男子団体"),
+    ]}),
+  });
+  const page = read.playerPage(read.pidOf(id));
+  const byEvent = Object.fromEntries(page.tournaments.map(t => [t.event, t]));
+  assert.deepEqual(page.tournaments.map(t => t.kind), ["singles", "doubles", "mixed", "other"]);
+  assert.equal(byEvent["男子団体"].year, "2026年度");
+  assert.equal(byEvent["一般の部"].year, "2027年度");
+  assert.match(byEvent["一般の部"].key, /^[0-9a-f]{20}$/);
+  assert.equal(byEvent["一般の部"].key, byEvent["女子一般"].key);
+  assert.notEqual(byEvent["一般の部"].key, byEvent["混合ダブルス"].key);
+  assert.equal(byEvent["女子一般"].rows[0].partner_pid, read.pidOf(partner));
+  assert.equal(byEvent["女子一般"].rows[0].score, null);
+  const dump = JSON.stringify(page);
+  assert.ok(![id, partner, opp, ...tours].some(key => dump.includes(key)));
 });
 
 test("⑦ 「個人」「○○個人」は所属なしの人。クラブとして一覧に出さず、同じ学校の選手にも並べない", () => {

@@ -296,7 +296,40 @@
    margin-left: auto; background: none; border: none;
    color: #b91c1c; cursor: pointer; font-size: 14px;
  }
- #matchRecList .ach-item { flex-wrap: wrap; overflow-wrap: anywhere; }
+ .match-rec { min-width: 0; }
+ .match-rec-tools { display: grid; grid-template-columns: minmax(0, 28rem) auto; align-items: center; gap: 8px 16px; margin: 8px 0 12px; }
+ .match-rec-count, .match-rec-sub { color: var(--st-mute); font-size: 13px; }
+ .match-rec-count { margin: 0; }
+ .match-rec-group { margin-block: 0 14px; border-top: 2px solid var(--st-navy); }
+ .match-rec-heading { margin: 0; padding: 9px 10px; font-size: 15px; color: var(--st-navy); background: var(--st-sky); overflow-wrap: anywhere; }
+ .match-rec-heading time { display: inline-block; margin-inline-end: 12px; font-size: 13px; color: var(--st-mute); }
+ .match-rec table { width: 100%; border-collapse: collapse; table-layout: fixed; background: var(--st-white); color: var(--st-ink); }
+ .match-rec th, .match-rec td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--st-line); overflow-wrap: anywhere; }
+ .match-rec th { font-size: 13px; color: var(--st-mute); background: var(--st-wash); }
+ .match-rec td { font-size: 14px; vertical-align: middle; }
+ .match-rec th:nth-child(1), .match-rec th:nth-child(2) { width: 78px; }
+ .match-rec th:nth-child(4), .match-rec th:nth-child(5) { width: 22%; }
+ .match-rec th:nth-child(6) { width: 64px; }
+ .match-rec td:first-child, .match-rec-score { white-space: nowrap; }
+ .match-rec-score { font: 800 18px/1.3 var(--st-num); color: var(--st-navy); font-variant-numeric: tabular-nums; }
+ .match-rec-sub { display: block; }
+ .match-rec-flag { display: inline-block; padding: 2px 6px; border-radius: 4px; font-weight: 700; color: var(--st-ink); background: var(--st-wash); }
+ .match-rec-flag.win { color: #14623e; background: #e7f3eb; }
+ .match-rec-flag.loss { color: #a51429; background: #fae9ed; }
+ .match-rec table tr:focus-within { background: var(--st-sky); }
+ .match-rec-label { display: none; }
+ @media (max-width: 680px) {
+   .match-rec-tools { grid-template-columns: minmax(0, 1fr); }
+   .match-rec th, .match-rec td { padding: 8px; }
+   .match-rec table, .match-rec tbody { display: block; }
+   .match-rec thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+   .match-rec tbody tr { display: grid; grid-template-columns: 54px 38px minmax(0, 1fr); padding: 9px; gap: 4px 8px; align-items: baseline; border-bottom: 1px solid var(--st-line); }
+   .match-rec tbody td { display: block; padding: 0; border: 0; min-width: 0; }
+   .match-rec tbody td:nth-child(4), .match-rec tbody td:nth-child(5), .match-rec tbody td:nth-child(6) { grid-column: 1 / -1; }
+   .match-rec tbody td:nth-child(4) .match-rec-sub { display: inline; margin-inline-start: 8px; }
+   .match-rec-label { display: inline; }
+   .match-rec-no-pair { display: none !important; }
+ }
 
  /* 旧 player-row (互換) */
  .player-row {
@@ -9517,16 +9550,19 @@ const A = {
  },
  // ─── 個別戦績 (試合) ヘルパー ───
  _matchHistoryField(playerId, term) {
-   return h("section", {className:"field", "aria-labelledby":"matchRecTitle"},
+   return h("section", {className:"field match-rec", "aria-labelledby":"matchRecTitle"},
      h("h3", {className:"field-label", id:"matchRecTitle"}, "過去の戦績"),
-     h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・対戦相手",
-       "aria-label":"過去の戦績を検索"}),
-     h("div", {className:"ach-list", id:"matchRecList", dataset:{playerId}}, "読込中…"));
+     h("div", {className:"match-rec-tools"},
+       h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・相手・ペア",
+         "aria-label":"過去の戦績を検索", "aria-controls":"matchRecList"}),
+       h("p", {className:"match-rec-count", id:"matchRecCount", role:"status"}, "読込中…")),
+     h("div", {id:"matchRecList", dataset:{playerId}}));
  },
  async _loadMatchRecords(playerId) {
    const box = document.getElementById("matchRecList");
    if (!box || box.dataset.playerId !== playerId) return;
    const search = document.getElementById("matchRecSearch");
+   const count = document.getElementById("matchRecCount");
    const load = String(Number(box.dataset.load || 0) + 1);
    box.dataset.load = load;
    try {
@@ -9537,24 +9573,50 @@ const A = {
      const render = () => {
        const term = normalizePlayerSearch(search.value);
        const filtered = term ? matches.filter(m=>[m.tournament_label,m.event,m.round,m.winner_name,m.loser_name,
-         m.winner_partner_name,m.loser_partner_name].some(s=>normalizePlayerSearch(s).includes(term))) : matches;
-       box.replaceChildren(...filtered.slice(0,limit).map(m=>A._renderMatchRecItem(playerId,m)));
-       if (!filtered.length) box.append(h("p", {className:"text-sub"}, term ? "該当する試合はありません" : "試合記録はありません"));
-       if (filtered.length > limit) box.append(h("button", {type:"button",className:"btn btn-sm btn-ghost",
-         onClick:()=>{limit+=40;render();}}, "さらに表示"));
+         m.winner_partner_name,m.loser_partner_name,m.opp_team].some(s=>normalizePlayerSearch(s).includes(term))) : matches;
+       const groups = new Map();
+       const visible = filtered.slice(0,limit);
+       visible.forEach(m => {
+         const key = m.is_manual ? "manual" : m.tournament_id || m.tournament_label;
+         if (!groups.has(key)) groups.set(key, []);
+         groups.get(key).push(m);
+       });
+       count.textContent = filtered.length ? filtered.length + "件" + (filtered.length > limit ? "（" + visible.length + "件を表示）" : "")
+         : term ? "該当する試合はありません" : "試合記録はありません";
+       box.replaceChildren(...[...groups.values()].map((rows, i) => {
+         const first = rows[0], id = "matchRecGroup" + i;
+         const manual = first.is_manual && !A.entryOnly;
+         const date = first.is_manual ? "" : first.tournament_date;
+         return h("section", {className:"match-rec-group", "aria-labelledby":id},
+           h("h4", {className:"match-rec-heading", id},
+             date ? h("time", {datetime:date}, date.replaceAll("-", "/")) : null,
+             first.is_manual ? "個別登録の戦績" : first.tournament_label || first.tournament_name || "大会名不明"),
+           h("table", {role:"table", "aria-labelledby":id},
+             h("thead", {role:"rowgroup"}, h("tr", {role:"row"}, ["勝敗", "ゲーム", "対戦相手", "種目・回戦", "ペア", ...(manual ? ["操作"] : [])]
+               .map(label => h("th", {scope:"col", role:"columnheader"}, label)))),
+             h("tbody", {role:"rowgroup"}, rows.map(m=>A._renderMatchRecItem(playerId,m)))));
+       }));
+       if (filtered.length > limit) box.append(more);
      };
+     const more = h("button", {type:"button",className:"btn btn-sm btn-ghost", onClick:()=>{
+       const offset = limit;
+       limit += 40;
+       render();
+       box.querySelectorAll("tbody tr")[offset]?.focus();
+     }}, "さらに表示");
      search.oninput = () => {limit=40;render();};
      render();
    } catch (e) {
      if (!box.isConnected || box.dataset.load !== load) return;
-     box.replaceChildren(h("div", { style: { fontSize: "12px", color: "#dc2626" } },
-       "読込失敗: " + e.message));
+     count.textContent = "読込失敗: " + e.message;
+     box.replaceChildren(h("button", {type:"button", className:"btn btn-sm btn-ghost",
+       onClick:()=>A._loadMatchRecords(playerId)}, "再読み込み"));
    }
  },
  _renderMatchRecItem(playerId, m) {
    const won = m.winner_id === playerId || m.winner_partner_id === playerId;
    const wo = !!m.is_walkover;   // 棄権・不戦勝: 勝敗数・セット数には入れず履歴にだけ出す
-   const oppMain = won ? (m.loser_main_name || m.loser_name || "?") : (m.winner_main_name || m.winner_name || "?");
+   const oppMain = won ? (m.loser_main_name || m.loser_name || "不明") : (m.winner_main_name || m.winner_name || "不明");
    const oppPartner = won ? m.loser_partner_name : m.winner_partner_name;
    const oppName = oppPartner ? oppMain + "・" + oppPartner : oppMain;
    const mateName = won
@@ -9563,33 +9625,32 @@ const A = {
    const myS = won ? m.winner_sets : m.loser_sets;
    const oppS = won ? m.loser_sets : m.winner_sets;
    // セットの数字が無い試合は「0-0」を出さない
-   const hasScore = !wo && ((m.winner_sets || 0) + (m.loser_sets || 0) > 0);
+   const hasScore = !wo && (m.winner_sets || 0) > (m.loser_sets || 0);
    const oppTeam = m.opp_team || (won ? m.loser_team : m.winner_team) || "所属不明";
-   return h("div", { className: "ach-item",
-     style: { background: wo ? "#f5f5f4" : won ? "#f0fdf4" : "#fef2f2",
-       borderColor: wo ? "#d6d3d1" : won ? "#86efac" : "#fca5a5" } },
-     h("span", { className: "ach-place " + (won ? "" : ""),
-       style: { background: wo ? "#78716c" : won ? "#16a34a" : "#dc2626", color: "#fff" } }, wo ? (won ? "不戦勝" : "棄権") : won ? "○勝" : "×負"),
-     h("span", { style: { fontWeight: "600" } }, oppName),
-     mateName ? h("span", { style: { color: "#57534e", fontSize: "11px" } }, "ペア: " + mateName) : null,
-     h("span", { style: { color: "#78716c", fontSize: "11px" } }, "(" + oppTeam + ")"),
-     h("span", { style: { color: "#57534e", fontSize: "11px" } }, m.tournament_label || m.tournament_name || ""),
-     hasScore ? h("span", { style: { fontFamily: "monospace", fontWeight: "700" } }, myS + "-" + oppS) : null,
-     h("span", { style: { color: "#78716c", fontSize: "11px" } }, m.event || ""),
-     m.round ? h("span", { className:"text-sub text-xs" },m.round) : null,
+   return h("tr", {role:"row", tabindex:"-1"},
+     h("td", {role:"cell"}, h("span", {className:"match-rec-flag" + (wo ? "" : won ? " win" : " loss")},
+       wo ? (won ? "不戦勝" : "棄権") : won ? "勝" : "敗")),
+     h("td", {role:"cell", "aria-label":hasScore ? myS + "対" + oppS : "ゲーム数の記録なし"}, h("span", {className:"match-rec-score"},
+       hasScore ? myS + "–" + oppS : "―")),
+     h("td", {role:"cell"}, h("strong", {}, oppName), h("span", {className:"match-rec-sub"}, oppTeam)),
+     h("td", {role:"cell"}, m.event || "種目不明", m.round ? h("span", {className:"match-rec-sub"}, m.round) : null,
+       m.is_manual && m.played_at ? h("span", {className:"match-rec-sub"}, m.played_at) : null),
+     h("td", {role:"cell", className:mateName ? "" : "match-rec-no-pair"},
+       mateName ? h("span", {className:"match-rec-label", "aria-hidden":"true"}, "ペア：") : null, mateName || "―"),
      m.is_manual && !A.entryOnly
-       ? h("button", { className: "ach-del", type: "button", title: "削除",
+       ? h("td", {role:"cell"}, h("button", {className:"btn btn-sm btn-ghost", type:"button",
+           "aria-label":oppName + "との戦績を削除",
            onClick: async (e) => {
              e.stopPropagation();
              if (!confirm("この戦績を削除しますか?")) return;
              try {
-               await api.del("/api/match-records/" + m.id);
-               e.target.closest(".ach-item").remove();
+               const r = await api.del("/api/match-records/" + m.id);
+               if (r.error) return toast(r.error, "err");
                toast("削除しました", "ok");
+               await A._loadMatchRecords(playerId);
+               document.getElementById("matchRecSearch")?.focus();
              } catch (err) { toast("削除失敗: " + err.message, "err"); }
-           } }, "×")
-       : h("span", { style: { marginLeft: "auto", fontSize: "11px", color: "#a8a29e" },
-           title: "大会データの試合は進行管理から修正してください" }, "大会"),
+           } }, "削除")) : null,
    );
  },
  async _addMatchRecord(playerId) {
