@@ -372,7 +372,7 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
   max-width: calc(100% - 24px); padding: 8px 8px 8px 16px; background: var(--st-ink); color: var(--st-paper); border-radius: 4px; box-shadow: 0 10px 30px -10px rgba(14,30,55,.5); font-size: 15px; }
 .ed-undo .ed-btn { min-height: 44px; background: var(--st-paper); color: var(--st-navy); border-color: var(--st-paper); font-weight: 800; }
 
-/* 申込の流れ(準備→受付中→締切後)の区切り。いまの段階(大会の状態)の番号を濃くして「いまここ」を出す */
+/* 申込の流れ(準備→受付中→締切後)の区切り。現在の工程の番号を濃く表示する */
 .ed-phase { margin: 0 0 6px; padding: 0 0 6px; border-top: 2px solid var(--st-ink); }
 .ed-phase > .ed-phase__head { flex-wrap: wrap; min-height: 52px; padding: 12px var(--gut); }
 .ed-phase__head:hover .ed-phase__now { background: var(--st-paper); }

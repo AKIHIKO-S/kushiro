@@ -536,8 +536,8 @@
   // 申込の流れ(準備→受付中→締切後)ごとの区切り。いまの段階(大会の状態)を濃く出す
   function phase(n, title, note, now, kids) {
     return h("details", { class: "ed-phase ed-fold" + (now ? " is-now" : ""), "aria-label": title, open: now },
-      h("summary", { class: "ed-phase__head" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
-        note ? h("span", { class: "ed-phase__note" }, note) : null, now ? h("span", { class: "ed-phase__now" }, "いまここ") : null),
+      h("summary", { class: "ed-phase__head", "aria-current": now ? "step" : "false" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
+        note ? h("span", { class: "ed-phase__note" }, note) : null, now ? h("span", { class: "ed-phase__now" }, "現在の工程") : null),
       kids);
   }
   function prepButtons() {
