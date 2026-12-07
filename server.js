@@ -2363,6 +2363,7 @@ app.delete("/api/match-records/:id", requireAdmin, (req, res) => {
 
 // 過去大会の結果照合。公開サイトからは到達させず、追加した対戦も別途確認するまで非公開。
 app.get("/api/admin/historical-ledgers/:id", requireAdmin, (req, res) => {
+  res.set("Cache-Control", "no-store");
   const event = String(req.query.event || "");
   const store = historicalReviewStore();
   const result = event ? store.getLedger(req.params.id, event) : store.overview(req.params.id);
@@ -2395,9 +2396,11 @@ app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (
 });
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
-  const result = historicalReviewStore().addMatch(req.params.id, String(req.body?.event || ""), req.body || {}, ownerAuditCode(req));
+  const store = historicalReviewStore(), data = req.body || {};
+  const batch = Object.hasOwn(data,"batch");
+  const result = (batch ? store.addMatchBatch : store.addMatch)(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
   const preview = req.body?.preview === true;
-  if (!result.error && !preview) auditOwner(req, "historical_match_add", req.params.id);
+  if (!result.error && !preview && (!batch || result.added)) auditOwner(req, batch ? "historical_match_batch" : "historical_match_add", req.params.id);
   res.status(result.error ? 400 : preview ? 200 : 201).json(result);
 });
 app.post("/api/admin/historical-ledgers/:id/matches/:matchId/void", requireSameOrigin, requireOwner, (req, res) => {

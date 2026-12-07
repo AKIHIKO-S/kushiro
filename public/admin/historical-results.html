@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>過去結果の確認・入力 | KTTA</title>
+  <link rel="stylesheet" href="/admin/historical-batch.css">
   <style>
     :root { --ink:#17253a; --muted:#5c6572; --line:#d9e0e6; --blue:#1f5d91; --pale:#ecf3f8; --warn:#fff1ca; --red:#a63e36; --paper:#fff; --base:#f4f6f7; }
     * { box-sizing:border-box; }
@@ -108,6 +109,32 @@
       </details>
     </section>
     <div id="ledgerContent" class="hidden">
+    <section id="batch" class="hb" aria-labelledby="batchTitle">
+      <header class="hb-top"><div><h2 id="batchTitle">回戦まとめ入力</h2><p id="batchProgress" class="sub"></p></div><button type="button" class="quiet" id="batchIndividual">個別入力・ID照合</button></header>
+      <div class="hb-views" role="group" aria-label="回戦まとめ入力の表示">
+        <button type="button" aria-pressed="true" id="batchMatchesView">対戦一覧</button><button type="button" aria-pressed="false" id="batchSourceView">原本</button>
+      </div>
+      <div class="hb-grid" id="batchGrid" data-view="matches">
+        <div class="hb-source" id="batchSource">
+          <div class="hb-bar"><h3>原本のスクリーンショット</h3><div class="hb-zoom" role="group" aria-label="原本の表示倍率"><button type="button" id="batchSmaller" class="quiet" aria-label="縮小">−</button><button type="button" id="batchLarger" class="quiet" aria-label="拡大">＋</button></div></div>
+          <label class="hb-file">画像を選ぶ<input id="batchFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <p id="batchImageStatus" class="sub" role="status">PNG・JPEG・WebP。ファイル選択または貼り付け。画像はこのブラウザ内だけで使用します。</p>
+          <div class="hb-sheet" id="batchSheet" hidden><div id="batchPhoto"><img id="batchImage" alt="照合に使用する大会結果の画像"><div id="batchMarkers" aria-hidden="true"></div></div></div>
+          <details id="batchScan" hidden><summary>赤線から勝者候補を探す</summary>
+            <p class="sub" id="batchScanHint">同じ列に並ぶ先頭と末尾の枠を指定し、画像上で各枠の横線を押します。間に抜けや段差のない列が対象です。</p>
+            <div class="two"><label>先頭の枠番号<input id="batchFirstSlot" type="number" min="1" inputmode="numeric"></label><label>末尾の枠番号<input id="batchLastSlot" type="number" min="2" inputmode="numeric"></label></div>
+            <button type="button" id="batchCalibrate" class="quiet">2か所を指定</button><p id="batchScanStatus" role="status"></p>
+          </details>
+        </div>
+        <div class="hb-matches" id="batchMatches">
+          <nav class="hb-rounds" id="batchRounds" aria-label="入力する回戦"></nav>
+          <div class="hb-bar hb-filters"><label>表示<select id="batchFilter"><option value="all">すべて</option><option value="todo">未登録</option><option value="saved">登録済み</option></select></label><div class="hb-quick"><button type="button" id="batchQuick" class="quiet">原本メモの候補を下書き</button><button type="button" id="batchImageQuick" class="quiet" hidden>画像候補を下書き</button></div></div>
+          <p id="batchNotice" class="sub" role="status"></p><ol id="batchRows"></ol>
+          <div class="hb-actions"><p id="batchCounts"></p><button class="primary" type="button" id="batchPreview">登録前に確認</button></div>
+        </div>
+      </div>
+    </section>
+    <div id="singleEntry" class="hidden">
     <section id="candidateSection" class="hidden" aria-labelledby="candidateTitle">
       <h2 id="candidateTitle">原本確認待ちの対戦</h2>
       <h3 id="topCandidatesTitle">決勝・準決勝</h3>
@@ -169,7 +196,15 @@
     </section>
     <section class="history" aria-labelledby="historyTitle"><div class="history-controls"><h2 id="historyTitle">登録済みの試合</h2><input id="historySearch" type="search" placeholder="選手名・回戦で検索" aria-label="登録済みの試合を検索"></div><div class="table-wrap"><table><thead><tr><th>回戦</th><th>勝者</th><th>敗者</th><th>種別</th><th>確認</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
     </div>
+    </div>
   </main>
+  <dialog class="save-preview" id="batchReview" aria-labelledby="batchReviewTitle">
+    <h2 id="batchReviewTitle">登録内容の確認</h2>
+    <div id="batchReviewItems"></div>
+    <label id="batchAttestField" class="create-player"><input type="checkbox" id="batchAttest">原本で、保存する試合の実施区分・勝者・対戦相手を確認した</label>
+    <p id="batchSaveMessage" role="alert"></p>
+    <form method="dialog" class="preview-actions"><button class="quiet" autofocus>入力に戻る</button><button class="primary" type="button" id="batchCommit">この内容で保存</button></form>
+  </dialog>
   <dialog class="save-preview" id="matchPreview" aria-labelledby="matchPreviewTitle">
     <h2 id="matchPreviewTitle">試合結果の登録確認</h2>
     <p id="matchPreviewResult"></p>
@@ -181,6 +216,7 @@
       <button class="primary" value="save">この内容で登録</button>
     </form>
   </dialog>
+  <script src="/admin/historical-batch.js"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -209,6 +245,29 @@
     const slotByNumber = number => ledger?.slots.find(s=>s.slot===Number(number));
     const roundPriority = ["予備戦","1回戦","2回戦","3回戦","4回戦","準々決勝","準決勝","決勝"];
     const matchNames = (m,side) => [m[side+"_name"],m["historical_"+side+"_partner_name"]].filter(Boolean).join("・");
+    function openIndividual() {
+      $("singleEntry").classList.remove("hidden");
+      $("batchIndividual").setAttribute("aria-expanded","true");
+    }
+    $("batchIndividual").setAttribute("aria-controls","singleEntry");
+    $("batchIndividual").setAttribute("aria-expanded","false");
+    $("batchIndividual").onclick=()=>{
+      openIndividual();
+      const heading=ledger.has_roster ? $("entryTitle") : $("historyTitle");
+      heading.tabIndex=-1;
+      heading.focus();
+    };
+    const batchView=window.HistoricalBatch.create({
+      $,
+      key:JSON.stringify([tid,event]),
+      review: data=>request(`${base}/matches`,"POST",{event,...data}),
+      onSaved: out=>{ledger=out.ledger;notifyHistoryChanged();render();},
+      openCandidate: c=>{openIndividual();selectCandidate(c);},
+      openIdentity: number=>{
+        openIndividual();$("identitySlot").value=String(number);clearIdentityFields();updateIdentityFields();
+        $("identitySection").scrollIntoView({block:"start"});$("identitySlot").focus({preventScroll:true});
+      },
+    });
     function option(slot) { const el = document.createElement("option"); el.value = String(slot.slot); el.textContent = `枠${slot.slot} ${names(slot)}${teams(slot) ? `（${teams(slot)}）` : ""}${slot.identity_pending ? "・ID未照合" : ""}`; return el; }
     function fillSelect(el, slots, caption) {
       const selected = el.value;
@@ -297,6 +356,8 @@
     }
     function render() {
       $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event}`;
+      batchView.setLedger(ledger);
+      for(const id of ["pendingList","entrySection","identitySection"]) $(id).classList.toggle("hidden",!ledger.has_roster);
       $("sEntrants").textContent = ledger.summary.entrants;
       $("sMatches").textContent = ledger.summary.matches;
       $("sPending").textContent = ledger.summary.pending;

@@ -232,6 +232,53 @@ function linkedRoster(event, size, pair=false) {
   });
 }
 
+test("出場枠台帳がない種目も登録済みの原本結果を表示する", () => {
+  const event="PDFからの登録済み種目";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,winner_name,loser_name,result_source,status)
+    VALUES('old-pdf','test-cup',?,'決勝',7,'選手甲','選手乙','historical_pdf','completed')`).run(event);
+  assert.ok(store.overview("test-cup").events.includes(event));
+  const ledger=store.getLedger("test-cup",event);
+  assert.equal(ledger.has_roster,false);
+  assert.deepEqual(ledger.matches.map(m=>m.id),["old-pdf"]);
+  assert.equal(store.addMatch("test-cup",event,matchData("決勝",1,2),"owner").error,"先にこの種目の出場枠を登録してください");
+});
+
+test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の戦績だけをまとめて保存する", () => {
+  const event="一括ダブルス", r=linkedRoster(event,8,true);
+  r[5].partner_player_id=null;
+  const clear="原本p.2。勝者枠1。原本セット数 3-1。";
+  store.seedRoster("test-cup",event,r,[
+    candidate("決勝",1,2,clear),candidate("準決勝",1,3,clear),
+    candidate("準決勝",4,2,"原本p.2。勝ち上がり線は枠4。試合・不戦は要確認。"),
+    candidate("1回戦",5,6),candidate("1回戦",7,8),
+  ]);
+  const pick=(candidate_no,winner_slot,kind="played")=>({candidate_no,winner_slot,kind});
+  const batch=[pick(1,1),pick(2,1),pick(3,4),pick(4,5),pick(5,7,"walkover")];
+  assert.deepEqual(store.getLedger("test-cup",event).candidates.map(c=>c.confirmed_winner_slot),[1,1,null,null,null]);
+  const preview=store.addMatchBatch("test-cup",event,{batch,preview:true},"owner");
+  assert.deepEqual(preview.add.map(p=>p.candidate_no),[1,2,5]);
+  assert.deepEqual(preview.hold.map(p=>p.candidate_no),[3,4]);
+  assert.equal(store.getLedger("test-cup",event).summary.matches,0);
+  const apply={batch,batch_token:preview.batch_token,source_confirmed:true};
+  assert.match(store.addMatchBatch("test-cup",event,{...apply,source_confirmed:false},"owner").error,/原本/);
+  assert.match(store.addMatchBatch("test-cup",event,{...apply,batch_token:"stale"},"owner").error,/変わりました/);
+  const added=store.addMatchBatch("test-cup",event,apply,"owner");
+  assert.equal(added.added,3);
+  for(const m of added.ledger.matches) {
+    assert.equal(new Set([m.winner_id,m.loser_id,m.historical_winner_partner_id,m.historical_loser_partner_id]).size,4);
+    assert.ok([m.winner_id,m.loser_id,m.historical_winner_partner_id,m.historical_loser_partner_id].every(Boolean));
+  }
+  assert.deepEqual(added.ledger.matches.map(m=>m.is_walkover).sort(),[0,0,1]);
+  assert.deepEqual(added.ledger.matches.filter(m=>m.round==="決勝").map(m=>[m.winner_sets,m.loser_sets]),[[3,1]]);
+  const alternate=store.addMatchBatch("test-cup",event,{batch:[pick(1,2)],preview:true},"owner");
+  assert.equal(alternate.add.length,0);
+  assert.match(alternate.hold[0].reason,/登録済み/);
+  const replay=store.addMatchBatch("test-cup",event,{...apply,batch:[batch[0],batch[1],batch[4]]},"owner");
+  assert.equal(replay.added,0);
+  assert.equal(replay.existing.length,3);
+  assert.equal(store.getLedger("test-cup",event).summary.matches,3);
+});
+
 test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {
   const event="原本線の直接入力", r=linkedRoster(event,6);
   const result=store.seedRoster("test-cup",event,r,[

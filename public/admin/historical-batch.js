@@ -1,0 +1,346 @@
+(function (root) {
+  "use strict";
+  const order = ["予備戦","1回戦","2回戦","3回戦","4回戦","準々決勝","準決勝","決勝"];
+
+  function readRedHints(image, calibration, pairs) {
+    const {width,height,data}=image;
+    const {first,last,start,end}=calibration;
+    if (!Number.isInteger(first) || !Number.isInteger(last) || first<1 || last<=first || last-first>127) return [];
+    const pitch=(end.y-start.y)/(last-first);
+    if (pitch<8 || pitch>180 || Math.abs(end.x-start.x)>Math.max(8,pitch*.45)) return [];
+    const at=slot=>{
+      const t=(slot-first)/(last-first);
+      const x=Math.round(start.x+t*(end.x-start.x)), y=Math.round(start.y+t*(end.y-start.y));
+      const dx=Math.max(4,Math.min(20,Math.round(pitch*.38)));
+      const dy=Math.max(1,Math.min(4,Math.round(pitch*.12)));
+      if(x-dx<0 || x+dx>=width || y-dy<0 || y+dy>=height) return null;
+      let red=0, streak=0, longest=0;
+      for(let col=x-dx;col<=x+dx;col++){
+        let hit=false;
+        for(let row=y-dy;row<=y+dy;row++){
+          const i=(row*width+col)*4, r=data[i], g=data[i+1], b=data[i+2];
+          if(data[i+3]>=200 && r>=90 && r-g>=36 && r-b>=30 && r>1.33*g && r>1.25*b) {hit=true;break;}
+        }
+        if(hit){red++;longest=Math.max(longest,++streak);}
+        else streak=0;
+      }
+      return {coverage:red/(2*dx+1),run:longest/(2*dx+1)};
+    };
+    return pairs.flatMap(c=>{
+      if(c.slot_a<first || c.slot_a>last || c.slot_b<first || c.slot_b>last || Math.abs(c.slot_a-c.slot_b)!==1)return [];
+      const a=at(c.slot_a), b=at(c.slot_b);
+      if(!a || !b)return [];
+      if(a.coverage>=.69 && a.run>=.56 && b.coverage<=.15)return [{candidate_no:c.candidate_no,winner_slot:c.slot_a}];
+      if(b.coverage>=.69 && b.run>=.56 && a.coverage<=.15)return [{candidate_no:c.candidate_no,winner_slot:c.slot_b}];
+      return [];
+    });
+  }
+
+  function create({$,key,review,onSaved,openCandidate,openIdentity}) {
+    const storageKey="ktta.historical.batch:"+key;
+    const draft=new Map(), holds=new Set(), imageHints=new Map();
+    let ledger, slots=new Map(), round="", pending, sending=false;
+    const scan={url:"",level:1,image:null,points:[],state:null,cursor:null,sequence:0};
+    const make=(tag,cls,text)=>{
+      const node=document.createElement(tag);
+      if(cls)node.className=cls;
+      if(text!==undefined)node.textContent=text;
+      return node;
+    };
+    const button=(label,click,cls="quiet")=>{
+      const b=make("button",cls,label);b.type="button";b.onclick=click;return b;
+    };
+    const saveDraft=()=>{
+      try{sessionStorage.setItem(storageKey,JSON.stringify({draft:[...draft],holds:[...holds]}));}catch{}
+    };
+    try {
+      const stored=JSON.parse(sessionStorage.getItem(storageKey)||"null");
+      for(const [n,value] of stored?.draft||[])draft.set(n,value);
+      for(const n of stored?.holds||[])holds.add(n);
+    } catch {}
+    const names=s=>[s?.name,s?.partner_name].filter(Boolean).join("・");
+    const teams=s=>[...new Set([s?.team,s?.partner_team].filter(Boolean))].join(" / ");
+    const matchNames=(m,side)=>[m[side+"_name"],m["historical_"+side+"_partner_name"]].filter(Boolean).join("・");
+    const notice=(text,isError=false)=>{
+      $("batchNotice").textContent=text;
+      $("batchNotice").classList.toggle("error",isError);
+    };
+    const current=c=>c.round===round;
+    const unlinked=c=>[c.slot_a,c.slot_b].filter(n=>!slots.has(n)||slots.get(n).identity_pending);
+    const suggested=c=>{
+      const fromSource=c.source_winner_slot || (c.advanced_slots.length===1?c.advanced_slots[0]:null);
+      const fromImage=imageHints.get(c.candidate_no);
+      const conflict=c.advanced_slots.length>1 || (fromSource && c.advanced_slots.length===1 && c.advanced_slots[0]!==fromSource) ||
+        (fromImage && fromSource && fromImage!==fromSource);
+      if(conflict)return {text:"資料間で勝者が一致しません"};
+      if(fromImage)return {slot:fromImage,text:"画像の赤線候補"};
+      if(fromSource)return {slot:fromSource,text:c.confirmed_winner_slot?"資料に勝敗の記録あり":"勝ち上がり候補"};
+      return {text:""};
+    };
+    const setView=view=>{
+      $("batchGrid").dataset.view=view;
+      $("batchMatchesView").setAttribute("aria-pressed",String(view==="matches"));
+      $("batchSourceView").setAttribute("aria-pressed",String(view==="source"));
+    };
+    $("batchMatchesView").onclick=()=>setView("matches");
+    $("batchSourceView").onclick=()=>setView("source");
+    $("batchFilter").onchange=()=>render();
+    const tag=(label,state)=>{
+      const n=make("span","hb-tag",label);n.dataset.state=state;return n;
+    };
+    const action=(id,label,click)=>{
+      const b=button(label,click);b.dataset.hbFocus=id;return b;
+    };
+    function choice({slot,name,team,winner,kind,click,key,disabled}) {
+      const b=button("",click,"hb-choice");
+      b.disabled=disabled;b.dataset.hbFocus=key;b.setAttribute("aria-pressed",String(winner));
+      b.setAttribute("aria-label",`${name}${slot?`、枠${slot}`:""}${team?`、${team}`:""}`);
+      const contents=make("span","hb-person");
+      contents.append(make("strong","",name),make("small","",team));
+      b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",winner?(kind==="walkover"?"不戦":"勝"):""));
+      return b;
+    }
+    function renderSaved(m) {
+      const row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
+      row.dataset.saved=m.id;
+      const incomplete=["historical_pdf","historical_manual"].includes(m.result_source) &&
+        (!m.winner_id || !m.loser_id || ["winner","loser"].some(s=>m["historical_"+s+"_partner_name"] && !m["historical_"+s+"_partner_id"]));
+      head.append(make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
+        incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
+      for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
+        winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:true,key:m.id+side}));
+      row.append(head,pair);return row;
+    }
+    function downstream(c,number) {
+      const rank=order.indexOf(c.round);
+      const next=ledger.candidates.filter(n=>order.indexOf(n.round)>rank && [n.slot_a,n.slot_b].includes(number));
+      next.sort((a,b)=>order.indexOf(a.round)-order.indexOf(b.round));
+      return next.length && next[1]?.round!==next[0].round ? next[0] : null;
+    }
+    function renderCandidate(c) {
+      const no=c.candidate_no, row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
+      row.dataset.candidate=String(no);
+      const blocked=unlinked(c), value=draft.get(no), hold=holds.has(no), hint=suggested(c);
+      head.append(make("h3","",`対戦 ${no}`),blocked.length ? tag("ID未照合","hold") : hold ? tag("保留","hold") :
+        value ? tag(value.kind==="walkover"?"不戦・下書き":"下書き","draft") : tag(hint.slot?"勝者候補あり":"未入力","todo"));
+      for(const slot of [c.slot_a,c.slot_b]){
+        const s=slots.get(slot), chosen=value?.winner_slot===slot;
+        pair.append(choice({slot,name:names(s)||`枠${slot}`,team:teams(s),winner:chosen,kind:value?.kind,
+          disabled:!!blocked.length || hold || !!ledger.issues.length,key:`${no}-${slot}`,
+          click:()=>{
+            if(!draft.has(no)&&draft.size>=128){notice("一度に確認できるのは128試合までです。",true);return;}
+            draft.set(no,{candidate_no:no,winner_slot:slot,kind:value?.kind||"played"});
+            const next=downstream(c,slot);
+            notice(next?`${names(s)}：次の対戦候補は ${next.round}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
+            saveDraft();render();
+          }}));
+      }
+      const foot=make("div","hb-rowfoot");
+      const next=value && downstream(c,value.winner_slot);
+      const source=make("p","sub",[hint.text && (hint.slot?`${hint.text}：${names(slots.get(hint.slot))}`:hint.text),
+        next?`${next.round}の対戦 ${next.candidate_no}に進出候補`:""].filter(Boolean).join(" / "));
+      if(c.source)source.title=c.source;
+      foot.append(source);
+      if(blocked.length) {
+        for(const slot of blocked)foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,()=>openIdentity(slot)));
+      } else if(value) {
+        const select=make("select","");
+        select.dataset.hbFocus="kind-"+no;select.setAttribute("aria-label",`対戦 ${no}の種別`);
+        select.add(new Option("通常試合","played"));select.add(new Option("不戦勝","walkover"));
+        select.value=value.kind;
+        select.onchange=()=>{value.kind=select.value;saveDraft();render();};
+        foot.append(select,action("hold-"+no,"保留",()=>{draft.delete(no);holds.add(no);saveDraft();render();}));
+      } else if(hold) foot.append(action("hold-"+no,"保留を解除",()=>{holds.delete(no);saveDraft();render();}));
+      else foot.append(action("hold-"+no,"保留",()=>{holds.add(no);saveDraft();render();}));
+      foot.append(action("detail-"+no,"個別入力",()=>openCandidate(c)));
+      row.append(head,pair,foot);return row;
+    }
+    function render() {
+      if(!ledger)return;
+      const focus=document.activeElement?.dataset?.hbFocus;
+      const found=[...new Set([...ledger.candidates,...ledger.matches].map(m=>m.round))];
+      found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));
+      if(!found.includes(round))round=found[0]||"";
+      $("batchRounds").replaceChildren(...found.map(r=>{
+        const b=button(r||"回戦なし",()=>{round=r;notice("");render();},"");
+        b.dataset.hbFocus="round-"+found.indexOf(r);
+        b.setAttribute("aria-current",String(r===round));
+        b.append(make("small","",`${ledger.matches.filter(m=>m.round===r).length} 登録済み`));
+        return b;
+      }));
+      const filter=$("batchFilter").value;
+      $("batchQuick").parentElement.hidden=filter==="saved";
+      const candidates=ledger.candidates.filter(current), existing=ledger.matches.filter(current);
+      const rows=[...(filter==="saved"?[]:candidates.map(renderCandidate)),...(filter==="todo"?[]:existing.map(renderSaved))];
+      $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",ledger.has_roster?"該当する対戦はありません。":"登録済みの戦績はここで確認できます。")]));
+      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / 未登録 ${ledger.candidates.length}試合`;
+      $("batchCounts").textContent=`下書き ${draft.size}件 / 保留 ${new Set([...holds,...ledger.candidates.filter(c=>unlinked(c).length).map(c=>c.candidate_no)]).size}件`;
+      $("batchQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>quickEligible(c));
+      $("batchImageQuick").hidden=!imageHints.size;
+      $("batchImageQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>imageEligible(c));
+      $("batchPreview").disabled=sending||!draft.size||!!ledger.issues.length;
+      $("batchIndividual").textContent=ledger.has_roster?"個別入力・ID照合":"登録済みの明細";
+      if(focus)[...$("batch").querySelectorAll("[data-hb-focus]")].find(el=>el.dataset.hbFocus===focus)?.focus({preventScroll:true});
+    }
+    const ready=c=>current(c)&&!unlinked(c).length&&!holds.has(c.candidate_no)&&!draft.has(c.candidate_no);
+    const quickEligible=c=>ready(c)&&c.confirmed_winner_slot&&suggested(c).slot===c.confirmed_winner_slot;
+    const imageEligible=c=>ready(c)&&imageHints.has(c.candidate_no)&&suggested(c).slot===imageHints.get(c.candidate_no);
+    function quick(pick,winner){
+      const list=ledger.candidates.filter(pick).slice(0,128-draft.size);
+      for(const c of list)draft.set(c.candidate_no,{candidate_no:c.candidate_no,winner_slot:winner(c),kind:"played"});
+      notice(`${list.length}試合を下書きに追加しました。内容を確認するまで登録されません。`);
+      saveDraft();render();
+    }
+    $("batchQuick").onclick=()=>quick(quickEligible,c=>c.confirmed_winner_slot);
+    $("batchImageQuick").onclick=()=>quick(imageEligible,c=>imageHints.get(c.candidate_no));
+    const resultLine=r=>`${r.round}：${names(slots.get(r.winner_slot))} 対 ${names(slots.get(r.loser_slot))}${r.kind==="walkover"?"（不戦勝）":""}`;
+    $("batchPreview").onclick=async()=>{
+      const batch=[...draft.values()].map(row=>({...row}));
+      sending=true;render();
+      try{
+        const result=await review({batch,preview:true});
+        pending={batch,result};
+        const items=$("batchReviewItems");items.replaceChildren();
+        for(const [label,rows,format] of [["新規",result.add,resultLine],["登録済み",result.existing,resultLine],
+          ["保存せず保留",result.hold,r=>`${r.round} 対戦 ${r.candidate_no}：${r.reason}`]]){
+          items.append(make("h3","",`${label} ${rows.length}試合`));
+          if(rows.length){const list=make("ul","");list.append(...rows.map(r=>make("li","",format(r))));items.append(list);}
+        }
+        $("batchAttestField").hidden=!result.add.length;
+        $("batchAttest").checked=false;$("batchCommit").disabled=true;
+        $("batchSaveMessage").textContent="";
+        $("batchReview").showModal();
+      }catch(e){notice(e.message,true);}
+      finally{sending=false;render();}
+    };
+    $("batchAttest").onchange=()=>{$("batchCommit").disabled=!$("batchAttest").checked||!pending?.result.add.length;};
+    $("batchCommit").onclick=async()=>{
+      if(!$("batchAttest").checked||!pending?.result.add.length||sending)return;
+      sending=true;$("batchCommit").disabled=true;
+      try{
+        const out=await review({batch:pending.batch,batch_token:pending.result.batch_token,source_confirmed:true});
+        for(const r of [...out.add,...out.existing])draft.delete(r.candidate_no);
+        for(const r of out.hold){draft.delete(r.candidate_no);holds.add(r.candidate_no);}
+        saveDraft();
+        $("batchReview").close();onSaved(out);
+        notice(`${out.added}試合を選手DBに反映しました。${out.hold.length?` ${out.hold.length}試合は保留しました。`:""}`);
+        $("batchTitle").tabIndex=-1;$("batchTitle").focus({preventScroll:true});
+      }catch(e){$("batchSaveMessage").textContent=e.message;}
+      finally{sending=false;render();}
+    };
+
+    const imageStatus=text=>{$("batchImageStatus").textContent=text;};
+    const scanStatus=text=>{$("batchScanStatus").textContent=text;};
+    function drawMarkers() {
+      $("batchMarkers").replaceChildren(...[...scan.points,...(scan.cursor?[scan.cursor]:[])].map(p=>{
+        const marker=make("span","");
+        marker.style.left=`${100*p.x/scan.image.width}%`;marker.style.top=`${100*p.y/scan.image.height}%`;
+        return marker;
+      }));
+    }
+    function cancelCalibration(){
+      scan.state=null;scan.cursor=null;scan.points=[];
+      delete $("batchPhoto").dataset.scan;
+      $("batchPhoto").removeAttribute("tabindex");
+      drawMarkers();
+    }
+    function magnify(delta){
+      scan.level=Math.max(1,Math.min(3,scan.level+delta));
+      $("batchPhoto").style.width=`${100*scan.level}%`;
+      $("batchSmaller").disabled=!scan.image||scan.level<=1;
+      $("batchLarger").disabled=!scan.image||scan.level>=3;
+    }
+    async function loadImage(file) {
+      if(!file)return;
+      if(!["image/png","image/jpeg","image/webp"].includes(file.type)||file.size>16*1024*1024){
+        imageStatus("16MB以下のPNG・JPEG・WebPを選んでください。");return;
+      }
+      const seq=++scan.sequence, url=URL.createObjectURL(file), img=new Image();
+      img.src=url;
+      let keep=false;
+      try{
+        await img.decode();
+        if(seq!==scan.sequence)return;
+        if(img.naturalWidth*img.naturalHeight>28e6)throw new Error("画像が大きすぎます。必要な範囲を切り出してください。");
+        const scale=Math.min(1,2500/Math.max(img.naturalWidth,img.naturalHeight));
+        const canvas=document.createElement("canvas");
+        canvas.width=Math.round(img.naturalWidth*scale);canvas.height=Math.round(img.naturalHeight*scale);
+        canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+        scan.image=canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height);
+        if(scan.url)URL.revokeObjectURL(scan.url);
+        scan.url=url;keep=true;scan.level=1;imageHints.clear();cancelCalibration();
+        $("batchImage").src=url;$("batchSheet").hidden=false;$("batchScan").hidden=!ledger?.candidates.length;
+        scanStatus("");magnify(0);render();
+        imageStatus("表示中の画像はこのブラウザ内だけで使用します。");
+      }catch(e){if(seq===scan.sequence)imageStatus(e.message||"画像を開けませんでした。");}
+      finally{if(!keep)URL.revokeObjectURL(url);}
+    }
+    $("batchFile").onchange=()=>loadImage($("batchFile").files[0]);
+    $("batch").addEventListener("paste",e=>{
+      const file=[...e.clipboardData.files].find(f=>["image/png","image/jpeg","image/webp"].includes(f.type));
+      if(!file)return;
+      e.preventDefault();setView("source");loadImage(file);
+    });
+    $("batchSmaller").onclick=()=>magnify(-.25);
+    $("batchLarger").onclick=()=>magnify(.25);
+    magnify(0);
+    $("batchCalibrate").onclick=()=>{
+      const first=$("batchFirstSlot").valueAsNumber,last=$("batchLastSlot").valueAsNumber;
+      if(!scan.image||!slots.has(first)||!slots.has(last)||last<=first||last-first>127){
+        scanStatus("同じ列の先頭・末尾の枠番号を確認してください。");return;
+      }
+      const earliest=ledger.candidates.map(c=>c.round).sort((a,b)=>order.indexOf(a)-order.indexOf(b))[0];
+      const startRound=order.indexOf(earliest)<=order.indexOf("1回戦");
+      if(!startRound||round!==earliest){scanStatus("原本で枠が固定されている最初の回戦を対戦一覧で選んでください。");return;}
+      scan.points=[];
+      scan.state={first,last,round};
+      scan.cursor={x:Math.round(scan.image.width/2),y:Math.round(scan.image.height/2)};
+      $("batchPhoto").dataset.scan="active";$("batchPhoto").tabIndex=0;
+      $("batchPhoto").setAttribute("aria-label","赤線の位置。矢印キーで移動、Enterで確定");
+      $("batchPhoto").focus({preventScroll:true});
+      scanStatus(`枠${first}の横線の中央を指定してください。`);
+      drawMarkers();
+    };
+    function recordPoint(p) {
+      scan.points.push(p);scan.cursor=null;drawMarkers();
+      if(scan.points.length===1){scanStatus(`枠${scan.state.last}の横線を、最初と同じ横位置で指定してください。`);return;}
+      const [start,end]=scan.points;
+      const rows=ledger.candidates.filter(c=>c.round===scan.state.round);
+      const hints=readRedHints(scan.image,{...scan.state,start,end},rows);
+      let count=0;
+      for(const hint of hints){imageHints.set(hint.candidate_no,hint.winner_slot);count++;}
+      delete $("batchPhoto").dataset.scan;scan.state=null;
+      scanStatus(count?`${count}試合の赤線候補を表示しました。対戦一覧で勝者を確認してください。`:
+        "赤線の候補を特定できませんでした。線の位置を見直すか、対戦一覧で入力してください。");
+      render();
+    }
+    $("batchPhoto").onclick=e=>{
+      if(!scan.state)return;
+      const box=$("batchImage").getBoundingClientRect();
+      recordPoint({x:Math.round((e.clientX-box.left)*scan.image.width/box.width),
+        y:Math.round((e.clientY-box.top)*scan.image.height/box.height)});
+    };
+    $("batchPhoto").onkeydown=e=>{
+      if(!scan.state)return;
+      if(e.key==="Escape"){cancelCalibration();scanStatus("赤線の位置指定を取り消しました。");$("batchCalibrate").focus();return;}
+      if(e.key==="Enter"){e.preventDefault();recordPoint(scan.cursor||scan.points.at(-1));return;}
+      const offsets={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+      if(!offsets)return;
+      e.preventDefault();
+      const pos=scan.cursor||scan.points.at(-1),step=e.shiftKey?16:3;
+      scan.cursor={x:Math.max(0,Math.min(scan.image.width-1,pos.x+offsets[0]*step)),
+        y:Math.max(0,Math.min(scan.image.height-1,pos.y+offsets[1]*step))};
+      drawMarkers();
+    };
+    return {setLedger(next){
+      ledger=next;slots=new Map(ledger.slots.map(s=>[s.slot,s]));
+      const valid=new Set(ledger.candidates.map(c=>c.candidate_no));
+      for(const n of draft.keys())if(!valid.has(n))draft.delete(n);
+      for(const n of holds)if(!valid.has(n))holds.delete(n);
+      $("batchScan").hidden=!scan.image||!ledger.candidates.length;
+      render();
+    }};
+  }
+  if(typeof module==="object"&&module.exports)module.exports={readRedHints};
+  else root.HistoricalBatch={create};
+})(globalThis);

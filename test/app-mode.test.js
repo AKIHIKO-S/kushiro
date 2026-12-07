@@ -225,6 +225,24 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
     assert.strictEqual((await fetch(url)).status,401);
     assert.strictEqual((await fetch(url,{method:"POST",headers:adm,body:"{}"})).status,404);
   }
+  const batchEvent = "まとめ入力の権限検証";
+  assert.equal((await fetch(ledgerURL+"/roster",{method:"POST",headers:historyHeaders,body:JSON.stringify({
+    event:batchEvent,roster:all.map((p,i)=>({slot:i+1,name:p.name,team:"",player_id:p.id})),
+    candidates:[{round:"決勝",slot_a:1,slot_b:2,source:"原本p.1。勝者枠1。"}]
+  })})).status,201);
+  const batchPayload={event:batchEvent,batch:[{candidate_no:1,winner_slot:1,kind:"played"}],preview:true};
+  const sendBatch=(headers,body)=>fetch(ledgerURL+"/matches",{method:"POST",headers,body:JSON.stringify(body)});
+  assert.ok([401,403].includes((await sendBatch({...adm,Origin:BASE},batchPayload)).status));
+  assert.equal((await sendBatch({...historyHeaders,Origin:"https://outside.example"},batchPayload)).status,403);
+  const batchPreview=await sendBatch(historyHeaders,batchPayload);
+  assert.equal(batchPreview.status,200);
+  const validated=await batchPreview.json();
+  assert.equal(validated.add.length,1);
+  const batchCommit={...batchPayload,preview:false,batch_token:validated.batch_token,source_confirmed:true};
+  assert.equal((await sendBatch(historyHeaders,{...batchCommit,source_confirmed:false})).status,400);
+  assert.equal((await sendBatch(historyHeaders,batchCommit)).status,201);
+  assert.equal((await sendBatch(historyHeaders,batchCommit).then(r=>r.json())).added,0);
+  assert.equal((await fetch(ledgerURL+"?"+new URLSearchParams({event:batchEvent}),{headers:adm})).headers.get("cache-control"),"no-store");
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status), "一般の運営(管理キーだけ)は切り替えられない");
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);
