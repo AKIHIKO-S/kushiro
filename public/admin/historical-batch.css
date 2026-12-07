@@ -43,7 +43,7 @@
 .hb-choices {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .hb-choice {display:grid;grid-template-columns:auto minmax(0,1fr) auto;text-align:left;align-items:center;gap:6px;border:1px solid #bbc9d5;border-radius:4px;background:var(--paper);padding:5px 7px;min-height:51px;min-width:0;color:var(--ink)}
 .hb-choice:disabled {opacity:1;background:var(--base)}
-.hb-choice[aria-pressed=true] {border-color:#17634d;background:#e6f2eb;color:#155139}
+.hb-choice[aria-pressed=true],.hb-choice[data-winner=true] {border-color:#17634d;background:#e6f2eb;color:#155139}
 .hb-choice:not(:disabled):hover {border-color:var(--blue)}
 .hb-choice .hb-person {overflow-wrap:anywhere}
 .hb-choice .hb-number,.hb-win {color:var(--blue);font-size:12px;font-weight:700}

@@ -503,7 +503,7 @@
       $("savedReviewPlan").hidden=true;$("savedReviewCommit").hidden=true;$("savedReviewCommit").disabled=true;
       $("savedReviewAttest").checked=false;$("savedReviewStatus").textContent="";
     }
-    async function openSavedReview(m) {
+    async function openSavedReview(m, targetSide) {
       const dialog=$("savedReview");
       const url=`${base}/matches/${encodeURIComponent(m.id)}/review`;
       const key=savedReviewRequest={url,fields:{}};
@@ -558,8 +558,10 @@
           $("savedReviewPeople").append(set);
         }
         $("savedReviewPreview").disabled=false;$("savedReviewStatus").textContent="";
-        const firstPending=Object.values(key.fields).flat().find(f=>!f.number.value);
-        (firstPending ? firstPending.choose.options.length>1 ? firstPending.choose : firstPending.number : $("savedReviewPreview")).focus();
+        const targetFields=key.fields[targetSide] || Object.values(key.fields).flat();
+        const firstPending=targetFields.find(f=>!f.number.value);
+        const focusField=firstPending || (targetSide && targetFields[0]);
+        (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $("savedReviewPreview")).focus();
       } catch(e) { if(key===savedReviewRequest)$("savedReviewStatus").textContent=e.message; }
     }
     async function showSavedReviewError(review,err) {

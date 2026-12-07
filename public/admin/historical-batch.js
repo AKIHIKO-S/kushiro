@@ -91,10 +91,12 @@
     const action=(id,label,click)=>{
       const b=button(label,click);b.dataset.hbFocus=id;return b;
     };
-    function choice({slot,name,team,winner,kind,click,key,disabled}) {
+    function choice({slot,name,team,winner,kind,click,key,disabled,identity}) {
       const b=button("",click,"hb-choice");
-      b.disabled=disabled;b.dataset.hbFocus=key;b.setAttribute("aria-pressed",String(winner));
-      b.setAttribute("aria-label",`${name}${slot?`、枠${slot}`:""}${team?`、${team}`:""}`);
+      b.disabled=disabled;b.dataset.hbFocus=key;
+      if(identity){b.setAttribute("aria-haspopup","dialog");b.dataset.winner=String(winner);}
+      else b.setAttribute("aria-pressed",String(winner));
+      b.setAttribute("aria-label",`${name}${slot?`、枠${slot}`:""}${team?`、${team}`:""}${identity?"、選手IDを照合":""}`);
       const contents=make("span","hb-person");
       contents.append(make("strong","",name),make("small","",team));
       b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",winner?(kind==="walkover"?"不戦":"勝"):""));
@@ -108,8 +110,10 @@
       const needsReview=m.review_state==="recheck";
       head.append(make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
         needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
+      const canLink=!!m.identity_editable && typeof openSaved==="function";
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
-        winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:true,key:m.id+side}));
+        winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
+        click:canLink?()=>openSaved(m,side):undefined}));
       row.append(head,pair);
       if(m.identity_editable && openSaved) {
         const action=make("button","quiet",needsReview?"原本と再照合":incomplete?"選手IDを照合":"結果を訂正");
