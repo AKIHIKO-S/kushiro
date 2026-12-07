@@ -126,7 +126,7 @@ function createHistoricalReviewStore(dbPath, connection) {
         .map(p=>({...p,number:p.id ? playerNumber.get(p.id)?.player_no || "" : ""}))]))};
   }
 
-  function saveMatchReview(tid,event,id,data,actor,recordOp) {
+  function saveMatchReview(tid,event,id,data,actor,recordOp,newPlayer) {
     return sql.transaction(()=>{
       const m=reviewMatch.get(id,tid,event);
       if (!canEdit(m)) return error("この画面から照合・訂正できる試合ではありません");
@@ -134,6 +134,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       const flip=data.winner_side==="loser";
       if (data.winner_side!=="winner" && !flip) return error("原本で確認した勝者を選んでください");
       let replaced=false;
+      const additions=[];
       const next={};
       for (const side of sides) {
         const orig=[ownRole(m,side),ownRole(m,side,true)];
@@ -143,6 +144,21 @@ function createHistoricalReviewStore(dbPath, connection) {
           if (!old.name && !old.id) continue;
           const field=input[side]?.[index] || {};
           const number=String(field.number || "").trim();
+          if (field.create===true) {
+            if (!newPlayer || old.id || number || field.replace===true || flip || m.status!=="completed") {
+              return error("新規登録は、登録済み試合の空欄の選手IDを補うときに利用できます");
+            }
+            const teams=[...new Set(old.team.split(" / ").map(s=>s.trim()).filter(Boolean))];
+            const team=teams.length>1 ? String(field.new_team || "") : teams[0] || "";
+            if (teams.length>1 && !teams.includes(team)) return error("候補から当時の所属を選んでください");
+            const check=newPlayer.validate(old.name,team);
+            if (check.error) return check;
+            if (additions.some(p=>p.new_profile.key===check.key)) return error("同じ氏名を複数の位置に新規登録できません");
+            const plannedPerson={...old,id:`new:${side}:${index}`,new_profile:check};
+            players.push(plannedPerson);
+            additions.push(plannedPerson);
+            continue;
+          }
           if (!number) {
             if (field.replace===true) return error("訂正する選手の6桁の選手IDを入力してください");
             players.push(old);
@@ -164,6 +180,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       const ids=[...next.winner,...next.loser].map(p=>p.id).filter(Boolean);
       if (ids.length!==new Set(ids).size) return error("同じ選手IDを複数の位置に指定できません");
       const outcome=flip || replaced || m.status==="void";
+      if (outcome && additions.length) return error("勝敗や対戦者の訂正と、選手の新規登録は別々に保存してください");
       const w=next[flip?"loser":"winner"], l=next[flip?"winner":"loser"];
       if (outcome && (viewSide(w)===viewSide(l) && w[0].team===l[0].team)) return error("勝者と敗者を区別できません。原本と選手IDを確認してください");
       if (outcome && (next.winner.length!==next.loser.length)) return error("ダブルスの両ペアの構成を原本で確認してください");
@@ -231,6 +248,11 @@ function createHistoricalReviewStore(dbPath, connection) {
       if (data.token!==token || data.attested!==true || (holds.length && data.accept_holds!==true)) {
         return error("原本と訂正内容を確認してから保存してください。内容が変わった場合は確認をやり直してください");
       }
+      const created_players=additions.map(p=>{
+        const saved=newPlayer.create(p.new_profile,event);
+        p.id=saved.id;
+        return {name:saved.name,number:saved.player_no};
+      });
       const teams=p=>[...new Set(p.map(x=>x.team).filter(Boolean))].join(" / ");
       sql.prepare(`UPDATE matches SET winner_name=?,winner_team=?,winner_id=?,historical_winner_partner_name=?,historical_winner_partner_id=?,
         loser_name=?,loser_team=?,loser_id=?,historical_loser_partner_name=?,historical_loser_partner_id=?,
@@ -248,7 +270,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       for (const row of holds) hold.run(actor,row.id);
       if (recordOp) recordOp(tid,outcome?"historical_match_correct":"historical_match_link",
         outcome?"過去試合を訂正":"過去試合の選手IDを照合",[id,...holds.map(r=>r.id)],[m,...holds]);
-      return {ledger:getLedger(tid,event),hold_count:holds.length};
+      return {ledger:getLedger(tid,event),hold_count:holds.length,created_players};
     }).immediate();
   }
 

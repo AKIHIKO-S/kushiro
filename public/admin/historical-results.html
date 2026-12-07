@@ -510,16 +510,29 @@
             const choose=node("select");choose.append(new Option("候補から選ぶ",""));
             for(const c of p.candidates)choose.append(new Option(`${c.name} / ${c.team || "登録所属なし"} / ${c.number}（${c.reason}）`,c.number));
             const change=Object.assign(node("input"),{type:"checkbox"});
+            const create=Object.assign(node("input"),{type:"checkbox"});
+            const createField=node("label","");createField.className="create-player";createField.hidden=!p.can_create;
+            createField.append(create,"原本の氏名で新規登録（非公開）");
+            const registerTeam=node("select"), sourceTeams=[...new Set(p.team.split(" / ").map(v=>v.trim()).filter(Boolean))];
+            const teamPick=field("登録する選手の当時の所属",registerTeam);teamPick.hidden=true;
+            registerTeam.append(new Option("所属を選ぶ",""));
+            for(const t of sourceTeams)registerTeam.append(new Option(t,t));
             const team=Object.assign(node("input"),{value:p.team,maxLength:120});
             const teamField=field("当時の所属",team);teamField.hidden=true;
             const changeField=node("label","");changeField.className="create-player";changeField.append(change,"原本を確認して選手を訂正");
             const selectField=field("選手IDの候補",choose);
-            const allow=()=>{number.readOnly=!!p.number && !change.checked;selectField.hidden=number.readOnly || !p.candidates.length;teamField.hidden=!change.checked;};
+            const allow=()=>{
+              number.readOnly=(!!p.number && !change.checked) || create.checked;
+              selectField.hidden=number.readOnly || !p.candidates.length;teamField.hidden=!change.checked;
+              change.disabled=create.checked;create.disabled=change.checked;
+              teamPick.hidden=!create.checked || sourceTeams.length<2;registerTeam.required=!teamPick.hidden;
+            };
             allow();
             choose.onchange=()=>{if(choose.value)number.value=choose.value;};
             change.onchange=()=>{if(!change.checked)number.value=p.number;choose.value="";allow();};
-            set.append(name,node("p",p.team || "原本の所属なし"),selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),changeField,teamField);
-            return {number,change,team};
+            create.onchange=()=>{if(create.checked){number.value="";choose.value="";}allow();};
+            set.append(name,node("p",p.team || "原本の所属なし"),selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,changeField,teamField);
+            return {number,change,team,create,registerTeam};
           });
           $("savedReviewPeople").append(set);
         }
@@ -534,7 +547,9 @@
       e.preventDefault();savedReviewReset();
       const review=savedReviewRequest;
       const data={event,winner_side:$("savedReviewWinner").value,
-        sides:Object.fromEntries(savedSide.map(side=>[side,review.fields[side].map(f=>({number:f.number.value.trim(),replace:f.change.checked,team:f.team.value}))]))};
+        sides:Object.fromEntries(savedSide.map(side=>[side,review.fields[side].map(f=>({
+          number:f.number.value.trim(),replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value
+        }))]))};
       const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;
       if(ws!=="" || ls!==""){
         if(ws==="" || ls===""){$("savedReviewStatus").textContent="勝者と敗者のゲーム数を両方入力してください。";return;}
@@ -545,7 +560,8 @@
         const result=await request(review.url,"POST",{...data,preview:true});
         if(savedReviewRequest!==review || !$("savedReview").open)return;
         savedReviewTrial={data,result};
-        const people=[result.winner_players,result.loser_players].map(side=>side.map(p=>p.matched_name ? `${p.name} → ${p.matched_name}（${p.registered_team || "登録所属なし"}・${p.number}）` :
+        const people=[result.winner_players,result.loser_players].map(side=>side.map(p=>p.new_profile ? `${p.new_profile.name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）` :
+          p.matched_name ? `${p.name} → ${p.matched_name}（${p.registered_team || "登録所属なし"}・${p.number}）` :
           p.number ? `${p.name}（${p.number}）` : p.name).join("・"));
         $("savedReviewSummary").textContent=`勝者：${people[0]} / 敗者：${people[1]}${result.games ? " / "+result.games.join("－") : " / ゲーム数なし"}。`+
           (result.outcome && result.was_public ? "訂正した対戦は、再確認まで非公開になります。" : "");
@@ -565,7 +581,9 @@
         const out=await request(savedReviewRequest.url,"POST",{...trial.data,token:trial.result.token,attested:true,accept_holds:trial.result.holds.length>0});
         ledger=out.ledger;notifyHistoryChanged();$("savedReview").close();render();
         $("batchFilter").focus();
-        message(out.hold_count ? `保存しました。関連する${out.hold_count}試合を確認待ちに戻しました。` : "変更を保存しました。","ok");
+        const registered=out.created_players || [];
+        message(registered.length ? `新規登録して試合に紐づけました。 ${registered.map(p=>p.name+"（"+p.number+"）").join("、")}` :
+          out.hold_count ? `保存しました。関連する${out.hold_count}試合を確認待ちに戻しました。` : "変更を保存しました。","ok");
       } catch(e) { $("savedReviewStatus").textContent=e.message;$("savedReviewCommit").disabled=false; }
     };
     function openEvent(value) {

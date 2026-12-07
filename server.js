@@ -2433,10 +2433,15 @@ app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner
   res.set("Cache-Control","no-store");
   const result=historicalReviewStore().getMatchReview(req.params.id,String(req.query.event || ""),req.params.matchId);
   if (!result.error) {
+    const registration=db.historicalPlayerRegistration();
     for (const [p,partner] of Object.values(result.sides)) if (p) {
       const candidates=db.historicalIdentityCandidates({name:p.name,partner_name:partner?.name});
       p.candidates=candidates.first;
       if (partner) partner.candidates=candidates.partner;
+      for(const person of [p,partner].filter(Boolean)) {
+        person.can_create=!person.id && !person.candidates.length && result.review_state!=="recheck" &&
+          !registration.validate(person.name,"").error;
+      }
     }
   }
   res.status(result.error?404:200).json(result);
@@ -2445,10 +2450,10 @@ app.post("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireSame
   res.set("Cache-Control","no-store");
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会は非公開にしてから訂正してください"});
   const data=req.body || {};
-  const result=historicalReviewStore().saveMatchReview(req.params.id,String(data.event || ""),req.params.matchId,data,ownerAuditCode(req),db.recordOp);
+  const result=db.saveHistoricalMatchReview(req.params.id,String(data.event || ""),req.params.matchId,data,ownerAuditCode(req));
   if (!result.error && data.preview!==true) {
     publicPlayers._reset();
-    auditOwner(req,"historical_match_review",req.params.id);
+    auditOwner(req,result.created_players.length ? "historical_match_review_create" : "historical_match_review",req.params.id);
   }
   res.status(result.error?400:200).json(result);
 });

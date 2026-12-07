@@ -12791,6 +12791,31 @@ function historicalReviewStore() {
   if (!historicalReview) historicalReview = require("./historical-review").createHistoricalReviewStore(null,sqlite);
   return historicalReview;
 }
+function historicalPlayerRegistration() {
+  let pool, merged;
+  return {
+    validate(rawName,team) {
+      const name=normalizeName(rawName), key=_playerNameKey(name);
+      if (!looksLikeValidPlayerName(name).ok || [...key].length<3 ||
+          /\d|[（）()・／/]|名無し|不明|未定|欠場|棄権|希望者/u.test(name)) {
+        return {error:"原本の枠に、選手個人の正式な氏名が必要です"};
+      }
+      pool ??= _loadPlayerMatchPool();
+      merged ??= sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all().map(p=>_playerNameKey(p.name));
+      if (matchPersonToPlayers({name},pool).candidates?.length || merged.includes(key)) {
+        return {error:"既存の選手候補が見つかりました。先に候補を確認してください"};
+      }
+      return {name,key,team};
+    },
+    create({name,team},event) {
+      const gender=/^女子(?!男子)/u.test(event)?"female":/^男子(?!女子)/u.test(event)?"male":"";
+      return createPlayer({name,team,gender},{historicalRosterPrivate:true});
+    },
+  };
+}
+function saveHistoricalMatchReview(tid,event,id,data,actor) {
+  return historicalReviewStore().saveMatchReview(tid,event,id,data,actor,recordOp,historicalPlayerRegistration());
+}
 function saveHistoricalIdentity(tid,event,data,actor) {
   const store = historicalReviewStore();
   const fields = [["create_first","name","team","player_id","number"],
@@ -16397,6 +16422,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
+  historicalPlayerRegistration, saveHistoricalMatchReview,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,

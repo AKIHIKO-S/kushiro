@@ -74,6 +74,39 @@ test("勝者訂正は確認した関連回戦だけを保留し、再確認か�
   assert.equal(db.getPlayer(b.id).matches.filter(m=>m.event===event).length,2);
 });
 
+test("登録済み試合の未照合選手を非公開で新規登録し、同じ試合へ照合する",()=>{
+  const t=db.createTournament({name:"新規選手の照合検証"});
+  const event="男子ダブルス";
+  const names=["水原 健介","古沢 啓人","久保田 誠","沢口 理久"];
+  const [a,b]=names.slice(2).map(name=>db.createPlayer({name,team:"試験所属"}));
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,historical_winner_partner_name,historical_loser_partner_name,winner_sets,loser_sets)
+    VALUES('new-pair',?,?,'決勝',7,'completed','historical_pdf',?,?,'架空西 / 架空東','試験所属',?,?,3,1)`)
+    .run(t.id,event,names[0],names[2],names[1],names[3]);
+  const save=data=>db.saveHistoricalMatchReview(t.id,event,"new-pair",data,"owner");
+  const data={winner_side:"winner",sides:{winner:[{create:true,new_team:"架空西"},{create:true,new_team:"架空東"}],
+    loser:[{number:a.player_no},{number:b.player_no}]}};
+  assert.match(save({...data,sides:{...data.sides,winner:[{create:true}]},preview:true}).error,/当時の所属/);
+  assert.match(save({...data,token:"stale",attested:true}).error,/確認/);
+  const preview=save({...data,preview:true});
+  assert.equal(preview.winner_players[0].new_profile.team,"架空西");
+  assert.deepEqual(preview.games,[3,1]);
+  assert.equal(db.getPlayers({search:names[0]}).length,0);
+  const saved=save({...data,token:preview.token,attested:true});
+  assert.equal(saved.created_players.length,2);
+  assert.equal(saved.ledger.matches.length,1);
+  for(const [index,name] of names.entries()) {
+    const p=db.getPlayers({search:name})[0];
+    assert.ok(db.getPlayer(p.id).matches.some(m=>m.id==="new-pair"));
+    if(index<2)assert.equal(p.historical_roster_private,1);
+  }
+  const match=saved.ledger.matches[0];
+  assert.equal(match.winner_team,"架空西 / 架空東");
+  assert.equal(match.winner_sets,3);
+  assert.equal(db.getEntrants(t.id).length,0);
+  assert.ok(save({...data,token:preview.token,attested:true}).error);
+});
+
 test("決勝未登録の台帳でも1回戦から入力でき、完了扱いにはしない", () => {
   const event = "新規シングルス";
   assert.equal(store.seedRoster("test-cup", event, roster).summary.complete, false);
