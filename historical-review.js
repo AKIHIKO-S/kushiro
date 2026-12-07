@@ -72,6 +72,10 @@ function createHistoricalReviewStore(dbPath, connection) {
     ["partner_player_id", "TEXT REFERENCES players(id) ON DELETE SET NULL"],
   ]) {
     if (!slotColumns.has(name)) sql.exec(`ALTER TABLE historical_review_slots ADD COLUMN ${name} ${type}`);
+  const candidateColumns = new Set(sql.pragma("table_info(historical_review_candidates)").map(col => col.name));
+  for (const name of ["historical_event","historical_round"]) {
+    if (!candidateColumns.has(name)) sql.exec(`ALTER TABLE historical_review_candidates ADD COLUMN ${name} TEXT`);
+  }
   }
   if (!sql.pragma("table_info(matches)").some(c=>c.name === "historical_advancement_from")) {
     sql.exec("ALTER TABLE matches ADD COLUMN historical_advancement_from TEXT");
@@ -97,6 +101,36 @@ function createHistoricalReviewStore(dbPath, connection) {
   const pairKey = (round,a,b) => JSON.stringify([round,...[a,b].sort()]);
   const error = (message) => ({ error: message });
   const tournament = sql.prepare("SELECT id,name,date FROM tournaments WHERE id=?");
+  const registerCandidateStage = sql.prepare(`UPDATE historical_review_candidates
+    SET historical_event=?,historical_round=? WHERE tournament_id=? AND event=? AND round=?
+    AND (historical_event IS NOT ? OR historical_round IS NOT ?)`);
+  const registerMatchStage = sql.prepare(`UPDATE matches
+    SET historical_event=?,historical_round=?,historical_round_order=?
+    WHERE tournament_id=? AND event=? AND round=? AND round_order IS ?
+      AND result_source IN ('historical_pdf','historical_manual')
+      AND (historical_event IS NOT ? OR historical_round IS NOT ? OR historical_round_order IS NOT ?)`);
+  const candidateStages = sql.prepare(`SELECT DISTINCT event,round FROM historical_review_candidates WHERE tournament_id=?`);
+  const savedStages = sql.prepare(`SELECT DISTINCT event,round,round_order FROM matches WHERE tournament_id=?
+    AND result_source IN ('historical_pdf','historical_manual')`);
+
+  function registerStages(tid, event) {
+    const view=historicalRoundView(sql,tid);
+    const {base,block,shared}=view.eventInfo(event);
+    if (!block && !shared) return;
+    // 後から別ブロックを取り込んでも、同じ種目の保存済み回戦が揃うようにする。
+    for (const row of candidateStages.all(tid)) {
+      if (view.eventInfo(row.event).base!==base) continue;
+      const stage=view.registration(row);
+      if (stage) registerCandidateStage.run(stage.event,stage.round,tid,row.event,row.round,stage.event,stage.round);
+    }
+    for (const row of savedStages.all(tid)) {
+      if (view.eventInfo(row.event).base!==base) continue;
+      const stage=view.registration(row);
+      if (!stage) continue;
+      const values=[stage.event,stage.round,stage.round_order];
+      registerMatchStage.run(...values,tid,row.event,row.round,row.round_order,...values);
+    }
+  }
   const slotsFor = sql.prepare("SELECT * FROM historical_review_slots WHERE tournament_id=? AND event=? ORDER BY slot");
   const matchesFor = sql.prepare(`SELECT id,event,round,round_order,winner_name,loser_name,winner_team,loser_team,
     winner_id,loser_id,historical_winner_partner_name,historical_loser_partner_name,is_walkover,result_source,review_by,review_note,played_at,status,
@@ -562,10 +596,39 @@ function createHistoricalReviewStore(dbPath, connection) {
           !item.partner_name?.trim() || item.partner_player_id === item.player_id))) return error("選手IDを確認してください");
     }
     if (!Array.isArray(candidates) || candidates.length > 2048) return error("要確認試合の件数が不正です");
+    const view=historicalRoundView(sql,tid);
+    const info=view.eventInfo(event);
+    const blockMembership=new Map();
+    if (info.shared && info.offset) {
+      for (const row of sql.prepare(`SELECT event,name,team,partner_name,partner_team FROM historical_review_slots
+        WHERE tournament_id=?`).all(tid)) {
+        const block=view.eventInfo(row.event);
+        if (block.base!==info.base || !block.block) continue;
+        const key=identityKey(slotKey(row));
+        const memberships=blockMembership.get(key) || new Set();
+        memberships.add(block.block);
+        blockMembership.set(key,memberships);
+      }
+    }
+    const rosterBySlot=new Map(roster.map(row=>[row.slot,row]));
+    const staged=[];
     const pairs = new Set();
     for (const c of candidates) {
-      if (!c || !ROUNDS.has(c.round) || !usedSlots.has(c.slot_a) || !usedSlots.has(c.slot_b) || c.slot_a === c.slot_b ||
+      if (!c || !usedSlots.has(c.slot_a) || !usedSlots.has(c.slot_b) || c.slot_a === c.slot_b ||
           typeof c.source !== "string" || !c.source.trim() || c.source.length > 400) return error("要確認試合の回戦・出場枠・出典を確認してください");
+      // 原本の出場枠で所属ブロックを特定できる場合、回戦名も組み合わせから確認する。
+      const round=info.shared ? view.roundLabel(event,c.round) : c.round;
+      if (!ROUNDS.has(round)) return error("要確認試合の回戦・出場枠・出典を確認してください");
+      if (info.shared && info.offset && !["準決勝","決勝"].includes(round)) return error("ブロック代表の回戦は準決勝または決勝を指定してください");
+      const memberships=[c.slot_a,c.slot_b].map(slot=>blockMembership.get(identityKey(slotKey(rosterBySlot.get(slot)))));
+      if (memberships.every(blocks=>blocks?.size===1)) {
+        const [a,b]=memberships.map(blocks=>[...blocks][0]).sort();
+        const expected=info.offset===2 && ["AB","CD"].includes(a+b) ? "準決勝" : "決勝";
+        if (a===b || round!==expected) return error("ブロック代表の組み合わせと回戦が一致しません。原本の勝ち上がりを確認してください");
+      } else if (info.shared && info.offset===1 && round!=="決勝") {
+        return error("A・Bのブロック代表同士の対戦は決勝です");
+      }
+      staged.push({...c,round});
       const pair = [c.slot_a,c.slot_b].sort().join("/");
       if (pairs.has(pair)) return error("要確認試合の対戦が重複しています");
       pairs.add(pair);
@@ -575,8 +638,10 @@ function createHistoricalReviewStore(dbPath, connection) {
     sql.transaction(() => {
       for (const item of roster) insert.run(tid,event,item.slot,item.name.trim(),item.team.trim(),item.player_id || null,
         item.partner_name?.trim() || "", item.partner_team?.trim() || "", item.partner_player_id || null);
-      const queue = sql.prepare("INSERT INTO historical_review_candidates VALUES(?,?,?,?,?,?,?)");
-      candidates.forEach((c,i) => queue.run(tid,event,i+1,c.round,c.slot_a,c.slot_b,c.source.trim()));
+      const queue = sql.prepare(`INSERT INTO historical_review_candidates
+        (tournament_id,event,candidate_no,round,slot_a,slot_b,source) VALUES(?,?,?,?,?,?,?)`);
+      staged.forEach((c,i) => queue.run(tid,event,i+1,c.round,c.slot_a,c.slot_b,c.source.trim()));
+      registerStages(tid,event);
     })();
     return getLedger(tid,event);
   }
@@ -798,6 +863,7 @@ function createHistoricalReviewStore(dbPath, connection) {
           (`対戦相手を訂正済み。再登録時は原本の確認が必要。 `+candidate.source).slice(0,400),tid,event,candidate.candidate_no);
       }
       for (const p of plan) writeMatch(tid,event,ledger,p,actor,id);
+      registerStages(tid,event);
       return {id,ledger:getLedger(tid,event),advancement:summary};
     })();
   }
@@ -860,6 +926,7 @@ function createHistoricalReviewStore(dbPath, connection) {
         return error("確認後に対戦状況が変わりました。登録前の確認を開き直してください");
       }
       for(const spec of plan)writeMatch(tid,event,ledger,spec,actor);
+      if (plan.length) registerStages(tid,event);
       return {...summary,added:plan.length,ledger:getLedger(tid,event)};
     }).immediate();
   }

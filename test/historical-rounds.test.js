@@ -93,3 +93,46 @@ test("別種目・別大会・進行中の通常ブラケットにはブロッ�
     "不完全な資料から大会全体の決勝と推測しない");
   assert.equal(historicalRoundView(sql,four.id).roundLabel("男子シングルス Ａブロック","決勝"),"準々決勝");
 });
+
+test("原本の取込・単件登録・一括登録で大会全体の種目と回戦をDBに保存する",()=>{
+  const t=db.createTournament({name:"架空PDF",date:"2025-09-10"});
+  const people=["検証 甲","検証 乙","検証 丙","検証 丁","検証 戊","検証 己","検証 庚","検証 辛"]
+    .map(name=>db.createPlayer({name,team:"架空所属"}));
+  const event="男子シングルス";
+  const roster=people.map((p,i)=>({slot:i+1,name:p.name,team:p.team,player_id:p.id}));
+  const candidate=(round,a,b)=>({round,slot_a:a,slot_b:b,source:"原本の対戦枠を確認"});
+  const a=event+" Aブロック", later=event+" 総合戦";
+  const prepareBlock=letter=>{
+    const i="ABCD".indexOf(letter);
+    return store.seedRoster(t.id,event+" "+letter+"ブロック",[roster[i],roster[i+4]],[candidate("決勝",i+1,i+5)]);
+  };
+  assert.equal(prepareBlock("A").error,undefined);
+  const saved=store.addMatch(t.id,a,{round:"決勝",winner_slot:1,loser_slot:5,kind:"played",evidence:"原本を確認"},"owner");
+  assert.ok(saved.id,saved.error);
+  const stored=()=>sql.prepare("SELECT event,round,historical_event,historical_round FROM matches WHERE id=?").get(saved.id);
+  assert.equal(stored().historical_round,"Aブロック決勝");
+  assert.equal(prepareBlock("B").error,undefined);
+  assert.equal(stored().historical_round,"準決勝");
+  assert.equal(prepareBlock("C").error,undefined);
+  assert.equal(prepareBlock("D").error,undefined);
+  assert.deepEqual(stored(),{event:a,round:"決勝",historical_event:event,historical_round:"準々決勝"});
+  assert.match(store.seedRoster(t.id,later,roster.slice(0,4),[candidate("準決勝",1,3)]).error,/組み合わせと回戦/);
+  const imported=store.seedRoster(t.id,later,roster.slice(0,4),[
+    candidate("準決勝",1,2),candidate("準決勝",3,4),candidate("総合決勝",1,3)
+  ]);
+  assert.equal(imported.error,undefined);
+  assert.deepEqual(sql.prepare(`SELECT DISTINCT historical_event,historical_round FROM historical_review_candidates
+    WHERE tournament_id=? AND event=? ORDER BY historical_round`).all(t.id,later),[
+    {historical_event:event,historical_round:"決勝"},{historical_event:event,historical_round:"準決勝"}
+  ]);
+  const input={batch:[{candidate_no:1,winner_slot:1,kind:"played"},{candidate_no:2,winner_slot:3,kind:"played"}]};
+  const draft=store.addMatchBatch(t.id,later,{...input,preview:true},"owner");
+  assert.ok(draft.batch_token,draft.error);
+  assert.equal(store.addMatchBatch(t.id,later,{...input,batch_token:draft.batch_token,source_confirmed:true},"owner").added,2);
+  const final=store.addMatch(t.id,later,{round:"決勝",winner_slot:1,loser_slot:3,kind:"played",evidence:"原本を確認"},"owner");
+  assert.ok(final.id,final.error);
+  const rounds=sql.prepare(`SELECT historical_event,historical_round FROM matches WHERE tournament_id=?
+    ORDER BY historical_round_order,match_no`).all(t.id);
+  assert.deepEqual(rounds.map(row=>row.historical_round),["準々決勝","準決勝","準決勝","決勝"]);
+  assert.ok(rounds.every(row=>row.historical_event===event));
+});

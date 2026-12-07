@@ -761,6 +761,9 @@ try {
   addMCol("finished_at", "TEXT DEFAULT ''");
   addMCol("duration_sec", "INTEGER DEFAULT 0"); // 呼出→結果入力 の所要秒数 (自動記録)
   addMCol("result_source", "TEXT DEFAULT ''"); // ''=本部入力 / 'referee'=審判入力 / 'hq'=本部で確認済
+  addMCol("historical_event", "TEXT");
+  addMCol("historical_round", "TEXT");
+  addMCol("historical_round_order", "INTEGER");
   addMCol("pending_result", "TEXT DEFAULT ''"); // 審判が報告し本部承認待ちの暫定結果(JSON)。空=承認待ちなし
   addMCol("bracket_pos", "INTEGER DEFAULT 0");
   addMCol("bracket_round", "INTEGER DEFAULT 0");
