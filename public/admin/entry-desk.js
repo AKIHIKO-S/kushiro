@@ -90,7 +90,8 @@
       : [h("a", { href: "#list", "aria-current": active === "list" ? "page" : null }, "大会"),
          h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付"),
          h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計"),
-         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB")];
+         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB"),
+         h("a", { href: "#spectator-trial", "aria-current": active === "spectator-trial" ? "page" : null, title: "観戦トライアル" }, "観戦")];
     return h("header", { class: "ed-top" },
       h("a", { class: "ed-top__brand", href: "#list" },
         h("img", { class: "ed-top__logo", src: "/shared/assets/ktta-logo-256.png", alt: "" }),
@@ -394,7 +395,8 @@
     const item = (title, note, fn) => h("button", { class: "ed-more__row", type: "button", onclick: fn }, h("b", {}, title), h("span", {}, note));
     const s = app().session;
     // 選手DBの公開ページ。公開前は、ログイン中の運営だけが開ける(確認用)。一般公開の切り替えはオーナーだけ
-    const pubItems = [item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/viewer#search", "_blank", "noopener"))]
+    const pubItems = [item("観戦トライアル", "プレゼン専用の管理者画面・観戦者画面", go("spectator-trial")),
+      item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/viewer#search", "_blank", "noopener"))]
       .concat(s && s.owner ? [item("選手DBの一般公開", "公開する・非公開にもどす(オーナーのみ・押す前に確認が出ます)", () => app().openPublicPlayersPanel())] : []);
     // 管理設定(メール送信のテスト・公開URL・ロゴ・印鑑)。オーナーだけに出す
     const setItems = s && s.owner ? [item("管理設定", "メール送信のテスト・公開URL・ロゴ・印鑑", () => app().openSettings())] : [];
@@ -413,6 +415,21 @@
         h("span", { class: "ed-btns" }, loginSettings(),
           h("button", { class: "ed-btn", type: "button", onclick: () => app().logout() }, "ログアウト"))) : null,
       h("div", { class: "ed-more" }, items),
+    ]);
+  }
+
+  function showSpectatorTrial() {
+    S.view = "spectator-trial";
+    const base = "https://ktta-platform-trial.sakusaku-pate.workers.dev";
+    const link = (title, note, path) => h("a", { class: "ed-more__row", href: base + path, target: "_blank", rel: "noopener noreferrer", style: "text-decoration:none" },
+      h("b", {}, title), h("span", {}, note));
+    frame("spectator-trial", [
+      h("div", { class: "ed-head" }, h("div", {},
+        h("h1", {}, "観戦トライアル"),
+        h("p", { class: "ed-sub" }, "プレゼン専用・架空大会。本番とは別のデータとログインを使用します。"))),
+      h("div", { class: "ed-more" },
+        link("管理者画面を開く", "専用の管理キーが必要です（別タブで開きます）", "/admin#kanri-key"),
+        link("観戦者画面を開く", "ログイン不要（別タブで開きます）", "/viewer/live/")),
     ]);
   }
 
@@ -1053,6 +1070,7 @@
     const type = parts[0], id = parts[1];
     closeSheet(); closeDrawer(true);
     if (root.EntryStatistics) root.EntryStatistics.stop();
+    if (type === "spectator-trial") { showSpectatorTrial(); return true; }
     if (type === "statistics") { showStatistics(id ? decodeURIComponent(id) : store.get("ktta.desk.last")); return true; }
     if (type === "list" || type === "" || type === "tournaments") { showList(); return true; }
     if (isFull()) {
