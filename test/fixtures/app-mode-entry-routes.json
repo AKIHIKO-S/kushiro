@@ -121,6 +121,7 @@
  "POST /api/auth/admin/password-reset",
  "POST /api/auth/admin/register",
  "POST /api/auth/admin/session",
+ "POST /api/auth/applicant/recover",
  "POST /api/auth/applicant/session",
  "POST /api/auth/owner/session",
  "POST /api/deleted-submissions/:bid/restore",
