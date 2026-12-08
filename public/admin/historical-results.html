@@ -295,7 +295,7 @@
       <button class="primary" value="save">この内容で登録</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261208-slot-numbers"></script>
+  <script src="/admin/historical-batch.js?v=20261208-super-seed"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -324,7 +324,7 @@
     const names = s => [s?.name,s?.partner_name].filter(Boolean).join("・");
     const teams = s => [...new Set([s.team,s.partner_team].filter(Boolean))].join(" / ");
     const slotByNumber = number => ledger?.slots.find(s=>s.slot===Number(number));
-    const roundPriority = ["予備戦","1回戦","2回戦","3回戦","4回戦","準々決勝","準決勝","決勝"];
+    const roundPriority = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","準々決勝","準決勝","決勝"];
     const matchNames = (m,side) => {
       const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
       return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;
@@ -466,7 +466,7 @@
       $("identityRequired").hidden=!(ledger.summary.identity_slots || ledger.summary.identity_matches);
       $("showUnlinked").hidden=!ledger.summary.identity_matches;
       $("candidateSection").classList.toggle("hidden",!ledger.candidates?.length);
-      const ordered=[...(ledger.candidates || [])].sort((a,b)=>roundPriority.indexOf(b.round)-roundPriority.indexOf(a.round)||a.candidate_no-b.candidate_no);
+      const ordered=[...(ledger.candidates || [])].sort((a,b)=>rounds.indexOf(b.round)-rounds.indexOf(a.round)||a.candidate_no-b.candidate_no);
       const top=ordered.filter(c=>["決勝","準決勝"].includes(roundLabel(c.round)));
       const earlier=ordered.filter(c=>!top.includes(c));
       function candidateRow(c) {

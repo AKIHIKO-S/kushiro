@@ -1,6 +1,6 @@
 (function (root) {
   "use strict";
-  const order = ["予備戦","1回戦","2回戦","3回戦","4回戦","準々決勝","準決勝","決勝"];
+  const fallbackOrder = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","準々決勝","準決勝","決勝"];
 
   function readRedHints(image, calibration, pairs) {
     const {width,height,data}=image;
@@ -187,6 +187,7 @@
     }
     function render() {
       if(!ledger)return;
+      const order=ledger.round_options || fallbackOrder;
       const focus=document.activeElement?.dataset?.hbFocus;
       const found=[...new Set([...ledger.candidates,...ledger.matches].map(m=>m.round))];
       found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));

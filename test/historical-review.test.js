@@ -15,6 +15,30 @@ const { createHistoricalReviewStore } = require("../historical-review");
 const store = createHistoricalReviewStore(process.env.DB_PATH);
 after(() => { store.close(); sql.close(); fs.rmSync(dir, { recursive:true, force:true }); });
 
+test("3回戦から勝ち上がった選手とスーパーシードの対戦を独立して登録する", () => {
+  const tid = db.createTournament({name:"スーパーシード検証大会",date:"2026-09-01"}).id;
+  const event = "女子シングルス";
+  const players = ["架空 甲", "架空 乙", "架空 丙", "架空 丁"].map(name => db.createPlayer({name,team:"架空卓球部"}));
+  const slots = players.map((p,i) => ({slot:i+1,name:p.name,team:p.team,player_id:p.id}));
+  const seeded = store.seedRoster(tid,event,slots,[
+    {round:"スーパーシード戦",slot_a:1,slot_b:2,source:"原本で確認した合流点"},
+  ]);
+  assert.equal(seeded.error, undefined);
+  const add = (round,winner_slot,loser_slot) => store.addMatch(tid,event,{round,winner_slot,loser_slot,
+    kind:"played",evidence:"原本確認"},"test");
+  assert.equal(add("3回戦",2,3).error, undefined);
+  assert.equal(add("スーパーシード戦",1,2).error, undefined);
+  assert.match(add("4回戦",2,4).error,/前の回戦で敗退/);
+  assert.equal(add("4回戦",1,4).error, undefined);
+  const ledger = store.getLedger(tid,event);
+  const start = ledger.round_options.indexOf("3回戦");
+  assert.deepEqual(ledger.round_options.slice(start,start+3),["3回戦","スーパーシード戦","4回戦"]);
+  assert.deepEqual(ledger.matches.map(m=>[m.round,m.round_order,m.winner_slot,m.loser_slot]),
+    [["3回戦",3,2,3],["スーパーシード戦",3.5,1,2],["4回戦",4,1,4]]);
+  assert.equal(ledger.candidates.length,0);
+  assert.deepEqual(ledger.issues,[]);
+});
+
 const roster = [
   {slot:1,name:"選手甲",team:"団体甲"}, {slot:2,name:"選手乙",team:"団体乙"},
   {slot:3,name:"選手丙",team:"団体丙"}, {slot:4,name:"選手丁",team:"団体丁"},

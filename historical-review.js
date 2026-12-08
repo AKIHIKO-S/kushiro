@@ -3,7 +3,7 @@ const crypto = require("crypto");
 
 const ROUNDS = new Map([
   ["予備戦", 0],
-  ["1回戦", 1], ["2回戦", 2], ["3回戦", 3], ["4回戦", 4],
+  ["1回戦", 1], ["2回戦", 2], ["3回戦", 3], ["スーパーシード戦", 3.5], ["4回戦", 4],
   ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
 ]);
 const roundRank = row => ROUNDS.get(row.round) ?? row.round_order;
