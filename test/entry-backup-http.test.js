@@ -42,6 +42,15 @@ test("下ごしらえ", () => {
   T2 = db.createTournament({ name: "別の大会", date: "2099-12-07" });
 });
 
+test("通常管理者は大会の申込一覧を取得できるが復元用の控えは取得できない", async () => {
+  const admin = { "X-Admin-Key": process.env.ADMIN_KEY };
+  const base = "/api/tournaments/" + T.id;
+  const report = await call("GET", base + "/applicants.xlsx", admin);
+  assert.equal(report.status, 200);
+  assert.match(report.headers["content-type"], /spreadsheetml/);
+  assert.equal((await call("GET", base + "/entry-backup.xlsx", admin)).status, 401);
+});
+
 test("ダウンロード: 未ログインは弾く。オーナーだけが、ファイル名つきで保存できる(サーバーには残さない)", async () => {
   const anon = await call("GET", `/api/tournaments/${T.id}/entry-backup.json`);
   assert.ok([401, 403, 503].includes(anon.status), "未ログイン: " + anon.status);

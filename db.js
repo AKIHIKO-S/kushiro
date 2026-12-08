@@ -20,6 +20,11 @@ const MANUAL_TID = "__manual_records__";
 // 別大会を誤って復元してしまう。起動前に存在した空ファイルだけを復旧対象にする。
 const DB_FILE_EXISTED_AT_BOOT = fs.existsSync(DB_PATH);
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+// SQLiteはWALなどに本体の権限を引き継ぐため、初回作成の瞬間から所有者専用にする。
+if (!DB_FILE_EXISTED_AT_BOOT && DB_PATH !== ":memory:") {
+  fs.closeSync(fs.openSync(DB_PATH, "wx", 0o600));
+}
+const snapshots = require("./lib/snapshot-storage").snapshotStorage(DB_PATH, process.env.SNAPSHOT_DIR);
 
 // ── DBの原子的差し替え + 起動時 自己修復 ──────────────────────────
 // 復元(restore)は本番DBファイルを丸ごと置き換える。直接 copyFileSync で上書きすると、
@@ -27,16 +32,28 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 // クラッシュループ→恒久502になり得る。これを防ぐため (1)差し替えは「.incoming へコピー→
 // fsync→rename」の原子的手順、(2)起動時に開けない/破損なら安全網スナップショットから
 // 自動復旧、の2段で守る。
+// copyFileSync は元ファイルのモードも引き継ぐ。差し替え前や破損時の控えも最初から0600で作る。
+function copyPrivateDb(src, dest) {
+  const input = fs.openSync(src, "r");
+  try {
+    const output = fs.openSync(dest, "wx", 0o600);
+    try {
+      const block = Buffer.allocUnsafe(256 * 1024);
+      let n;
+      while ((n = fs.readSync(input, block, 0, block.length, null)) > 0) fs.writeFileSync(output, block.subarray(0, n));
+    } finally { fs.closeSync(output); }
+  } finally { fs.closeSync(input); }
+}
 function _prepareRestoreCopy(srcPath, inc) {
   // 前回中断した作業用DBのジャーナルを、新しいコピーに適用させない。
   for (const suffix of ["-journal", "-wal", "-shm", ""]) fs.rmSync(inc + suffix, { force: true });
-  fs.copyFileSync(srcPath, inc);
+  copyPrivateDb(srcPath, inc);
   const staged = new Database(inc, { fileMustExist: true });
   try {
     staged.pragma("journal_mode = DELETE");
     staged.pragma("foreign_keys = OFF");
-    // セッション表だけを捨て、通常の起動時スキーマで空の表を作り直す。表のない旧版にも対応する。
-    staged.exec("DROP TABLE IF EXISTS main.auth_sessions");
+    // バックアップ時点の端末認証・通知先は復活させない。元のバックアップには触れない。
+    staged.exec("DROP TABLE IF EXISTS main.auth_sessions; DROP TABLE IF EXISTS main.coach_subscriptions;");
   } finally { staged.close(); }
   const fd = fs.openSync(inc, "r+"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
@@ -58,16 +75,7 @@ function _dbFileIsHealthy(p) {
 }
 function _recoverDbThenOpen(p, origErr) {
   console.error("[boot] DBが開けない/破損しています: " + p + " (" + origErr.message + ") → 安全網スナップショットから自動復旧を試みます");
-  const dir = process.env.SNAPSHOT_DIR || path.join(path.dirname(p), "snapshots");
-  let cands = [];
-  try {
-    if (fs.existsSync(dir)) {
-      cands = fs.readdirSync(dir).filter(f => /\.db$/.test(f)).map(f => {
-        let m = 0; try { m = fs.statSync(path.join(dir, f)).mtimeMs; } catch (e) {}
-        return { f, full: path.join(dir, f), m };
-      });
-    }
-  } catch (e) {}
+  const cands = snapshots.inspect().map(({ name, file, st }) => ({ f: name, full: file, m: st.mtimeMs }));
   // 直近の復元前状態 prerestore_* を最優先、その後は新しい順(auto_/manual_)
   const pre = cands.filter(x => x.f.startsWith("prerestore_")).sort((a, b) => b.m - a.m);
   const rest = cands.filter(x => !x.f.startsWith("prerestore_")).sort((a, b) => b.m - a.m);
@@ -77,7 +85,7 @@ function _recoverDbThenOpen(p, origErr) {
       const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
       // 破損DBは消さず複製退避(rename ではなく copy。こうすると p は常に存在し続け、
       // _atomicReplaceFile の最終 rename(原子的)まで「DB_PATH 不在」の窓が一切できない)。
-      try { fs.copyFileSync(p, p + ".corrupt-" + ts); } catch (e) {}
+      try { copyPrivateDb(p, p + ".corrupt-" + ts); } catch (e) {}
       _atomicReplaceFile(cand.full, p);
       const h = new Database(p);                  // 復旧後を実際に開いて最終確認
       const integ = (h.pragma("integrity_check", { simple: true }) || "").toString();
@@ -97,14 +105,7 @@ function _looksEmptyButHasSnapshots(handle) {
   let hasTables = 1;   // 取得失敗時は「テーブルあり=通常起動」に倒す(誤復旧を避ける)
   try { hasTables = handle.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('tournaments','players','matches')").get().c; } catch (e) {}
   if (hasTables >= 1) return false;   // 既存DB(テーブルあり)=通常起動
-  const dir = process.env.SNAPSHOT_DIR || path.join(path.dirname(DB_PATH), "snapshots");
-  try {
-    if (!fs.existsSync(dir)) return false;
-    for (const s of fs.readdirSync(dir).filter(f => /\.db$/.test(f))) {
-      if (_dbFileIsHealthy(path.join(dir, s))) return true;   // 健全な安全網が1つでもあれば復旧へ
-    }
-  } catch (e) {}
-  return false;
+  return snapshots.inspect().some(({ file }) => _dbFileIsHealthy(file));
 }
 
 // 通常は DB_PATH を「読み書きで」開いて integrity_check。破損(torn/不正)なら安全網から自動復旧。
@@ -15582,14 +15583,11 @@ function kvGet(k) { const r = kvStmts.get.get(k); return r ? r.v : null; }
 function kvSet(k, v) { kvStmts.set.run(k, String(v == null ? "" : v)); }
 
 // ─── DB スナップショット (試合中の自動バックアップ + 手動保存/復元) ───────────
-const SNAP_DIR = process.env.SNAPSHOT_DIR || path.join(path.dirname(DB_PATH), "snapshots");
 const SNAP_KEEP = parseInt(process.env.SNAPSHOT_KEEP) || 40;
 
 function listSnapshots() {
-  if (!fs.existsSync(SNAP_DIR)) return [];
-  return fs.readdirSync(SNAP_DIR)
-    .filter(f => /\.db$/.test(f))
-    .map(f => { const st = fs.statSync(path.join(SNAP_DIR, f));
+  return snapshots.inspect()
+    .map(({ name: f, st }) => {
       return { name: f, size: st.size, mtime: st.mtimeMs,
         created_at: new Date(st.mtimeMs).toISOString(),
         kind: f.startsWith("auto_") ? "auto" : f.startsWith("prerestore_") ? "prerestore" : "manual" }; })
@@ -15598,30 +15596,25 @@ function listSnapshots() {
 function rotateSnapshots(keep) {
   keep = keep || SNAP_KEEP;
   // prerestore_* は安全網なので別枠で少数だけ残す
-  const auto = listSnapshots().filter(s => s.kind !== "prerestore");
-  auto.slice(keep).forEach(s => { try { fs.unlinkSync(path.join(SNAP_DIR, s.name)); } catch (e) {} });
-  const pre = listSnapshots().filter(s => s.kind === "prerestore");
-  pre.slice(5).forEach(s => { try { fs.unlinkSync(path.join(SNAP_DIR, s.name)); } catch (e) {} });
+  const files = snapshots.inspect().sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  const pre = s => s.name.startsWith("prerestore_");
+  for (const s of [...files.filter(s => !pre(s)).slice(keep), ...files.filter(pre).slice(5)]) fs.rmSync(s.file, { force: true });
 }
 // オンラインバックアップ (WAL/同時書込み下でも安全)。Promise を返す。
-function createSnapshot(reason) {
-  fs.mkdirSync(SNAP_DIR, { recursive: true });
+async function createSnapshot(reason) {
   const kind = reason === "auto" ? "auto" : "manual";
-  const ts = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
-  const name = `${kind}_${ts}.db`;
-  const dest = path.join(SNAP_DIR, name);
-  return sqlite.backup(dest).then(() => {
+  const { name, pending, publish, discard } = snapshots.reserve(kind);
+  try {
+    await sqlite.backup(pending);
+    const size = fs.statSync(pending).size;
+    publish();
     rotateSnapshots();
-    let size = 0; try { size = fs.statSync(dest).size; } catch (e) {}
     return { ok: true, name, size, created_at: new Date().toISOString(), reason: reason || "manual" };
-  });
+  } finally { discard(); }
 }
 // 名前を安全化してフルパスを返す (パストラバーサル防止)。存在しなければ null。
 function snapshotPath(name) {
-  if (!name || !/^[A-Za-z0-9_.\-]+\.db$/.test(name)) return null;
-  const p = path.join(SNAP_DIR, path.basename(name));
-  if (!p.startsWith(SNAP_DIR) || !fs.existsSync(p)) return null;
-  return p;
+  return snapshots.inspect().find(s => s.name === name)?.file || null;
 }
 function hasOngoingTournament() {
   return !!sqlite.prepare(`SELECT 1 FROM tournaments WHERE status='ongoing' LIMIT 1`).get();
@@ -15972,18 +15965,18 @@ function getAllBest8(tournamentId) {
 // 重要: 安全網の作成に失敗したら上書きへ進まず中止する。さもないと「復元を取り消す唯一の手段」が
 // 無いまま本番DBを潰し得る(DR=最後の砦の完全性ハザード)。現DBが空/不在(初回起動)のときのみ退避をスキップ。
 function _swapDbWithSafety(srcPath, restoredLabel) {
-  fs.mkdirSync(SNAP_DIR, { recursive: true });
-  const ts = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
-  const safety = path.join(SNAP_DIR, `prerestore_${ts}.db`);
   let safetyName = null;
   let dbHasData = false;
   try { dbHasData = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0; } catch (e) {}
   if (dbHasData) {
-    try { sqlite.pragma("wal_checkpoint(TRUNCATE)"); } catch (e) {}
     try {
-      fs.copyFileSync(DB_PATH, safety);
-      if (!fs.existsSync(safety) || fs.statSync(safety).size <= 0) throw new Error("安全網スナップショットが空でした");
-      safetyName = path.basename(safety);
+      const safety = snapshots.reserve("prerestore");
+      try {
+        sqlite.prepare("VACUUM INTO ?").run(safety.pending);
+        if (!fs.statSync(safety.pending).size) throw new Error("安全網スナップショットが空でした");
+        safety.publish();
+        safetyName = safety.name;
+      } finally { safety.discard(); }
     } catch (e) {
       return { error: "安全網バックアップの作成に失敗したため復元を中止しました: " + e.message };
     }
@@ -16031,6 +16024,7 @@ function restoreSnapshot(name) {
 // バックアップで復元できるようにする。検証: ① .gz は解凍 ② SQLite ヘッダ ③ KTTA らしいスキーマ。
 // 通過したら現状を安全網スナップショットに退避してから差し替える(restoreSnapshot と同じ作法)。
 function restoreFromUpload(srcPath, originalName) {
+  try { snapshots.inspect(); } catch (e) { return { error: e.message }; }
   const zlib = require("zlib");
   if (!srcPath || !fs.existsSync(srcPath)) return { error: "アップロードファイルがありません" };
   const isGz = /\.gz$/i.test(originalName || "") || /\.gz$/i.test(srcPath);
@@ -16590,6 +16584,7 @@ module.exports = {
   issuePlayerAccessCode, verifyPlayerAccessCode, logAccessAudit, listAccessAudit,
   // DB スナップショット (バックアップ/復元)
   createSnapshot, listSnapshots, snapshotPath, restoreSnapshot, restoreFromUpload, hasOngoingTournament,
+  checkSnapshotStorage: snapshots.inspect,
   // オーナー監査ログ (上級権限)
   logOwnerAction, getOwnerAudit,
   getEntryExport, getEntryStatisticsSource, applyEntryStatisticsCorrections,

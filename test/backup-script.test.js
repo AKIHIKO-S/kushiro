@@ -65,6 +65,7 @@ test("既定の専用ディレクトリは既存世代を開かず0700に直す"
   fs.mkdirSync(dir);
   const old = path.join(dir, "ktta-20000101-000000.db.gz");
   fs.writeFileSync(old, "fixture");
+  for (const name of ["offsite.log", "offsite-r2.log", "offsite-extra.log"]) fs.writeFileSync(path.join(dir, name), "");
   fs.chmodSync(old, 0o644);
   fs.chmodSync(dir, 0o755);
   const r = f.run({ BACKUP_DIR: "" });

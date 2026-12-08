@@ -50,7 +50,7 @@ test("安全網スナップショットを作れない時は復元を中止し�
   const fd = new FormData();
   fd.append("file", new Blob([dbBuf]), "ktta.db");
   const r = await fetch(BASE + "/api/owner/restore-upload", { method: "POST", headers: oh, body: fd });
-  assert.strictEqual(r.status, 400, "安全網失敗で400中止: " + r.status);
+  assert.strictEqual(r.status, 503, "安全網を保護できないときはアップロード前に503で中止: " + r.status);
   const j = await r.json();
   assert.match(j.error || "", /安全網|中止/, "理由が安全網中止: " + j.error);
 

@@ -587,6 +587,13 @@ function requireArchiveOwner(req, res, next) {
   if (!OWNER_KEY) return res.status(503).json({ error: "重要ファイルを扱うには、管理キーとは別のオーナーキーの設定が必要です。" });
   return requireOwner(req, res, next);
 }
+function requireSnapshotOwner(req, res, next) {
+  return requireArchiveOwner(req, res, () => {
+    try { db.checkSnapshotStorage(); }
+    catch (e) { return res.status(503).json({ error: e.message }); }
+    next();
+  });
+}
 function requireOwner(req, res, next) {
   if (sessionHas(req, "owner")) return requireSameOrigin(req, res, next);
   const ip = clientIp(req);
@@ -4545,12 +4552,12 @@ app.get("/api/tournaments/:id/best8", requireAdmin, (req, res) => {
 // バックアップ/復元/DB全体ダウンロードは「全件PIIを動かす/上書きする」最重要操作のため、
 // 普段使いの管理キーではなく上級の OWNER_KEY (requireOwner) の背後へ隔離した。
 // 一覧 (名前/サイズ/日時のみ・中身は返さない)
-app.get("/api/admin/snapshots", requireArchiveOwner, (req, res) => {
+app.get("/api/admin/snapshots", requireSnapshotOwner, (req, res) => {
   res.json({ snapshots: db.listSnapshots(), auto_enabled: true,
     ongoing: db.hasOngoingTournament() });
 });
 // 今すぐ保存 (オーナー)
-app.post("/api/admin/snapshots", requireArchiveOwner, async (req, res) => {
+app.post("/api/admin/snapshots", requireSnapshotOwner, async (req, res) => {
   try { const r = await db.createSnapshot("manual"); auditOwner(req, "backup_create", r && r.name); res.json(r); }
   catch (e) { res.status(500).json({ error: "保存に失敗しました: " + e.message }); }
 });
@@ -4562,7 +4569,7 @@ function sendDbFile(res, p, filename) {
   if (filename) res.download(p, filename); else res.download(p);
 }
 // ダウンロード (オーナー・POST で X-Owner-Key を送らせる。ファイルをそのまま返す=全PII)
-app.post("/api/admin/snapshots/download", requireArchiveOwner, (req, res) => {
+app.post("/api/admin/snapshots/download", requireSnapshotOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   const p = db.snapshotPath(name);
   if (!p) return res.status(404).json({ error: "スナップショットが見つかりません" });
@@ -4583,7 +4590,7 @@ function _restartAfterResponse(res, label) {
   setTimeout(go, 3000).unref();   // 保険: finish が来なくても3秒で再起動
 }
 // 復元 (オーナー・破壊的)。安全網スナップを取ってから差し替え、プロセス再起動。
-app.post("/api/admin/snapshots/restore", requireArchiveOwner, (req, res) => {
+app.post("/api/admin/snapshots/restore", requireSnapshotOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   // 復元はDB全体(=owner_audit表ごと)を差し替えるため、復元後DBには監査が載らない。
   // ① 名前を先に検証 → ② DBクローズ前に監査を書く(prerestore安全網に残る) →
@@ -4623,7 +4630,7 @@ app.get("/api/owner/configured", (req, res) => res.json({ configured: !!OWNER_KE
 app.get("/api/owner/audit", requireArchiveOwner, (req, res) => res.json({ log: db.getOwnerAudit(req.query.limit) }));
 app.get("/api/owner/access-audit", requireArchiveOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
 // DB全体の保存(.dbダウンロード)。一貫スナップショットを生成してそのまま返す=全PIIを含む最重要操作。
-app.get("/api/owner/db-download", requireArchiveOwner, async (req, res) => {
+app.get("/api/owner/db-download", requireSnapshotOwner, async (req, res) => {
   try {
     const snap = await db.createSnapshot("manual");   // WAL下でも一貫スナップショット(=バックアップも兼ねる)
     const p = db.snapshotPath(snap.name);
@@ -4695,7 +4702,7 @@ function cleanupRestoreUpload(req) {
   try { fs.rmSync(req.restoreUploadDir, { recursive: true, force: true }); }
   catch (_) { console.error("[restore] 専用の一時ディレクトリを削除できませんでした"); }
 }
-app.post("/api/owner/restore-upload", requireArchiveOwner,
+app.post("/api/owner/restore-upload", requireSnapshotOwner,
   (req, res, next) => uploadDb.single("file")(req, res, (err) => {
     if (!err) return next();
     cleanupRestoreUpload(req);

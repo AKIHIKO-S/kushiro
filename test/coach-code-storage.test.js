@@ -13,7 +13,7 @@ test("旧版と変換済みの合成バックアップを復元し、一意な�
   function boot(file, checks = "", source = "") {
     const r = spawnSync(process.execPath, ["-e", 'const assert=require("node:assert/strict"), db=require("./db");' + checks], {
       cwd: path.join(__dirname, ".."), encoding: "utf8",
-      env: { DB_PATH: file, SNAPSHOT_DIR: path.join(dir, "snapshots"), SOURCE: source, NODE_ENV: "test" },
+      env: { DB_PATH: file, SNAPSHOT_DIR: file + ".snapshots", SOURCE: source, NODE_ENV: "test" },
     });
     assert.equal(r.status, 0, r.stderr);
   }

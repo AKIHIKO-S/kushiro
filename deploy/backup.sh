@@ -46,7 +46,7 @@ mkdir -p -- "$BACKUP_DIR"
     if (( 8#$parent_mode & 0022 )); then echo "[ERROR] 共有書込できる親の下では自動修正しません" >&2; exit 1; fi
     shopt -s nullglob dotglob
     for item in ./*; do
-      if [[ ! -f "$item" || -L "$item" || ! "${item#./}" =~ ^(backup\.log|ktta-[0-9]{8}-[0-9]{6}\.db\.gz|before-restore-[0-9]{8}-[0-9]{6}\.db)$ ]]; then
+      if [[ ! -f "$item" || -L "$item" || ! "${item#./}" =~ ^(backup\.log|offsite(-r2|-extra)?\.log|ktta-[0-9]{8}-[0-9]{6}\.db\.gz|before-restore-[0-9]{8}-[0-9]{6}\.db)$ ]]; then
         echo "[ERROR] バックアップ専用と確認できないため権限を変更しません" >&2
         exit 1
       fi
