@@ -231,6 +231,7 @@ function appOriginOf(req) {
   return `${proto}://${host}`;
 }
 const PORT = process.env.PORT || 3000;
+const BIND_HOST = process.env.BIND_HOST || undefined;
 const ADMIN_KEY = process.env.ADMIN_KEY || "";
 const IS_PROD = process.env.NODE_ENV === "production";
 // ブラウザはCookieセッションのみ使う。旧X-Admin-Key等は開発・自動テストの互換経路としてだけ残し、
@@ -6047,12 +6048,13 @@ module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEnt
 
 if (require.main === module) {
 setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); }, 15000).unref();
-const server = app.listen(PORT, () => {   // host未指定=0.0.0.0(全インターフェース)=LAN内の他端末から到達可能
+// 会場運用ではホスト未指定のまま LAN 接続を許可する。本番は nginx と同じサーバー内に限定する。
+const server = app.listen(PORT, BIND_HOST, () => {
   console.log(`\n卓球大会運営アプリ 起動中`);
   console.log(`   閲覧画面:  http://localhost:${PORT}/viewer`);
   console.log(`   管理画面:  http://localhost:${PORT}/admin`);
   console.log(`   API:       http://localhost:${PORT}/api/health`);
-  const lan = lanIPv4s();
+  const lan = BIND_HOST ? [] : lanIPv4s();
   if (lan.length) {
     console.log(`\n   ── 会場内の他端末(運営2〜3台/大画面)はこのPCのIPで接続 ──`);
     lan.forEach(ip => {

@@ -89,7 +89,7 @@ jobs:
 
             # ヘルスチェック (5秒待機 → 確認)
             sleep 5
-            curl -fs http://localhost:3000/api/health > /tmp/health.json
+            curl -fs http://127.0.0.1:3000/api/health > /tmp/health.json
             cat /tmp/health.json
             echo ""
 

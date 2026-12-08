@@ -192,6 +192,11 @@ test("④ nginx 設定: 必須の指示が入り、秘密を含まない。置�
     assert.ok(c.includes(must), "必須: " + must);
   }
   assert.strictEqual((c.match(/__SERVER_NAME__/g) || []).length >= 2, true, "置換の目印");
+  const originGuard = "include /etc/nginx/snippets/nginx-ktta-cloudflare-only.conf;";
+  assert.ok(!c.slice(0, c.indexOf("listen 443")).includes(originGuard), "HTTP の証明書更新は遮断しない");
+  assert.ok(c.slice(c.indexOf("listen 443")).includes(originGuard));
+  assert.match(fs.readFileSync(path.join(D, "nginx-ktta-cloudflare-only.conf"), "utf8"), /if \(\$ktta_cloudflare_peer = 0\) \{\s+return 403;/);
+  assert.match(fs.readFileSync(path.join(D, "ktta.service"), "utf8"), /^Environment=BIND_HOST=127\.0\.0\.1$/m);
   assert.ok(!/BEGIN (RSA |EC )?PRIVATE KEY|BEGIN CERTIFICATE/.test(c), "鍵・証明書の中身は入れない");
   for (const config of [c, fs.readFileSync(path.join(D, "nginx.conf"), "utf8")]) {
     assert.doesNotMatch(config, /add_header\s+(?:Access-Control-Allow-Origin\s+"\*"|X-Frame-Options\s+"ALLOWALL"|Cache-Control\s+"public)/i,
@@ -212,8 +217,15 @@ case "$*" in *ips-v4*) printf '173.245.48.0/20\\n103.21.244.0/22\\n';; *ips-v6*)
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   const c = fs.readFileSync(out, "utf8");
   assert.match(c, /set_real_ip_from 173\.245\.48\.0\/20;/); assert.match(c, /set_real_ip_from 2606:4700::\/32;/); assert.match(c, /real_ip_header CF-Connecting-IP;/);
+  const geo = /geo \$realip_remote_addr \$ktta_cloudflare_peer \{\s+default 0;([\s\S]+)\}/.exec(c);
+  assert.ok(geo, "IP書き換え前の接続元で判定し、既定で拒否する");
+  assert.deepEqual(Array.from(geo[1].matchAll(/\s+(\S+) 1;/g), m => m[1]), Array.from(c.matchAll(/^set_real_ip_from (\S+);$/gm), m => m[1]));
   const bad = path.join(t, "badcurl"); fs.writeFileSync(bad, "#!/usr/bin/env bash\necho '<html>error; rm -rf</html>'\n", { mode: 0o755 });
   const out2 = path.join(t, "cf2.conf");
   r = sh(`bash '${D}/nginx-cloudflare-realip.sh'`, { OUT: out2, CURL_CMD: bad });
   assert.notStrictEqual(r.status, 0); assert.ok(!fs.existsSync(out2), "壊れた応答は設定にしない");
+  fs.writeFileSync(bad, "#!/usr/bin/env bash\necho '0.0.0.0/0'\n", { mode: 0o755 });
+  r = sh(`bash '${D}/nginx-cloudflare-realip.sh'`, { OUT: out, CURL_CMD: bad });
+  assert.notStrictEqual(r.status, 0);
+  assert.strictEqual(fs.readFileSync(out, "utf8"), c, "破損時も既存の許可リストを保持する");
 });

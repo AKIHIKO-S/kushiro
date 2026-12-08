@@ -35,6 +35,8 @@
   - 移管の方針: 無料枠最大の Ampere A1.Flex(4 OCPU/24GB・aarch64・Ubuntu 24.04)に新しく建て、いまの Micro は緊急用に残す。手順は `docs/20261202_Oracleが使えなくなったとき.md`、構築は `deploy/new-server.sh`。
 - main へ push → GitHub Actions がテスト→自動デプロイ
 - 常時起動・カスタムドメイン・HTTPS (certbot)
+- `ktta.kushirotta.jp` のアプリを提供する HTTPS は Cloudflare からの接続のみ許可します。国別制限は Cloudflare 側で別途適用します。HTTP の証明書更新と旧URLの転送は維持し、アプリ本体は `127.0.0.1:3000` で待ち受けます。会場のスタンドアロン運用には適用しません。
+- 移管・復旧で Certbot を使う場合は、証明書取得後に `deploy/nginx-cloudflare-realip.sh` で公式IP一覧の設定を生成し、`deploy/nginx-ktta-cloudflare-only.conf` を `/etc/nginx/snippets/` に配置して、正式ドメインの HTTPS の `server` にだけ `include /etc/nginx/snippets/nginx-ktta-cloudflare-only.conf;` を追加します。ポート80には追加しません。`nginx -t` を通してから再読込し、正式URLで成功、配信元HTTPSへの直接接続で403になることを確認します。
 
 ### B. 代替 (¥500〜¥1,500/月)
 - **Vultr/Sakura クラウド/Lightsail VPS** 1GB プラン

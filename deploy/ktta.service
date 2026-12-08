@@ -21,6 +21,7 @@ RestartSec=2
 TimeoutStopSec=15
 Environment=NODE_ENV=production
 Environment=PORT=3000
+Environment=BIND_HOST=127.0.0.1
 # 管理キー + DB パス等は /etc/ktta.env から読み込む (chmod 600)
 EnvironmentFile=-/etc/ktta.env
 StandardOutput=journal

@@ -137,7 +137,8 @@ if [ "$CERT_MODE" = "origin" ]; then
   sh_run "sed 's/__SERVER_NAME__/$DOMAIN/g' '$DEPLOY_DIR/nginx-ktta-jp.conf' > /etc/nginx/sites-available/ktta-jp"
   if [ "$DRY" = "1" ]; then echo "[DRY] Origin 証明書(/etc/ssl/certs/ktta-jp.pem と /etc/ssl/private/ktta-jp.key)が両方あれば有効化して reload。無ければ有効化せず案内を出す。real_ip 設定(nginx-cloudflare-realip.sh)も作る"
   elif [ -f /etc/ssl/certs/ktta-jp.pem ] && [ -f /etc/ssl/private/ktta-jp.key ]; then
-    bash "$DEPLOY_DIR/nginx-cloudflare-realip.sh" || echo "   [警告] Cloudflare の IP 一覧を取れませんでした。後で nginx-cloudflare-realip.sh を流してください(流さないと全員が同じ IP 扱い)。"
+    bash "$DEPLOY_DIR/nginx-cloudflare-realip.sh"
+    install -m 0644 "$DEPLOY_DIR/nginx-ktta-cloudflare-only.conf" /etc/nginx/snippets/
     ln -sf /etc/nginx/sites-available/ktta-jp /etc/nginx/sites-enabled/ktta-jp
     rm -f /etc/nginx/sites-enabled/default
     nginx -t && systemctl reload nginx
