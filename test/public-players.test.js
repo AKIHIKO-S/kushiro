@@ -102,6 +102,40 @@ test("③ 統合済みの選手は出ない", () => {
   assert.equal(pp.listPlayers({ q: "統合 先" }).total, 1);
 });
 
+test("名鑑の先頭文字: 読みと英字表示名からページ分け前に絞り、非公開選手や読みを返さない", () => {
+  const person = (id, name, furigana = "", extra = {}) =>
+    ({ id, name, furigana, team:"検証所属", gender:"female", ...extra });
+  const entries = [
+    ...Array.from({length:52}, (_,i) => person("u"+i, "検証 " + i, "う" + i)),
+    person("a1", "赤木 検証", "あかぎてすと"), person("a2", "井上 検証", "ｲﾉｳｴﾃｽﾄ"),
+    person("k", "岸 検証", "ｶﾞﾝﾃｽﾄ"), person("p", "はしだ 検証", "ぱしだてすと"),
+    person("small", "綿 検証", "ヮタ"), person("kana-display", "カナ 検証"),
+    person("l1", "Ｂｅｔａ Sample", "べーた"), person("l2", "Émile Sample"),
+    person("o", "読未設定"), person("latin-not-prefix", "山本 Beta", "やまもと"),
+    person("off", "Ｂ非公開", "あひこうかい", { historical_roster_private:1 }),
+  ];
+  const list = PP.create({
+    kvGet: () => "初期文字の合成データ", getPlayers: () => entries, getTournaments: () => [], getPlayer: () => null
+  });
+  const names = (initial, query = {}) => list.listPlayers({ initial, sort:"kana", ...query }).items.map(p => p.name);
+  assert.deepEqual(names("あ"), ["赤木 検証"]);
+  assert.deepEqual(names("い"), ["井上 検証"]);
+  assert.deepEqual(new Set(names("か")), new Set(["カナ 検証","岸 検証"]));
+  assert.deepEqual(names("ﾊﾟ"), ["はしだ 検証"]);
+  assert.deepEqual(names("わ行"), ["綿 検証"]);
+  assert.deepEqual(names("ｂ"), ["Ｂｅｔａ Sample"]);
+  assert.deepEqual(names("E"), ["Émile Sample"]);
+  assert.deepEqual(names("other"), ["読未設定"]);
+  assert.deepEqual(names("B",{q:"検証所属",gender:"male"}), []);
+  assert.deepEqual(names("B",{q:"検証所属",gender:"female"}), ["Ｂｅｔａ Sample"]);
+  const page = list.listPlayers({initial:"あ行",page:2});
+  assert.equal(page.total,54);
+  assert.equal(page.items.length,4);
+  assert.equal(list.listPlayers({initial:"ふりがな全文"}).total, entries.length-1, "不明なフィルターは無視する");
+  assert.deepEqual(Object.keys(page.items[0]).sort(), PP.LIST_KEYS.slice().sort());
+  assert.ok(!JSON.stringify(page).includes("あかぎてすと"));
+});
+
 test("大会名と氏名・所属・かなを組み合わせて公開済みの出場選手だけを探す", () => {
   const matches = q => pp.listPlayers({ tournament: "２０２６年度 検証新人", ...q });
   assert.equal(matches({}).total, 4);

@@ -1449,6 +1449,28 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
   #searchBar .search-input, #searchBar select { font-size:16px; }
   #searchInput, #searchTournament { grid-column:1/-1; }
 }
+.pdb-initials { margin:0 0 16px; padding:0 0 14px; border-bottom:1px solid var(--tc-line,#d8d6d0); }
+.pdb-initial-head { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; margin:0 0 8px; }
+.pdb-initial-head h3 { margin:0; font-size:15px; letter-spacing:0; }
+.pdb-initial-actions { display:flex; flex-wrap:wrap; gap:4px; }
+.pdb-initials button { min-height:44px; padding:3px 8px; border:1px solid #7a808a; border-radius:4px;
+  font:inherit; font-size:15px; font-weight:700; letter-spacing:0; color:var(--st-navy,#14294a); background:#fff; cursor:pointer; }
+.pdb-initials button[aria-pressed="true"] { color:#fff; background:var(--st-navy,#14294a); border-color:var(--st-navy,#14294a); }
+.pdb-initials button:focus-visible { outline:3px solid #235a8d; outline-offset:1px; }
+@media(hover:hover){
+  .pdb-initials button[aria-pressed="false"]:hover { background:#edf2f7; }
+}
+.pdb-initial-grid { display:grid; gap:4px; max-width:48rem; grid-template-columns:repeat(10,minmax(0,1fr)); }
+.pdb-initial-grid.alpha { grid-template-columns:repeat(13,minmax(0,1fr)); }
+.pdb-initial-grid.letters { grid-template-columns:repeat(5,minmax(0,1fr)); max-width:25rem; margin-top:6px; }
+.pdb-initials [hidden] { display:none; }
+@media(max-width:700px){
+  .pdb-initial-grid { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .pdb-initial-grid.alpha { grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
+@media(max-width:360px){
+  .pdb-initial-grid.alpha { grid-template-columns:repeat(6,minmax(0,1fr)); }
+}
 </style>
 </head>
 <body class="menu-lite">
@@ -1539,6 +1561,22 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
    <h2><span class="crane"></span>選手名鑑</h2>
    <div id="searchStatus" class="s" role="status"></div>
  </div>
+ <section class="pdb-initials" id="playerInitials" aria-labelledby="initialHeading" hidden>
+   <div class="pdb-initial-head">
+     <h3 id="initialHeading">氏名の先頭</h3>
+     <div class="pdb-initial-actions" role="group" aria-label="先頭文字の種類">
+       <button type="button" id="initialKana" aria-pressed="true" aria-controls="initialRows">あいう</button>
+       <button type="button" id="initialLatin" aria-pressed="false" aria-controls="initialLatinLetters">ABC</button>
+     </div>
+     <div class="pdb-initial-actions">
+       <button type="button" id="initialAll" data-initial="" aria-pressed="true" aria-controls="playerList">すべて</button>
+       <button type="button" id="initialOther" data-initial="other" aria-pressed="false" aria-controls="playerList">その他</button>
+     </div>
+   </div>
+   <div class="pdb-initial-grid" id="initialRows" role="group" aria-label="五十音の行"></div>
+   <div class="pdb-initial-grid letters" id="initialKanaLetters" role="group" hidden></div>
+   <div class="pdb-initial-grid alpha" id="initialLatinLetters" role="group" aria-label="英字の先頭文字" hidden></div>
+ </section>
  <div id="playerList" class="player-list"></div>
  </div>
 
@@ -1639,6 +1677,7 @@ const V = {
  });
 
  // 検索入力
+ V.initPlayerInitials();
  const si = document.getElementById("searchInput");
  let timer;
  const scheduleSearch = () => {
@@ -2482,6 +2521,53 @@ const V = {
  },
 
  // ─── 選手検索 ────────────────────────────────
+ initPlayerInitials() {
+ const root = document.getElementById("playerInitials");
+ const rows = document.getElementById("initialRows");
+ const letters = document.getElementById("initialKanaLetters");
+ const latinLetters = document.getElementById("initialLatinLetters");
+ const kanaButton = document.getElementById("initialKana");
+ const latinButton = document.getElementById("initialLatin");
+ const setInitial = (initial) => {
+   root.querySelectorAll("[data-initial]").forEach(button =>
+     button.setAttribute("aria-pressed", String(button.dataset.initial === initial)));
+   if (initial === (V.playerInitial || "")) return;
+   V.playerInitial = initial;
+   V.doSearch();
+ };
+ const button = (value, label, action) => h("button", {type:"button", dataset:{initial:value},
+   "aria-pressed":"false", "aria-controls":"playerList", "aria-label":label, onClick:action}, value);
+ const closeLetters = () => { letters.hidden = true; letters.replaceChildren(); };
+ const changeMode = (kana) => {
+   if (rows.hidden === !kana) return;
+   rows.hidden = !kana;
+   latinLetters.hidden = kana;
+   closeLetters();
+   kanaButton.setAttribute("aria-pressed", String(kana));
+   latinButton.setAttribute("aria-pressed", String(!kana));
+   setInitial("");
+ };
+ for (const chars of ["あいうえお","かきくけこ","さしすせそ","たちつてと","なにぬねの","はひふへほ","まみむめも","やゆよ","らりるれろ","わをん"]) {
+   const row = chars[0] + "行";
+   const control = button(row, row, () => {
+     letters.setAttribute("aria-label", row + "の先頭文字");
+     letters.replaceChildren(...[...chars].map(c => button(c, c + "で始まる氏名", () => setInitial(c))));
+     letters.hidden = false;
+     setInitial(row);
+   });
+   control.setAttribute("aria-controls", "initialKanaLetters playerList");
+   rows.appendChild(control);
+ }
+ for (const c of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+   latinLetters.appendChild(button(c, c + "で始まる氏名", () => setInitial(c)));
+ }
+ kanaButton.addEventListener("click", () => changeMode(true));
+ latinButton.addEventListener("click", () => changeMode(false));
+ document.getElementById("initialAll").addEventListener("click", () => { closeLetters(); setInitial(""); });
+ document.getElementById("initialOther").addEventListener("click", () => { closeLetters(); setInitial("other"); });
+ root.hidden = false;
+ },
+
  searchParams() {
  const q = document.getElementById("searchInput").value.trim();
  const g = document.getElementById("searchGender").value;
@@ -2489,6 +2575,7 @@ const V = {
  const mode = V.groupMode || "furigana";
  const sort = { furigana: "kana", team: "school", branch: "branch", gender: "gender", category: "category" }[mode] || "kana";
  const params = { sort };
+ if (V.playerInitial) params.initial = V.playerInitial;
  if (q) params.q = q;
  const tournament = document.getElementById("searchTournament").value.trim();
  if (tournament) params.tournament = tournament;
@@ -2505,9 +2592,11 @@ const V = {
  const page = more ? pub.page + 1 : 1;
  params.page = page;
  const seq = ++pub.seq;
+ document.getElementById("playerList").setAttribute("aria-busy", "true");
  if (!more) { pub.loading = true; }
  const r = await V._pubGet("players", params);
  if (seq !== pub.seq) return;   // 新しい検索が始まっていたら、古い結果は捨てる
+ document.getElementById("playerList").setAttribute("aria-busy", "false");
  pub.loading = false;
  if (!r.ok || !r.json || r.json.error) {
    pub.error = r.status === 404 ? "closed" : r.status === 429 ? "busy" : "fail";
@@ -2576,6 +2665,7 @@ const V = {
  if (status) status.textContent = "";
  const pub = V.pub || {};
  const players = V.state.players;
+ document.getElementById("playerInitials").hidden = pub.error === "closed";
  const note = (text) => { list.style.display = "grid"; list.appendChild(h("div", { className: "empty-state", style: { gridColumn: "1/-1" } }, text)); };
  if (pub.error && !players.length) {
    // 公開前(404)は「準備中」。選手の情報は一切出さない
@@ -2594,7 +2684,8 @@ const V = {
  const g = (document.getElementById("searchGender") || {}).value;
  const c = (document.getElementById("searchCat") || {}).value;
  const tournament = document.getElementById("searchTournament").value.trim();
- const filtered = !!q || !!tournament || (g && g !== "all") || (c && c !== "all");
+ const initial = V.playerInitial || "";
+ const filtered = !!initial || !!q || !!tournament || (g && g !== "all") || (c && c !== "all");
  const counts = pub.counts || { male: 0, female: 0 };
 
  if (status) status.textContent = (filtered ? "検索結果 " : "登録選手 ") + pub.total + "名　" +
@@ -2647,7 +2738,7 @@ const V = {
 
  // グループ化(サーバーが並べた順に、見出しごとにまとめる。「もっと見る」で続きが同じ見出しにつながる)
  const keyOf = {
-   furigana: p => p.kana_row || "他",
+   furigana: p => /^[A-Z]$/.test(initial) ? initial : p.kana_row || "他",
    team: p => (p.team || "").trim() || "（所属なし）",
    branch: p => (p.branch || "").trim() || "（支部なし）",
    gender: p => (p.gender === "female" ? "女子" : p.gender === "male" ? "男子" : "（不明）"),
@@ -2657,7 +2748,7 @@ const V = {
  players.forEach(p => { const k = keyOf(p); if (!idx.has(k)) { idx.set(k, groups.length); groups.push({ label: k, players: [] }); } groups[idx.get(k)].players.push(p); });
  if (V.groupMode === "branch") groups.forEach(grp => { const bc = TT.branchColor(grp.label); grp.accent = bc.fg; grp.badgeBg = bc.bg; grp.badgeFg = bc.fg; });
  const complete = pub.page >= pub.pages;
- if (!V._pubOpen) { V._pubOpen = new Set(); (q || tournament ? groups : groups.slice(0, 1)).forEach(grp => V._pubOpen.add(grp.label)); }
+ if (!V._pubOpen) { V._pubOpen = new Set(); (initial || q || tournament ? groups : groups.slice(0, 1)).forEach(grp => V._pubOpen.add(grp.label)); }
  groups.forEach((grp) => {
    const acc = h("div", { className: "pdb-acc" + (V._pubOpen.has(grp.label) ? " open" : "") });
    const head = h("button", { type: "button", className: "pdb-acc-head", "aria-expanded": String(V._pubOpen.has(grp.label)),
