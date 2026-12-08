@@ -2484,6 +2484,15 @@ app.post("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireSame
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会は非公開にしてから訂正してください"});
   const data=req.body || {};
   if (data.bulk_identity) return saveHistoricalBulkIdentity(req,res,data,req.params.matchId);
+  if (Object.hasOwn(data,"match_identity")) {
+    const result=historicalReviewStore().saveMatchIdentity(req.params.id,String(data.event || ""),
+      req.params.matchId,data,ownerAuditCode(req),db.recordOp);
+    if (!result.error && data.preview!==true) {
+      publicPlayers._reset();
+      auditOwner(req,"historical_match_identity",req.params.id);
+    }
+    return res.status(result.error?400:200).json(result);
+  }
   const result=db.saveHistoricalMatchReview(req.params.id,String(data.event || ""),req.params.matchId,data,ownerAuditCode(req));
   if (!result.error && data.preview!==true) {
     publicPlayers._reset();

@@ -132,6 +132,57 @@ test("出場枠台帳がなくても、登録済みダブルスの4人を元の�
   assert.match(store.saveMatchReview("test-cup",event,"saved-no-roster",{...data,preview:true},"owner").error,/変更する選手ID/);
 });
 
+test("原本出場枠のある登録済みダブルスを4人同時に照合し、一括照合の判定・勝敗・公開状態は変えない",()=>{
+  const t=db.createTournament({name:"個別照合の検証大会",date:"2026-07-25"});
+  const event="男子ダブルス";
+  const people=["合成 実甲","合成 実乙","合成 実丙","合成 実丁"]
+    .map((name,i)=>db.createPlayer({name,team:i===3?"現所属":"原本所属"}));
+  const [w,wp,l,lp]=people;
+  const insert=sql.prepare(`INSERT INTO entrants(id,tournament_id,event,bracket_number,name,team,partner_name,partner_team,
+    player_id,partner_player_id,is_doubles) VALUES(?,?,?, ?,?,'原本所属',?,'原本所属',?,?,1)`);
+  insert.run("identity-only-w",t.id,event,32,w.name,wp.name,w.id,null);
+  insert.run("identity-only-l",t.id,event,44,l.name,lp.name,null,null);
+  const win=w.name+"・"+wp.name,lose=l.name+"・"+lp.name;
+  const id="identity-only-match";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,player1_name,player2_name,player1_entrant_id,player2_entrant_id,winner_entrant_id,
+    winner_sets,loser_sets,sets_json,public_player_history)
+    VALUES(?,?,?,'1回戦',1,'completed','historical_pdf',?,?,'原本所属','原本所属',?,?,
+      'identity-only-l','identity-only-w','identity-only-w',3,0,'[[7,11],[8,11],[9,11]]',1)`)
+    .run(id,t.id,event,win,lose,lose,win);
+  const row=()=>sql.prepare("SELECT * FROM matches WHERE id=?").get(id);
+  const original=row();
+  const entrants=()=>sql.prepare("SELECT * FROM entrants WHERE tournament_id=? ORDER BY id").all(t.id);
+  const beforeEntrants=entrants();
+  assert.equal(store.getMatchReview(t.id,event,id).match_identity,true);
+  const bulk=(side,index,number)=>store.bulkIdentity(t.id,event,id,{bulk_identity:{side,index,number},preview:true},"owner");
+  assert.equal(bulk("winner",1,wp.player_no).matches,0,"他にID未照合のある公開戦績は一括保存しない");
+  assert.match(bulk("loser",1,lp.player_no).error,/所属が選手DBと一致しません/);
+  const fields={winner:[w.player_no,wp.player_no],loser:[l.player_no,lp.player_no]};
+  const run=(match_identity,options={})=>db.historicalReviewStore().saveMatchIdentity(t.id,event,id,
+    {match_identity,...options},"owner",db.recordOp);
+  assert.match(run({...fields,loser:[l.player_no]},{preview:true}).error,/4人/);
+  assert.match(run({...fields,winner:[lp.player_no,wp.player_no]},{preview:true}).error,/照合済み/);
+  assert.match(run({...fields,loser:[l.player_no,wp.player_no]},{preview:true}).error,/同じ選手ID/);
+  const preview=run(fields,{preview:true});
+  assert.equal(preview.after.loser.players[1].registered_team,"現所属");
+  assert.equal(preview.after.winner.slot,32);
+  assert.deepEqual(row(),original);
+  assert.match(run(fields,{token:preview.token,attested:false}).error,/確認/);
+  assert.match(run(fields,{token:"stale",attested:true}).error,/確認/);
+  const saved=run(fields,{token:preview.token,attested:true,winner_side:"loser",games:[5,4],public_player_history:0});
+  assert.equal(saved.linked_players,4);
+  const {review_at,review_by,...result}=row();
+  const {review_at:oldAt,review_by:oldBy,...before}=original;
+  assert.deepEqual(result,{...before,winner_id:w.id,loser_id:l.id,player1_id:l.id,player2_id:w.id,
+    historical_winner_partner_id:wp.id,historical_loser_partner_id:lp.id});
+  assert.deepEqual(entrants(),beforeEntrants);
+  assert.ok(people.every(p=>db.getPlayer(p.id).matches.some(m=>m.id===id && m.public_player_history===1)));
+  assert.match(run(fields,{token:preview.token,attested:true}).error,/照合済み/);
+  assert.equal(db.undoLastOp(t.id).action,"historical_match_link");
+  assert.deepEqual(row(),original);
+});
+
 test("勝者訂正は確認した関連回戦だけを保留し、再確認から戻せる",()=>{
   const event="検証シングルス勝ち上がり訂正";
   const [a,b,c,d,e]=["架空甲","架空乙","架空丙","架空丁","架空戊"].map(name=>db.createPlayer({name,team:"検証所属"}));

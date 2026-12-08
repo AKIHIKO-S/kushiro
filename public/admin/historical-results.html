@@ -257,7 +257,7 @@
         <h3>保存内容</h3>
         <div class="two" id="savedReviewComparison"></div>
         <p id="savedReviewSummary"></p><ul id="savedReviewHolds"></ul>
-        <label class="create-player"><input type="checkbox" id="savedReviewAttest">原本と照合・訂正後の内容を確認しました</label>
+        <label class="create-player"><input type="checkbox" id="savedReviewAttest"><span id="savedReviewAttestLabel">原本と照合・訂正後の内容を確認しました</span></label>
       </div>
       <p id="savedReviewStatus" role="alert"></p>
       <div class="preview-actions"><button class="quiet" type="button" id="savedReviewClose">閉じる</button>
@@ -652,7 +652,12 @@
       try {
         const info=await request(url+"?"+new URLSearchParams({event}));
         if (key!==savedReviewRequest || !dialog.open) return;
-        for(const id of ["savedReviewRoundField","savedReviewWinnerField","savedReviewPreview"]) $(id).hidden=!!info.bulk_only;
+        key.matchIdentity=!!info.match_identity;
+        for(const id of ["savedReviewRoundField","savedReviewWinnerField"]) $(id).hidden=!!info.bulk_only;
+        $("savedReviewPreview").hidden=!!info.bulk_only && !key.matchIdentity;
+        $("savedReviewPreview").textContent=key.matchIdentity?"4人の選手IDを確認":"変更内容を確認";
+        $("savedReviewCommit").textContent=key.matchIdentity?"4人の選手IDを保存":"この内容で保存";
+        $("savedReviewAttestLabel").textContent=key.matchIdentity?"原本と4人の選手IDを照合しました":"原本と照合・訂正後の内容を確認しました";
         $("savedReviewGames").hidden=!!(info.bulk_only || info.walkover);
         $("savedReviewRound").textContent=`登録時：${roundLabel(info.round) || "回戦未記録"} ／ ${savedGameLabel(info.games,info.walkover)}`;
         $("savedReviewWon").value=info.games?.[0] ?? "";
@@ -709,7 +714,7 @@
             const selectField=field("選手IDの候補",choose);
             const allow=()=>{
               number.readOnly=(!!p.number && !change.checked) || create.checked;
-              number.required=change.checked;
+              number.required=key.matchIdentity || change.checked;
               selectField.hidden=number.readOnly || choose.options.length<2;teamField.hidden=!change.checked;
               change.disabled=create.checked;create.disabled=change.checked;
               teamPick.hidden=!create.checked || sourceTeams.length<2;registerTeam.required=!teamPick.hidden;
@@ -743,7 +748,7 @@
         const targetFields=key.fields[targetSide] || Object.values(key.fields).flat();
         const firstPending=targetFields.find(f=>!f.number.value);
         const focusField=firstPending || (targetSide && targetFields[0]);
-        (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $(info.bulk_only?"savedReviewClose":"savedReviewPreview")).focus();
+        (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $($("savedReviewPreview").hidden?"savedReviewClose":"savedReviewPreview")).focus();
       } catch(e) { if(key===savedReviewRequest)$("savedReviewStatus").textContent=e.message; }
     }
     const savedGameLabel=(games,walkover)=>walkover ? "不戦勝" : games ? `ゲーム数 ${games.join("－")}` : "ゲーム数の記録なし";
@@ -754,7 +759,8 @@
       const person=p=>{
         const name=p.name || "氏名不明";
         if(p.new_profile) return `${name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）`;
-        const registered=p.matched_name && p.matched_name!==name ? `・登録名 ${p.matched_name}` : "";
+        const registered=[p.matched_name && p.matched_name!==name ? `登録名 ${p.matched_name}` : "",
+          p.registered_team && p.registered_team!==p.team ? `登録所属 ${p.registered_team}` : ""].filter(Boolean).map(s=>"・"+s).join("");
         return `${name}（${p.team || "所属なし"}・${p.number ? "ID "+p.number : "ID未照合"}${registered}）`;
       };
       const side=group=>`${group.slot===null ? "出場枠未特定" : "枠 "+group.slot} ／ ${group.players.map(person).join("、")}`;
@@ -798,9 +804,10 @@
       if($("savedReviewPreview").hidden || $("savedReviewPreview").disabled)return;
       const review=savedReviewRequest;
       const revision=review.revision;
-      const data={event,winner_side:$("savedReviewWinner").value,
+      const data=review.matchIdentity ? {event,match_identity:Object.fromEntries(savedSide.map(side=>
+        [side,review.fields[side].map(f=>f.number.value.trim())]))} : {event,winner_side:$("savedReviewWinner").value,
         round:$("savedReviewRoundChoice").value,sides:{},slots:{}};
-      for(const side of savedSide) {
+      if(!review.matchIdentity) for(const side of savedSide) {
         const slot=review.slots[side].value;
         if(slot) data.slots[side]=Number(slot);
         else data.sides[side]=review.fields[side].map(f=>({
@@ -844,7 +851,7 @@
         ledger=out.ledger;notifyHistoryChanged();$("savedReview").close();render();
         $("batchFilter").focus();
         const registered=out.created_players || [];
-        message(registered.length ? `新規登録して試合に紐づけました。 ${registered.map(p=>p.name+"（"+p.number+"）").join("、")}` :
+        message(out.linked_players ? "この試合に4人の選手IDを紐づけました。" : registered.length ? `新規登録して試合に紐づけました。 ${registered.map(p=>p.name+"（"+p.number+"）").join("、")}` :
           out.hold_count ? `保存しました。関連する${out.hold_count}試合を確認待ちに戻しました。` : "変更を保存しました。","ok");
       } catch(e) {
         if(e.code==="historical_identity_candidate")savedReviewReset();
