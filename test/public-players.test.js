@@ -127,7 +127,12 @@ test("名鑑の先頭文字: 読みと英字表示名からページ分け前に
   assert.deepEqual(names("E"), ["Émile Sample"]);
   assert.deepEqual(names("other"), ["読未設定"]);
   assert.deepEqual(names("B",{q:"検証所属",gender:"male"}), []);
-  assert.deepEqual(names("B",{q:"検証所属",gender:"female"}), ["Ｂｅｔａ Sample"]);
+  assert.deepEqual(new Set(names("B",{q:"Sample",gender:"female"})), new Set(["Ｂｅｔａ Sample","Émile Sample"]));
+  assert.deepEqual(names("A",{q:"赤木"}), ["赤木 検証"]);
+  assert.deepEqual(names("B",{q:"あかぎ"}), ["赤木 検証"]);
+  assert.deepEqual(names("あ行",{q:"Ｂ非公開"}), []);
+  assert.equal(list.listPlayers({initial:"B",q:"検証所属",sort:"gender"}).sort,"kana");
+  assert.equal(list.listPlayers({initial:"B",q:"　",sort:"gender"}).total,1);
   const page = list.listPlayers({initial:"あ行",page:2});
   assert.equal(page.total,54);
   assert.equal(page.items.length,4);
@@ -140,6 +145,7 @@ test("大会名と氏名・所属・かなを組み合わせて公開済みの�
   const matches = q => pp.listPlayers({ tournament: "２０２６年度 検証新人", ...q });
   assert.equal(matches({}).total, 4);
   assert.equal(matches({ q: "本 人太郎" }).total, 1);
+  assert.equal(matches({ initial:"B" }).total, 4, "大会名検索も先頭文字の選択に関係なく結果を返す");
   assert.equal(matches({ q: "ﾋﾐﾂ ﾌﾘｶﾞﾅ" }).total, 4);
   assert.equal(matches({ q: "該当なし" }).total, 0);
   db.updateTournament(T.id, { public_view_enabled: false });
