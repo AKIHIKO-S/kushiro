@@ -41,6 +41,7 @@
     const draft=new Map(), holds=new Set(), imageHints=new Map();
     let ledger, slots=new Map(), round="", pending, sending=false;
     const roundLabel=round=>ledger?.round_labels?.[round] || round;
+    const roundOrder=()=>ledger.round_options || fallbackOrder;
     const scan={url:"",level:1,image:null,points:[],state:null,cursor:null,sequence:0};
     const make=(tag,cls,text)=>{
       const node=document.createElement(tag);
@@ -133,6 +134,7 @@
       return row;
     }
     function downstream(c,number) {
+      const order=roundOrder();
       const rank=order.indexOf(c.round);
       const next=ledger.candidates.filter(n=>order.indexOf(n.round)>rank && [n.slot_a,n.slot_b].includes(number));
       next.sort((a,b)=>order.indexOf(a.round)-order.indexOf(b.round));
@@ -187,7 +189,7 @@
     }
     function render() {
       if(!ledger)return;
-      const order=ledger.round_options || fallbackOrder;
+      const order=roundOrder();
       const focus=document.activeElement?.dataset?.hbFocus;
       const found=[...new Set([...ledger.candidates,...ledger.matches].map(m=>m.round))];
       found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));
@@ -335,6 +337,7 @@
       if(!scan.image||!slots.has(first)||!slots.has(last)||last<=first||last-first>127){
         scanStatus("同じ列の先頭・末尾の枠番号を確認してください。");return;
       }
+      const order=roundOrder();
       const earliest=ledger.candidates.map(c=>c.round).sort((a,b)=>order.indexOf(a)-order.indexOf(b))[0];
       const startRound=order.indexOf(earliest)<=order.indexOf("1回戦");
       if(!startRound||round!==earliest){scanStatus("原本で枠が固定されている最初の回戦を対戦一覧で選んでください。");return;}
