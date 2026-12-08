@@ -60,7 +60,7 @@ test("各画面の実配信バイトと実行許可が一致し、静的配信�
 
 test("管理画面のCSPは合成大会の名簿・受付名簿・領収書の固定コードを許可する", async () => {
   const { directives } = await read("/admin");
-  for (const report of ["roster.html", "reception.html?layout=matrix", "receipt-print.html"]) {
+  for (const report of ["roster.html", "reception.html?layout=matrix", "reception.html?layout=table", "receipt-print.html"]) {
     const { html } = await read("/api/tournaments/" + tid + "/" + report);
     const blocks = scripts(html);
     assert.equal(blocks.length, 1);

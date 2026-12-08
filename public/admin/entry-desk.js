@@ -571,6 +571,8 @@
         h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().downloadAggregation(t) }, "集計表をExcelで保存"),
         h("button", { class: "ed-btn ed-btn--main", type: "button",
           onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/reception.html", "受付名簿_" + (t.name || "")) }, "名簿を印刷"),
+        h("button", { class: "ed-btn", type: "button",
+          onclick: () => app().downloadAuthedFile("/api/tournaments/" + t.id + "/reception.xlsx", "受付名簿_" + (t.name || "大会") + ".xlsx") }, "名簿をExcelで保存"),
         h("button", { class: "ed-btn ed-btn--main", type: "button",
           onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html", "領収書_" + (t.name || "")) }, "領収書を印刷")),
       h("div", { class: "ed-btns ed-btns--sub" },

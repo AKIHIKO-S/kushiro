@@ -86,6 +86,7 @@
  "GET /api/tournaments/:id/player-sync/plan",
  "GET /api/tournaments/:id/receipt-print.html",
  "GET /api/tournaments/:id/reception.html",
+ "GET /api/tournaments/:id/reception.xlsx",
  "GET /api/tournaments/:id/sheet-backup",
  "GET /api/tournaments/:id/submissions",
  "GET /api/used-events",

@@ -1698,7 +1698,7 @@ html body .toast { z-index: 100001; }
 <script src="/admin/session-guard.js?v=20261203h"></script>
 <script src="/admin/login-security.js?v=20261204a"></script>
 <script src="/shared/player-search.js"></script>
-<script src="/admin/entry-desk.js?v=20261207i"></script>
+<script src="/admin/entry-desk.js?v=20261209a"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -3353,6 +3353,7 @@ const A = {
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadApplicantsXlsx(t) }, "申込一覧をExcel"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadAggregation(t) }, "集計表をExcel"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, "受付名簿") }, "受付名簿を印刷"),
+ h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, `受付名簿_${t.name || "大会"}.xlsx`) }, "受付名簿をExcel"),
  )));
 
  // ─── 大会運営ガイド (5ステップの導線) #195 ───
@@ -5603,6 +5604,8 @@ const A = {
  title: "当日受付用。所属別の確定名簿・保存済み参加費・受付欄を印刷",
  onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, "受付名簿_"+(t.name||"")) },
  "受付名簿 (参加費付き)"),
+ h("button", { className: "btn btn-sm btn-ghost",
+ onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, `受付名簿_${t.name || "大会"}.xlsx`) }, "受付名簿をExcel"),
  h("button", { className: "btn btn-sm btn-ghost",
  onClick: () => A.openEntrantsTab(t.id) }, "詳細編集"),
  ),

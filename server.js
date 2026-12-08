@@ -2751,13 +2751,25 @@ app.get("/api/tournaments/:id/reception.html", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const entryOnly = currentAppMode() === "entry";
   const confirmed = entrants.filter(isConfirmedEntry);
-  // 申込集計モードは、印刷専用の組版(案2・番号欄つき・詰めて印刷)。大会運営モードは、参加料・領収印の欄がある従来の表のまま
-  // (?layout=matrix で新しい組版、?layout=old で従来の表を、モードに関わらず選べる)
+  // 申込集計は選手×種目・番号記入欄・参加費の表。旧マトリクスと大会運営用の表も明示指定で残す。
+  // ?layout=table / matrix / old はモードに関わらず選べる。
   const layout = String(req.query.layout || "");
+  if (layout === "table" || (entryOnly && !layout)) {
+    return res.send(require("./lib/reception-roster").buildReceptionRosterHTML(t, confirmed, { pack: req.query.break !== "team" }).html);
+  }
   if (layout === "matrix" || (entryOnly && layout !== "old")) {
     return res.send(require("./lib/reception-print").buildReceptionPrintHTML(t, confirmed, { pack: req.query.break !== "team" }).html);
   }
   res.send(buildReceptionHTML(t, confirmed, entryOnly));
+});
+
+app.get("/api/tournaments/:id/reception.xlsx", requireAdmin, (req, res) => {
+  const t = db.getTournament(req.params.id);
+  if (!t) return res.status(404).json({ error: "大会が見つかりません" });
+  const buffer = require("./lib/reception-roster").buildReceptionRosterWorkbook(t, db.getEntrants(t.id));
+  res.set({ "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "Content-Disposition": "attachment; filename=reception-roster.xlsx", "Cache-Control": "no-store",
+    "X-Robots-Tag": "noindex, nofollow" }).end(buffer);
 });
 
 // ── 領収書の印刷(申込集計モード) ── 印刷物を作るだけ。入金記録・発行履歴は保存しない。
