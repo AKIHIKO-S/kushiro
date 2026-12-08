@@ -1835,7 +1835,7 @@ const A = {
  // HttpOnlyセッションを先に復元する。管理キーはブラウザへ保存しない。
  let session = null;
  // 管理キーの入口はログイン画面に出さず、専用のアドレスでだけ開く(案内画面がハッシュを消す前に覚える)
- A.keyEntry = location.hash === "#kanri-key";
+ A.keyEntry = A.spectatorOnly || location.hash === "#kanri-key";
  try { session = await api.refreshSession(); } catch (e) {}
  // メールを送れないサーバー(オフライン版)は、認証コードを受け取れないので管理キーの画面を先に出す
  if (session?.key_login_first) A.keyEntry = true;
@@ -2265,7 +2265,7 @@ const A = {
 
  // ─── 設定モーダル ────────────────────────────────
  openLogin(inviteToken, message) {
- if (!inviteToken && A.keyEntry) return A.openKeyLogin(message);
+ if (A.spectatorOnly || (!inviteToken && A.keyEntry)) return A.openKeyLogin(message);
  const field = (label, attrs) => {
    const input = h("input", { className: "input", required: true, "aria-describedby": "adminLoginFeedback", ...attrs });
    return [input, h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: attrs.id }, label), input)];
@@ -2352,7 +2352,7 @@ const A = {
      h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginOperator" }, "操作担当コード（任意）"), operator),
      submit);
    modal = openModal("管理キーでログイン", h("div", { "data-login-form": "" }, form, feedback,
-     h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px", marginTop: "8px" },
+     A.spectatorOnly ? null : h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px", marginTop: "8px" },
        onClick: () => { modal.remove(); A.keyEntry = false; A.openLogin(); } }, "メールアドレスでログイン")), null, { trapFocus: true });
    key.focus();
    return modal;
