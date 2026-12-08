@@ -136,6 +136,7 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
     constructor(name, o = {}) { this.name = name; this.type = "text"; this.tagName = "INPUT"; this.value = ""; this.o = o; this.fired = 0; }
     getAttribute(k) { return this.o[k] == null ? null : this.o[k]; }
     setAttribute(k, v) { this.o[k] = v; }
+    removeAttribute(k) { delete this.o[k]; }
     closest() { return this.row || null; }
     dispatchEvent() { this.fired++; }
   }
@@ -150,6 +151,7 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
     body: { appendChild() {} }, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, getBoundingClientRect: () => ({}) }), activeElement: null };
   const sandbox = { document: doc, window: { addEventListener() {}, scrollX: 0, scrollY: 0 }, fetch: () => Promise.resolve({ ok: false, status: 500 }),
     SUBMIT_URL: "https://example.invalid/api/public/tournaments/T/submit-team-entry", Event: function () {}, setTimeout, clearTimeout,
+    ttBulkField: (el, key) => el.bulkFields[key],
     ttJoin: (el) => { const target = el.getAttribute("data-join"); const hid = all.find(e => e.name === target);
       if (hid) hid.value = all.filter(e => e.o["data-join"] === target).map(e => e.value).filter(Boolean).join(" "); } };
   vm.createContext(sandbox);
@@ -216,4 +218,20 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
   sandbox.TT_SUG.items = ["釧路中学校"];
   sandbox.ttSugPick(0);
   assert.strictEqual(tm.value, "釧路中学校");
+
+  // まとめ入力では、候補を選んだ側の読みと所属だけが入り、IDは転記まで保持される。
+  const bulkNames = [mk("", { "data-bulk-player": "" }), mk("", { "data-bulk-player": "" })];
+  for (const name of bulkNames) name.bulkFields = { furigana: mk(""), team: mk("") };
+  assert.strictEqual(sandbox.ttSugKind(bulkNames[1]), "player");
+  bulkNames[1].bulkFields.team.value = "希望する出場所属";
+  const candidate = { name: "合成 乙", furigana: "ごうせい おつ", team: "合成クラブ", player_id: "fixture" };
+  sandbox.TT_SUG.cur = { inp: bulkNames[1], kind: "player", bulk: true };
+  sandbox.TT_SUG.items = [candidate];
+  sandbox.ttSugPick(0);
+  assert.strictEqual(bulkNames[1].value, candidate.name);
+  assert.strictEqual(bulkNames[1].bulkFields.furigana.value, candidate.furigana);
+  assert.strictEqual(bulkNames[1].bulkFields.team.value, "希望する出場所属");
+  assert.strictEqual(bulkNames[1]._ttBulkPlayer, candidate);
+  assert.strictEqual(bulkNames[0].value, "");
+  assert.strictEqual(bulkNames[0].bulkFields.furigana.value, "");
 });
