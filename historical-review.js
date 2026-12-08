@@ -7,6 +7,7 @@ const ROUNDS = new Map([
   ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
 ]);
 const roundRank = row => ROUNDS.get(row.round) ?? row.round_order;
+const roundChoices = (view,event) => [...ROUNDS.keys()].filter(round=>round!=="予備戦" || view.hasOpeningRound(event));
 
 function statedWinnerSlots(source, includeLineHint = false) {
   const slots = [...source.matchAll(/(?:勝者(?:枠は|は枠)\s*(\d+)|枠\s*(\d+)\s*が(?:勝利|進出)|(?:^|[\s。／])勝者枠\s*(\d+)(?=[。 、,\s]|$))/gu)]
@@ -132,7 +133,7 @@ function createHistoricalReviewStore(dbPath, connection) {
   function registerStages(tid, event) {
     const view=historicalRoundView(sql,tid);
     const {base,block,shared}=view.eventInfo(event);
-    if (!block && !shared) return;
+    if (!block && !shared && !view.hasOpeningRound(event)) return;
     // 後から別ブロックを取り込んでも、同じ種目の保存済み回戦が揃うようにする。
     for (const row of candidateStages.all(tid)) {
       if (view.eventInfo(row.event).base!==base) continue;
@@ -365,7 +366,7 @@ function createHistoricalReviewStore(dbPath, connection) {
     const paired=isDoubles(m);
     return {id,round:m.round,review_state:m.review_state,public:!!m.public_player_history,bulk_only:!editable,
       games:gameScore(m.winner_sets,m.loser_sets),walkover:!!m.is_walkover,
-      rounds:editable ? [...ROUNDS.keys()] : [],
+      rounds:editable ? roundChoices(historicalRoundView(sql,tid),event) : [],
       slots:editable ? roster.map(s=>({slot:s.slot,absent:s.disposition==="absent",ready:slotReady(s,paired),
         players:slotPeople(s,paired).map(withNumber)})) : [],
       current_slots:Object.fromEntries(sides.map(side=>[side,originalSlot(roster,m,side)?.slot ?? null])),
@@ -556,7 +557,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       const parent=confirmed.find(row=>row.id===m.historical_advancement_from);
       const detach=outcome || (roundChanged && parent && roundRank(parent)<=here);
       const makeSide=(slot,people)=>({slot:slot?.slot ?? null,players:people.map(withNumber)});
-      const before={round:m.round,round_label:m.historical_round || view.roundLabel(event,m.round),
+      const before={round:m.round,round_label:view.match(m).round,
         games:gameScore(m.winner_sets,m.loser_sets),
         winner:makeSide(beforeSlots.winner,rolesOf(m,"winner")),loser:makeSide(beforeSlots.loser,rolesOf(m,"loser"))};
       const afterSide=side=>{
@@ -638,7 +639,7 @@ function createHistoricalReviewStore(dbPath, connection) {
     const slots = slotsFor.all(tid, event);
     const allMatches = matchesFor.all(tid, event);
     const view=historicalRoundView(sql,tid);
-    const presentation={event_label:view.eventInfo(event).label,
+    const presentation={event_label:view.eventInfo(event).label,round_options:roundChoices(view,event),
       round_labels:Object.fromEntries([...new Set([...ROUNDS.keys(),...allMatches.map(m=>m.round)])]
         .map(round=>[round,view.roundLabel(event,round)]))};
     const fullMatch = sql.prepare("SELECT * FROM matches WHERE id=?");

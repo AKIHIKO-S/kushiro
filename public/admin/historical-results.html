@@ -194,7 +194,7 @@
             <strong>入力中の対戦</strong>
             <dl><dt>回戦</dt><dd id="contextRound">未選択</dd><dt>勝者</dt><dd id="contextWinner">未選択</dd><dt>敗者</dt><dd id="contextLoser">未選択</dd></dl>
           </div>
-          <label id="roundField">回戦<select id="round" required><option value="">選択してください</option><option>決勝</option><option>準決勝</option><option>準々決勝</option><option>4回戦</option><option>3回戦</option><option>2回戦</option><option>1回戦</option><option>予備戦</option></select></label>
+          <label id="roundField">回戦<select id="round" required><option value="">選択してください</option></select></label>
           <div id="candidateDecision" class="hidden">
             <p id="selectedCandidate" class="sub"></p>
             <p id="advancedCandidate" class="sub hidden"></p>
@@ -454,7 +454,10 @@
     function render(identityFeedback = "") {
       $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event_label || ledger.event}`;
       batchView.setLedger(ledger);
-      for (const option of $("round").options) if(option.value) option.textContent=roundLabel(option.value);
+      const previousRound=$("round").value;
+      const rounds=ledger.round_options || roundPriority;
+      $("round").replaceChildren(new Option("選択してください",""), ...[...rounds].reverse().map(r=>new Option(roundLabel(r),r)));
+      if (rounds.includes(previousRound)) $("round").value=previousRound;
       for(const id of ["pendingList","entrySection","identitySection","slotNumberDetails"]) $(id).classList.toggle("hidden",!ledger.has_roster);
       $("sEntrants").textContent = ledger.summary.entrants;
       $("sMatches").textContent = ledger.summary.matches;
@@ -657,7 +660,7 @@
         const rounds=info.rounds.includes(info.round) ? info.rounds : [info.round,...info.rounds];
         for(const round of rounds) {
           const label=roundLabel(round);
-          $("savedReviewRoundChoice").add(new Option(!round ? "回戦未記録" : label===round ? round : `${label}（原本 ${round}）`,round));
+          $("savedReviewRoundChoice").add(new Option(label || "回戦未記録",round));
         }
         $("savedReviewRoundChoice").value=info.round;
         for (const side of savedSide) {

@@ -94,6 +94,46 @@ test("別種目・別大会・進行中の通常ブラケットにはブロッ�
   assert.equal(historicalRoundView(sql,four.id).roundLabel("男子シングルス Ａブロック","決勝"),"準々決勝");
 });
 
+test("旧予備戦が確認待ちにある種目だけ1回戦から振り直し、選手戦績と訂正画面に反映する",()=>{
+  const t=db.createTournament({name:"架空回戦大会",date:"2025-11-11",public_view_enabled:true});
+  const event="少年男子";
+  const roster=["検証 一","検証 二","検証 三"].map((name,i)=>({slot:i+1,name,team:"架空所属"}));
+  const old=store.seedRoster(t.id,event,roster,[
+    {round:"予備戦",slot_a:1,slot_b:2,source:"原本の対戦枠を確認"},
+    {round:"1回戦",slot_a:1,slot_b:3,source:"原本の対戦枠を確認"}
+  ]);
+  assert.deepEqual(old.candidates.map(c=>old.round_labels[c.round]),["1回戦","2回戦"]);
+  assert.equal(old.round_labels["4回戦"],"5回戦");
+  assert.equal(old.round_labels["準々決勝"],"準々決勝");
+  assert.equal(old.round_labels["決勝"],"決勝");
+  const person=db.createPlayer({name:"検証 回戦表示",team:"架空倶楽部"});
+  const result=insert(t,event,"1回戦",1,person);
+  const other=insert(t,"少年女子","1回戦",1,person);
+  sql.prepare("UPDATE matches SET historical_event=event,historical_round=round WHERE id=?").run(result.id);
+  const history=db.getPlayer(person.id).matches;
+  assert.equal(history.find(r=>r.id===result.id).round,"2回戦");
+  assert.equal(history.find(r=>r.id===other.id).round,"1回戦");
+  assert.equal(history.find(r=>r.id===result.id).source_round,"1回戦");
+  const publicView=create(db);
+  const pid=publicView.listPlayers({q:person.name}).items[0].pid;
+  assert.equal(publicView.playerPage(pid).tournaments.find(x=>x.event===event).rows[0].round,"2回戦");
+  assert.ok(store.getMatchReview(t.id,event,result.id).rounds.includes("予備戦"),"旧原本の選択値は維持する");
+  assert.ok(!store.getLedger(t.id,"少年女子").round_options.includes("予備戦"));
+  assert.equal(sql.prepare("SELECT round FROM matches WHERE id=?").get(result.id).round,"1回戦");
+  assert.equal(sql.prepare("SELECT historical_round FROM historical_review_candidates WHERE tournament_id=? AND candidate_no=1").get(t.id).historical_round,"1回戦");
+});
+
+test("候補台帳にない保存済み旧予備戦も改称し、隣のブロックは繰り上げない",()=>{
+  const t=fixture("AB"),a="男子シングルス Aブロック",b="男子シングルス Bブロック";
+  const opening=insert(t,a,"予備戦",0,null);
+  const view=historicalRoundView(sql,t.id);
+  assert.equal(view.match(opening).round,"1回戦");
+  assert.deepEqual(view.match(view.match(opening)),view.match(opening));
+  assert.equal(view.roundLabel(a,"2回戦"),"3回戦");
+  assert.equal(view.roundLabel(b,"2回戦"),"2回戦");
+  assert.equal(view.roundLabel(a,"決勝"),"準決勝");
+});
+
 test("原本の取込・単件登録・一括登録で大会全体の種目と回戦をDBに保存する",()=>{
   const t=db.createTournament({name:"架空PDF",date:"2025-09-10"});
   const people=["検証 甲","検証 乙","検証 丙","検証 丁","検証 戊","検証 己","検証 庚","検証 辛"]
