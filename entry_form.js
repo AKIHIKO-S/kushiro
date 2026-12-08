@@ -3833,7 +3833,12 @@ function buildEntryLandingHTML(tournaments) {
 // ─────────────────────────────────────────────────────────────
 // 申込者本人の閲覧ページ。申込番号はURLに含めず、同一オリジンでHttpOnlyセッションへ交換する。
 // ─────────────────────────────────────────────────────────────
-function buildApplicantStatusHTML() {
+function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
+  const recoveryTournamentField = tournamentId
+    ? '<input type="hidden" name="tournament_id" value="' + escapeHtml(tournamentId) + '">'
+    : '<label for="recoveryTournament">大会</label><select name="tournament_id" id="recoveryTournament" required>' +
+      '<option value="">大会を選択</option>' + openTournaments.map(t =>
+        '<option value="' + escapeHtml(t.id) + '">' + escapeHtml([t.name, t.date].filter(Boolean).join(" / ")) + '</option>').join("") + '</select>';
   return `<!doctype html>
 <html lang="ja">
 <head>
@@ -3930,6 +3935,15 @@ function buildApplicantStatusHTML() {
   .lookup input,.mbox .fld input{border:var(--st-hair);border-radius:var(--st-radius);background:var(--st-white);font-family:var(--st-num);}
   #tokenInput{text-transform:uppercase;}
   .lookup input:focus,.mbox .fld input:focus{outline:none;border-color:var(--st-navy);box-shadow:0 0 0 3px rgba(30,95,168,.18);}
+  .entry-recovery{margin-top:16px;border-top:var(--st-hair);padding-top:4px;}
+  .entry-recovery summary{cursor:pointer;min-height:var(--st-tap);padding:10px 0;color:var(--st-navy);font-weight:700;}
+  .entry-recovery form{display:grid;gap:6px;max-width:460px;}
+  .entry-recovery input:not([type="hidden"]),.entry-recovery select{width:100%;min-height:var(--st-tap);min-width:0;
+    border:var(--st-hair);border-radius:var(--st-radius);padding:8px 12px;background:var(--st-white);color:var(--st-ink);font:inherit;}
+  .entry-recovery .btn{margin-top:6px;justify-self:start;}
+  #recoveryFeedback{margin:8px 0 0;overflow-wrap:anywhere;}
+  #recoveryFeedback:empty{display:none;}
+  #recoveryFeedback.is-error{color:var(--err);}
   .btn{background:var(--st-navy);border-radius:var(--st-radius);min-height:var(--st-tap);}
   .btn:hover{background:var(--st-navy-d);}
   .btn.ghost{background:var(--st-white);color:var(--st-navy);border:var(--st-hair);}
@@ -4009,6 +4023,19 @@ function buildApplicantStatusHTML() {
         placeholder="例: ABCDEFGHJKMN" aria-describedby="tokenHelp" />
       <button class="btn" type="submit">申込内容を表示</button>
     </form>
+    <details class="entry-recovery">
+      <summary>申込番号を忘れた方</summary>
+      <p class="sub" id="recoveryHelp">申込に登録したメールアドレスと団体名を入力してください。登録済みのメールアドレスに申込番号をお送りします。${tournamentId ? "" : "受付終了した大会は、大会別の確認・修正リンクからお手続きください。"}</p>
+      <form id="recoveryForm" method="post" action="/api/auth/applicant/recover" aria-describedby="recoveryHelp">
+        ${recoveryTournamentField}
+        <label for="recoveryEmail">登録したメールアドレス</label>
+        <input type="email" id="recoveryEmail" name="email" autocomplete="email" maxlength="200" required>
+        <label for="recoveryTeam">登録した団体名</label>
+        <input type="text" id="recoveryTeam" name="team_name" autocomplete="organization" maxlength="200" required>
+        <button class="btn ghost" type="submit">申込番号をメールで送る</button>
+      </form>
+      <p id="recoveryFeedback" role="status"></p>
+    </details>
   </div>
 
   <div id="msg" role="alert"></div>
@@ -4323,6 +4350,26 @@ function buildApplicantStatusHTML() {
 
   document.getElementById("lookupForm").addEventListener("submit",function(e){
     e.preventDefault();lookup(document.getElementById("tokenInput").value);
+  });
+  var recoveryForm=document.getElementById("recoveryForm");
+  recoveryForm.addEventListener("submit",async function(e){
+    e.preventDefault();
+    var button=recoveryForm.querySelector("button"), feedback=document.getElementById("recoveryFeedback");
+    if(button.disabled)return;
+    button.disabled=true;
+    feedback.classList.remove("is-error");
+    feedback.textContent="再発行を受け付けています。";
+    try {
+      var response=await fetch(recoveryForm.action,{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(Object.fromEntries(new FormData(recoveryForm)))});
+      var data=await response.json();
+      feedback.classList.toggle("is-error",!response.ok);
+      feedback.textContent=response.ok?data.message:data.error || "再発行できませんでした。時間をおいてお試しください。";
+      if(response.ok)recoveryForm.reset();
+    } catch(e) {
+      feedback.classList.add("is-error");
+      feedback.textContent="通信できませんでした。時間をおいてお試しください。";
+    } finally {button.disabled=false;}
   });
 </script>
 </body>

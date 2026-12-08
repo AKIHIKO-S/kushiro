@@ -12355,6 +12355,38 @@ function findSameApplicantSubmission(tournamentId, teamName, contactName) {
   return null;
 }
 
+// 申込番号の平文は復元できない。同じ申込へ戻れる番号を追加し、メールの宛先は登録値を使う。
+function issueApplicantRecoveryNumbers(tournamentId, teamName, email) {
+  const teamKey = _teamKey(teamName);
+  return sqlite.transaction(() => {
+    const tournament = sqlite.prepare("SELECT id,name FROM tournaments WHERE id=?").get(tournamentId);
+    if (!tournament) return [];
+    const matches = sqlite.prepare(`SELECT id, team_name, contact_email, created_at FROM entry_submissions
+      WHERE tournament_id=? AND lower(trim(contact_email))=? AND token_hash<>''
+      ORDER BY created_at DESC, id`).all(tournamentId, email);
+    const deliveries = new Map();
+    for (const row of matches) {
+      if (_teamKey(row.team_name) !== teamKey) continue;
+      const to = row.contact_email.trim();
+      if (!deliveries.has(to)) deliveries.set(to, { to, tournament, numbers: [] });
+      let token, hash;
+      do {
+        token = _genApplicantToken();
+        hash = _hashToken(token);
+      } while (submissionStmts.getByTokenHash.get(hash) || !submissionStmts.addToken.run(hash, row.id).changes);
+      deliveries.get(to).numbers.push({ token, created_at: row.created_at });
+    }
+    return [...deliveries.values()];
+  }).immediate();
+}
+
+function revokeApplicantRecoveryNumbers(numbers) {
+  const remove = sqlite.prepare("DELETE FROM submission_tokens WHERE token_hash=?");
+  sqlite.transaction(() => {
+    for (const { token } of numbers) remove.run(_hashToken(token));
+  })();
+}
+
 // 同じ大会・同じ種目に、この名前の選手が既に申込まれているか(取り消し・却下は除く)。
 // 申込フォームの入力中の警告用。返すのは有無だけ(団体名・人数・申込番号は出さない)。
 // excludeSubmissionId: 自分の申込を直している最中は、その申込の出場を数えない。
@@ -16656,6 +16688,7 @@ module.exports = {
   setEntrantStatus, setEntrantSeed, setEntrantEntryRound, suggestSeeds,
   // Phase4: 申込者本人の閲覧トークン + データ品質
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
+  issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
   historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview,

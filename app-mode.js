@@ -20,6 +20,7 @@ const ENTRY_MODE_API = [
   // 認証(監督・選手・審判の入口は閉じる)と本体の保守
   [/^\/api\/auth\/session$/],
   [/^\/api\/auth\/(admin|owner|applicant)\/session$/],
+  [/^\/api\/auth\/applicant\/recover$/, ["POST"]],
   [/^\/api\/auth\/admin\/register$/, ["POST"]],
   [/^\/api\/admin\/notifications$/, ["GET", "HEAD"]],
   [/^\/api\/auth\/admin\/(password|password-reset|activate)$/, ["POST"]],

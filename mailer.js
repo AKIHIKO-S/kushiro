@@ -597,6 +597,20 @@ async function sendOperatorReset(to, link) {
   if (!info.accepted?.length) throw new Error("再設定メールを受け付けませんでした");
 }
 
+async function sendApplicantRecovery({ to, tournament, numbers, link }) {
+  if (!isEnabled() || !validRecipient(to)) return false;
+  const lines = numbers.map(({ token, created_at }) =>
+    "申込番号 " + token + (numbers.length > 1 && created_at ? "（受付日時 " + created_at + "）" : ""));
+  const info = await bulkTransporter().sendMail({
+    from: SMTP_FROM || SMTP_USER, to,
+    subject: "KTTA Platform | 申込番号の再発行",
+    text: [tournament.name, "", ...lines, "",
+      "大会の「申込内容の確認」で、この申込番号を入力してください。",
+      link, "", "心当たりがない場合は、このメールを破棄してください。"].join("\n"),
+  });
+  return !!info.accepted?.length;
+}
+
 module.exports = {
   isEnabled,
   validRecipient,
@@ -604,6 +618,7 @@ module.exports = {
   sendOperatorReset,
   sendOperatorLoginCode,
   sendOperatorRegistrationNotice,
+  sendApplicantRecovery,
   sendConfirmationEmail,
   sendAdminNotification,
   sendEntryChangeNotification,

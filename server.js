@@ -1237,6 +1237,42 @@ app.post("/api/auth/applicant/session", applicantLookupRateLimit, (req, res) => 
   createBrowserSession(req, res, "applicant", source.id, { tournament_id: source.tournament_id }, 60 * 60 * 24 * 14);
   res.json({ ok: true, tournament: sub.tournament });
 });
+
+const applicantRecoveryIpLimit = rateLimit({ windowMs: 15 * 60_000, max: 8 });
+const applicantRecoveryEmailLimit = rateLimit({ windowMs: 60 * 60_000, max: 3, keyFor: req =>
+  crypto.createHash("sha256").update(normalizeEmail(req.body?.email).slice(0, 200)).digest("hex") });
+app.post("/api/auth/applicant/recover", requireSameOrigin, applicantRecoveryIpLimit, (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  const { tournament_id: id, team_name: team, email: address } = req.body || {};
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    return res.status(400).json({ error: "大会をご確認ください。" });
+  }
+  if (typeof team !== "string" || !team.trim() || team.length > 200 ||
+      typeof address !== "string" || !mailer.validRecipient(address)) {
+    return res.status(400).json({ error: "登録した団体名とメールアドレスをご確認ください。" });
+  }
+  next();
+}, applicantRecoveryEmailLimit, (req, res) => {
+  if (!mailer.isEnabled()) return res.status(503).json({ error: "現在、再発行メールを送信できません。大会事務局へお問い合わせください。" });
+  const { tournament_id: id, team_name: team, email } = req.body;
+  // 照合前に同じ応答を返し、申込の有無・件数・再発行番号を画面に出さない。
+  res.status(202).json({ ok: true, message: "登録情報と一致した場合、申込番号をメールでお送りします。届かない場合は迷惑メールフォルダーを確認し、大会事務局へお問い合わせください。" });
+  setImmediate(async () => {
+    try {
+      const deliveries = db.issueApplicantRecoveryNumbers(id, team, normalizeEmail(email));
+      const base = configuredLinkBase();
+      const link = base ? new URL("/entry/status?tournament=" + encodeURIComponent(id), base).href : "";
+      for (const delivery of deliveries) {
+        let sent = false;
+        try { sent = await mailer.sendApplicantRecovery({ ...delivery, link }); }
+        catch (_) { /* SMTPエラーに含まれ得るメールアドレスを記録しない。 */ }
+        if (!sent) db.revokeApplicantRecoveryNumbers(delivery.numbers);
+      }
+    } catch (_) {
+      console.error("[entry recovery] 申込番号の再発行処理を完了できませんでした");
+    }
+  });
+});
 app.post("/api/auth/player/session", rateLimit({ windowMs: 60000, max: 10, message: "試行回数が多すぎます。しばらく待ってください。" }), (req, res) => {
   const player = db.verifyPlayerAccessCode((req.body || {}).player_id, (req.body || {}).code);
   if (!player) return res.status(401).json({ error: "選手番号または本人確認コードが正しくありません" });
@@ -5880,7 +5916,9 @@ app.get("/entry/status", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   // PII を表示するため第三者埋込を許さない(X-Frame-Options:SAMEORIGIN はミドルウェアが付与)。
-  res.send(entryForm.buildApplicantStatusHTML());
+  const id = String(req.query.tournament || "");
+  const tournamentId = /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : "";
+  res.send(entryForm.buildApplicantStatusHTML(tournamentId, tournamentId ? [] : db.getOpenTournaments()));
 });
 
 // ── 公開申込フォーム /entry/:id ───────────────────────
