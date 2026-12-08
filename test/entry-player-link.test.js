@@ -34,6 +34,27 @@ test('シングルスとダブルス両名の手動IDは保存・再照合でも
   assert.equal(JSON.parse(db.getEntrant(d.id).player_match).p2.status, 'linked');
 });
 
+test('空白のない氏名と全角空白の氏名は候補に一致し、本人確認済みの表記だけ台帳にそろえる', () => {
+  const t = tournament();
+  const date = t.date || '2099-05-04';
+  for (const name of ['合成甲', '合成 甲', '合成　甲']) {
+    assert.equal(db.suggestPlayers(name, a.team, 5, { exactName: true, entryDate: date })[0].player_id, a.id);
+  }
+  assert.equal(db.suggestPlayers('合成', a.team, 5, { exactName: true, entryDate: date }).length, 0);
+  const entry = db.createTeamEntry(t.id, form([
+    { ...single(), name: '合成甲', player_id: null, furigana: a.furigana },
+    { ...pair(), name1: '合成　甲', name2: '合成乙' },
+  ]), '', { confirm_player_links: true });
+  assert.ok(entry.ok, entry.error);
+  db.rematchTournamentPlayers(t.id);
+  const [unconfirmed, confirmed] = entry.entrant_ids.map(id => db.getEntrant(id));
+  assert.equal(unconfirmed.player_id, null);
+  assert.equal(JSON.parse(unconfirmed.player_match).p1.status, 'review');
+  assert.equal(confirmed.name, a.name);
+  assert.equal(confirmed.partner_name, b.name);
+  assert.equal(confirmed.partner_player_id, b.id);
+});
+
 test('明示IDの氏名・所属の不一致と未知IDは申込全体を保存前に拒否する', () => {
   for (const bad of [{ name: '合成 別人' }, { team: b.team }, { team: '' }, { player_id: 'unknown' }, { player_id: {} }]) {
     const t = tournament();

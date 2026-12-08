@@ -65,6 +65,8 @@ test("申込保存・集計とメールを分離し、失敗した運営通知�
     assert.match(message.text, /Mail：kushirotta@gmail\.com\nURL：https:\/\/www\.kushirotta\.jp\//);
   }
   const applicant = mail.find(m => m.to.address);
+  assert.match(applicant.text, /参加者別の徴収額（参考）[\s\S]*検証 選手（架空クラブ）  ¥500/);
+  assert.match(applicant.html, /参加者別の徴収額（参考）[\s\S]*検証 選手（架空クラブ）[\s\S]*¥500/);
   assert.match(applicant.html, /href="mailto:kushirotta@gmail\.com"/);
   assert.match(applicant.html, /href="https:\/\/forms\.gle\/CSP5RwciRL7GFALM6"/);
   const mailCode = applicant.text.match(/申込番号: ([A-Z0-9-]+)/)[1];

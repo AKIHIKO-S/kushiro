@@ -1623,7 +1623,8 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
         return res.status(400).json({ error: "連絡先メールアドレスを正しく入力してください。" });
       }
       const r = db.createTeamEntry(req.params.id, { ...payload, source: "form" }, opId,
-        { enforce: true, explicit_additions: true, queue_mail: true, reject_registered: true, reject_same_applicant: true });
+        { enforce: true, explicit_additions: true, queue_mail: true, reject_registered: true, reject_same_applicant: true,
+          confirm_player_links: true });
 
       // Platformで成立していない受付はシートへ送らない。
       if (r.error) {
@@ -6014,6 +6015,7 @@ app.post("/api/public/tournaments/:id/entry-template/read",
       const out = await readPublicEntry(buf, { events: _templateEvents(tournament),
         fieldConfig: db.resolveFieldConfig(tournament) });
       if (out.error) return res.status(out.busy ? 503 : 400).json({ error: out.error });
+      if (tournament.entry_suggest_players) addWorkbookPlayerCandidates(req, out, tournament);
       res.setHeader("Cache-Control", "no-store");
       res.json(out);
     } catch (e) {
@@ -6062,15 +6064,49 @@ setInterval(() => {   // 古い記録を掃除(メモリを増やし続けない
 }, 10 * 60 * 1000).unref();
 const suggestTicketRateLimit = rateLimit({ windowMs: 60000, max: 10 });
 const suggestRateLimit = rateLimit({ windowMs: 60000, max: 60 });
+function takeSuggestBudget(req, count = 1) {
+  const day = new Date().toISOString().slice(0, 10) + "|" + clientIp(req);
+  const used = (_suggestDaily.get(day) || 0) + count;
+  if (used > SUGGEST_DAILY_MAX) return false;
+  _suggestDaily.set(day, used);
+  return true;
+}
+function addWorkbookPlayerCandidates(req, workbook, tournament) {
+  if (!useSuggestTicket(req.get("X-Suggest-Ticket"), tournament.id)) {
+    workbook.warnings.push("氏名の候補を確認できませんでした。入力欄の「候補を確認」をお使いください。");
+    return;
+  }
+  const cache = new Map();
+  let limited = false;
+  const lookup = (person, fallbackTeam) => {
+    const name = String(person.name || "").slice(0, 40).replace(/\s+/g, "");
+    if ([...name].length < 2) return [];
+    const team = String(person.team || fallbackTeam || "").slice(0, 60);
+    const key = JSON.stringify([name, team]);
+    if (!cache.has(key)) {
+      if (cache.size >= SUGGEST_TICKET_MAX_USE || !takeSuggestBudget(req)) { limited = true; return []; }
+      cache.set(key, db.suggestPlayers(name, team, 5, { exactName: true, entryDate: tournament.date || "" }));
+    }
+    return cache.get(key);
+  };
+  for (const event of workbook.events) {
+    for (const row of event.rows) {
+      if (event.type === "team") {
+        row.memberCandidates = row.members.map(name => lookup({ name }, row.team_name || workbook.contact.team_name));
+      } else {
+        const people = event.type === "doubles" ? [row.p1, row.p2] : [row];
+        for (const person of people) person.candidates = lookup(person, "");
+      }
+    }
+  }
+  if (limited) workbook.warnings.push("一部の氏名は候補の確認上限に達しました。入力欄で個別にご確認ください。");
+}
 function suggestGuard(req, res, next) {
   const origin = req.get("Origin");
   if (origin && origin !== appOriginOf(req) && !CORS_ALLOW_ORIGINS.has(origin)) {
     return res.status(403).json({ error: "許可されていない送信元です" });
   }
-  const day = new Date().toISOString().slice(0, 10) + "|" + clientIp(req);
-  const used = (_suggestDaily.get(day) || 0) + 1;
-  _suggestDaily.set(day, used);
-  if (used > SUGGEST_DAILY_MAX) return res.status(429).json({ error: "候補の取得が多すぎます。明日またお試しください。" });
+  if (!takeSuggestBudget(req)) return res.status(429).json({ error: "候補の取得が多すぎます。明日またお試しください。" });
   if (!useSuggestTicket(req.get("X-Suggest-Ticket"), req.params.id)) {
     return res.status(401).json({ error: "候補を使うには、フォームを開き直してください。" });
   }

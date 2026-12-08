@@ -13,6 +13,7 @@
 // 未設定の場合は、関数は { ok: false, skipped: true } を返すだけで例外を投げない。
 // ═══════════════════════════════════════════════════════
 const nodemailer = require("nodemailer");
+const { participantFees } = require("./lib/participant-fees");
 
 const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || "465", 10);
@@ -292,6 +293,10 @@ async function sendConfirmationEmail(opts) {
   // 有料オプションの明細。受付時にサーバが権威計算した結果(result.options)だけを使い、
   // ここで金額を計算し直さない(計算箇所を増やすと台帳とメールがズレる)。
   const optionItems = (result && Array.isArray(result.options)) ? result.options : [];
+  const collection = participantFees(feeEntries, total);
+  const collectionRows = [...collection.rows];
+  if (collection.other) collectionRows.push({ name: "オプション・その他", amount: collection.other });
+  const collectionHelp = "この内訳は徴収の参考です。申込を変更した場合は、申込確認ページから最新の内訳をコピーできます。";
   const note = formData.note || "";
   // Phase4: 申込番号(トークン) + 本人確認ページのURL。本人が後から申込内容を閲覧できる。
   const token = (result && result.applicant_token) || "";
@@ -352,6 +357,9 @@ async function sendConfirmationEmail(opts) {
     ...optionItems.map(o => `  ・${o.label} : ${o.qty}${o.unit || ""} - ${formatYen(o.amount)}`),
     ``,
     `  合計: ${formatYen(total)}`,
+    ...(collectionRows.length ? ["", "■ 参加者別の徴収額（参考）",
+      ...collectionRows.map(p => `  ${p.name}${p.team ? `（${p.team}）` : ""}  ${formatYen(p.amount)}`),
+      `  合計: ${formatYen(collection.total)}`, `  ${collectionHelp}`] : []),
     note ? `\n■ 通信欄\n  ${note}` : "",
     ``,
     `─────────────────────`,
@@ -418,6 +426,12 @@ async function sendConfirmationEmail(opts) {
   <div style="text-align:right;margin-top:8px;font-size:16px;font-weight:bold;color:#7c2d12;">
     合計: ${formatYen(total)}
   </div>
+  ${collectionRows.length ? `<h2 style="font-size:14px;margin:24px 0 8px;">参加者別の徴収額（参考）</h2>
+  <table style="width:100%;border-collapse:collapse;font-size:14px;">
+    <thead><tr><th scope="col" style="text-align:left;">氏名</th><th scope="col" style="text-align:right;">徴収額</th></tr></thead>
+    <tbody>${collectionRows.map(p => `<tr><td style="padding:6px 0;border-bottom:1px solid #e7e5e4;">${esc(p.name)}${p.team ? `（${esc(p.team)}）` : ""}</td><td style="text-align:right;white-space:nowrap;">${formatYen(p.amount)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><th scope="row" style="text-align:left;">合計</th><td style="text-align:right;">${formatYen(collection.total)}</td></tr></tfoot>
+  </table><p style="font-size:13px;">${esc(collectionHelp)}</p>` : ""}
 
   ${note ? `<h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">通信欄</h2>
   <p style="background:#fefce8;padding:10px;border-radius:4px;white-space:pre-wrap;font-size:13px;">${esc(note)}</p>` : ""}

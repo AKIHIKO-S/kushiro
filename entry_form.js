@@ -8,6 +8,82 @@ const { escapeHtml, escapeJs, escapeJsId, jsonForScript } = require("./lib/text"
 const { eventName: _eventName } = require("./lib/events");
 const siteTone = require("./lib/site-tone");
 
+const participantFeeStyles = `
+  .participant-fees { margin-top: 16px; text-align: left; }
+  .participant-fees:empty { display: none; }
+  .participant-fees h3 { margin: 0 0 6px; font-size: 16px; text-align: left; }
+  .participant-fees p { margin: 6px 0 10px; font-size: 13px; }
+  .participant-fees table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+  .participant-fees th, .participant-fees td { padding: 7px 4px; border-bottom: 1px solid #d7dee7; overflow-wrap: anywhere; text-align: left; }
+  .participant-fees .money { width: 88px; text-align: right; font-variant-numeric: tabular-nums; }
+  .participant-fees button { margin-top: 10px; min-height: 44px; max-width: 100%; padding: 8px 12px;
+    color: var(--st-navy); background: var(--st-white, #fff); border: 1px solid var(--st-navy);
+    border-radius: var(--st-radius, 4px); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .participant-fees textarea { display: block; width: 100%; margin-top: 8px; }
+`;
+
+// 受付直後と申込確認ページで同じ配分表示・転記形式を使う。
+function renderParticipantFees(host, data) {
+  host.replaceChildren();
+  if (!data || (!data.rows.length && !data.other)) return;
+  const money = value => value.toLocaleString("ja-JP") + "円";
+  const title = document.createElement("h3");
+  title.textContent = "参加者別の徴収額（参考）";
+  const note = document.createElement("p");
+  note.textContent = "ダブルスはペアの料金を按分しています。";
+  const rows = data.rows.slice();
+  if (data.other) rows.push({ name: "オプション・その他", team: "", amount: data.other });
+  const table = document.createElement("table");
+  table.setAttribute("aria-label", title.textContent);
+  const add = (parent, values, tag) => {
+    const row = parent.insertRow();
+    values.forEach((value, i) => {
+      const cell = document.createElement(tag);
+      if (tag === "th") cell.scope = "col";
+      if (i === 2) cell.className = "money";
+      cell.textContent = value;
+      row.append(cell);
+    });
+  };
+  add(table.createTHead(), ["氏名", "所属", "徴収額"], "th");
+  const body = table.createTBody();
+  rows.forEach(p => add(body, [p.name, p.team, money(p.amount)], "td"));
+  add(table.createTFoot(), ["合計", "", money(data.total)], "td");
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn";
+  copy.textContent = "Excelに貼り付ける内訳をコピー";
+  const feedback = document.createElement("p");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = true;
+  const safeCell = value => {
+    const text = String(value || "").replace(/[\t\r\n]+/g, " ").trim();
+    return /^[=+@-]/.test(text.normalize("NFKC")) ? "'" + text : text;
+  };
+  const tsv = [["氏名", "所属", "徴収額（円）"], ...rows.map(p => [safeCell(p.name), safeCell(p.team), p.amount]),
+    ["合計", "", data.total]].map(row => row.join("\t")).join("\n");
+  copy.onclick = async () => {
+    feedback.hidden = false;
+    try {
+      await navigator.clipboard.writeText(tsv);
+      feedback.textContent = "コピーしました。Excelのセルに貼り付けてください。";
+    } catch (_) {
+      let field = host.querySelector("textarea");
+      if (!field) {
+        field = document.createElement("textarea");
+        field.readOnly = true;
+        field.setAttribute("aria-label", "転記用の徴収額");
+        field.value = tsv;
+        host.append(field);
+      }
+      field.focus();
+      field.select();
+      feedback.textContent = "選択した内訳をコピーしてください。";
+    }
+  };
+  host.append(title, note, table, copy, feedback);
+}
+
 // buildEntryFormHTML の前処理(締切/参加料注記/種目名正規化などの派生値)を計算する内部ヘルパ。
 function _formPreamble(tournament, opts, events) {
   opts = opts || {};
@@ -1476,6 +1552,9 @@ function buildEntryFormHTML(tournament, events, opts) {
   .bulk-sheet .bk-foot button { min-height: 48px; border-radius: 4px; border: 1.5px solid var(--st-navy); background: #fff; color: var(--st-navy); font: 800 15px/1 var(--st-jp); cursor: pointer; }
   .bulk-sheet .bk-foot .bk-ok { grid-column: 1 / 3; min-height: 54px; background: var(--st-navy); color: #fff; font-size: 16px; }
   .bulk-sheet .bk-foot .bk-cancel { border-color: var(--st-line); color: var(--st-mute); }
+  .import-review label { display: block; padding: 10px 0; border-bottom: 1px solid var(--st-line); overflow-wrap: anywhere; }
+  .import-review select { display: block; width: 100%; margin-top: 5px; }
+  ${participantFeeStyles}
 </style>
 ${turnstileSitekey ? '<script' + scriptAttr + ' src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 </head>
@@ -1588,6 +1667,7 @@ ${turnstileSitekey ? '<div class="cf-turnstile" data-sitekey="' + escapeHtml(tur
 
 <script${scriptAttr}>${EVENT_GENDER_SRC}</script>
 <script${scriptAttr}>
+${renderParticipantFees.toString()}
 const TT_WIZARD = false;   // 3段の申込は2026-12-02に廃止(1画面の申込に置換。旧コードは残すが動かさない)
 const TT_ONE = ${closedReason ? 'false' : 'true'};   // 1画面の申込。受付終了のフォームでは使わない
 const TOURNAMENT_ID = ${escapeJs(tournament.id)};
@@ -2450,7 +2530,10 @@ function buildSummaryText(data) {
     }
   });
   // 有料オプション(弁当等)の明細
-  (ENTRY_OPTIONS || []).forEach(function (o) {
+  if (Array.isArray(data.pricedOptions)) data.pricedOptions.forEach(function (o) {
+    lines.push("・" + o.label + ": " + o.qty + (o.unit || "") + "  ¥" + (o.amount || 0).toLocaleString("ja-JP"));
+  });
+  else (ENTRY_OPTIONS || []).forEach(function (o) {
     const n = (data.options || {})[o.key] || 0;
     if (!n) return;
     lines.push("・" + o.label + ": " + n + o.unit +
@@ -2595,7 +2678,9 @@ async function submitForm(e) {
     const receipt = result && (result.applicant_token || result.already_registered || result.replayed);
     if (resp.ok && result?.ok === true && (!platform || receipt)) {
       // ★ 送信成功 → LINE 共有用コピーカードを表示
-      const summary = buildSummaryText(data);
+      const summary = buildSummaryText(result.created_entries?.length ? {
+        ...data, entries: result.created_entries, total_amount: result.total_amount, pricedOptions: result.options,
+      } : data);
       // Phase4: 申込番号(トークン)。本人が後から /entry/status で申込内容を確認できる。
       const token = result.applicant_token || "";
       let appOrigin = ""; try { appOrigin = new URL(SUBMIT_URL).origin; } catch (_) {}
@@ -2628,10 +2713,12 @@ async function submitForm(e) {
         tokenBlock +
         '<div class="summary-text" id="ttSummaryText">' + escapeHtml(summary) + '</div>' +
         '<button type="button" class="copy-btn" id="ttCopyBtn">クリップボードにコピー (LINE等で共有可)</button>' +
+        '<div class="participant-fees" id="ttParticipantFees"></div>' +
         '<button type="button" class="copy-btn" id="ttNewBtn" ' +
           'style="margin-top:8px;background:#78716c;">新しく申込みする (リセット)</button>';
       document.getElementById("messageBox").innerHTML = "";
       document.getElementById("messageBox").appendChild(card);
+      renderParticipantFees(document.getElementById("ttParticipantFees"), result.participant_fees);
       // フォームを隠す
       document.getElementById("entryForm").querySelectorAll(".form-section").forEach(s => s.style.display = "none");
       document.getElementById("submitBtn").style.display = "none";
@@ -3293,7 +3380,7 @@ function ttXperson(row, base, nameT, s1, s2, teamName, p, miss, label) {
     }
   }
   if (p.furigana) ttXname(row, base + "_furi", base + "_fsei", base + "_fmei", p.furigana, [], label);
-  if (p.selectedPlayer && ttSugQuery(ttXq(row, nameT)).trim() === p.name) ttPlayerLinkPick(ttXq(row, nameT), p.selectedPlayer);
+  if (p.selectedPlayer && ttNameSpaceKey(ttSugQuery(ttXq(row, nameT))) === ttNameSpaceKey(p.name)) ttPlayerLinkPick(ttXq(row, nameT), p.selectedPlayer);
   if (p.grade && !ttXset(ttXq(row, base + "_grade"), ttXgrade(p.grade))) miss.push(label + "の学年「" + p.grade + "」");
   if (p.birthdate) {
     var d = ttXdate(p.birthdate), el = ttXq(row, base + "_bdate");
@@ -3356,7 +3443,11 @@ function ttApplyImport(data) {
         var tn = row.querySelector('input[name$="_name"]');
         var base = tn ? tn.name.slice(0, -5) : "";
         ttXset(tn, rec.team_name);
-        (rec.members || []).forEach(function (m, k) { ttXset(ttXq(row, base + "_m" + k), m); });
+        (rec.members || []).forEach(function (m, k) {
+          var input = ttXq(row, base + "_m" + k);
+          ttXset(input, m);
+          if (rec.selectedMembers?.[k]) ttPlayerLinkPick(input, rec.selectedMembers[k]);
+        });
       } else if (ie.type === "doubles") {
         var n1 = row.querySelector('input[name$="_n1"]');
         var b = n1 ? n1.name.slice(0, -3) : "";
@@ -3376,6 +3467,77 @@ function ttApplyImport(data) {
   recalcTotal();
   return { count: count, evCount: evCount, miss: miss };
 }
+function ttReviewImportedPlayers(data) {
+  var matches = [];
+  function add(label, name, candidates, pick) {
+    if (candidates && candidates.length) matches.push({ label, name, candidates, pick });
+  }
+  (data.events || []).forEach(function (event) {
+    event.rows.forEach(function (row, index) {
+      var label = event.name + " " + (index + 1) + "行目";
+      if (event.type === "team") {
+        row.members.forEach(function (name, i) {
+          add(label + " メンバー" + (i + 1), name, row.memberCandidates?.[i], function (candidate) {
+            row.members[i] = candidate.name;
+            (row.selectedMembers ||= {})[i] = candidate;
+          });
+        });
+      } else {
+        var people = event.type === "doubles" ? [row.p1, row.p2] : [row];
+        people.forEach(function (p, i) {
+          add(label + (people.length > 1 ? " 選手" + (i + 1) : ""), p.name, p.candidates, function (candidate) {
+            if (/\\s/u.test(candidate.name) || !/\\s/u.test(p.name)) p.name = candidate.name;
+            p.team ||= candidate.team;
+            p.furigana ||= candidate.furigana;
+            p.selectedPlayer = candidate;
+          });
+        });
+      }
+    });
+  });
+  if (!matches.length) return Promise.resolve();
+  return new Promise(function (resolve) {
+    ttSugClose();
+    var dialog = document.createElement("dialog");
+    dialog.className = "bulk-sheet import-review";
+    dialog.setAttribute("aria-labelledby", "importReviewTitle");
+    dialog.innerHTML = '<h3 id="importReviewTitle">この選手で合っていますか？</h3>' +
+      '<p class="bk-help">氏名の空白をそろえて照合しました。所属と読みを確認し、ご本人の場合だけ選んでください。</p>';
+    var selectors = matches.map(function (match) {
+      var label = document.createElement("label");
+      label.textContent = match.label + "　" + match.name;
+      var select = document.createElement("select");
+      select.add(new Option("入力のまま取り込む", ""));
+      var labels = match.candidates.map(c => [c.name, c.furigana, c.team || "所属未登録"].filter(Boolean).join(" ／ "));
+      match.candidates.forEach(function (candidate, i) {
+        var ambiguous = labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]);
+        var hint = ambiguous ? "（区別できない候補）" : candidate.can_link ? "" : "（所属を確認してください）";
+        var option = new Option(labels[i] + hint, String(i));
+        option.disabled = ambiguous || !candidate.can_link;
+        select.add(option);
+      });
+      label.append(select);
+      dialog.append(label);
+      return select;
+    });
+    var actions = document.createElement("div");
+    actions.className = "bk-foot";
+    actions.innerHTML = '<button type="button" class="bk-ok">選んだ候補で取り込む</button>' +
+      '<button type="button" class="bk-cancel">候補を選ばず取り込む</button>';
+    actions.querySelector(".bk-ok").onclick = function () {
+      selectors.forEach(function (select, i) {
+        if (select.value !== "" && !select.selectedOptions[0].disabled) matches[i].pick(matches[i].candidates[Number(select.value)]);
+      });
+      dialog.close();
+    };
+    actions.querySelector(".bk-cancel").onclick = function () { dialog.close(); };
+    dialog.append(actions);
+    dialog.addEventListener("close", function () { dialog.remove(); resolve(); }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 function ttImportExcel(inp) {
   var f = inp.files && inp.files[0];
   var box = document.getElementById("xlResult");
@@ -3384,14 +3546,16 @@ function ttImportExcel(inp) {
   if (f.size > 1024 * 1024) { show(false, "ファイルが大きすぎます(1MBまで)。"); inp.value = ""; return; }
   show(true, "読み込んでいます…");
   var rd = new FileReader();
-  rd.onload = function () {
+  rd.onload = async function () {
+    if (!TT_SUG.ticket || Date.now() - TT_SUG.ticketAt > 25 * 60 * 1000) await ttSugFetchTicket();
     fetch(SUBMIT_URL.replace(/submit-team-entry$/, "entry-template/read"), {
-      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8", "X-Suggest-Ticket": TT_SUG.ticket },
       body: JSON.stringify({ file: String(rd.result || "") }),
     }).then(function (r) { return r.json().catch(function () { return { error: "読み取りに失敗しました" }; }); })
-      .then(function (d) {
+      .then(async function (d) {
         inp.value = "";
         if (!d || d.error) { show(false, (d && d.error) || "読み取りに失敗しました"); return; }
+        await ttReviewImportedPlayers(d);
         var res = ttApplyImport(d);
         var lines = [];
         if (!res.count && !Object.keys(d.contact || {}).length) lines.push("読み込める記入がありませんでした。テンプレートに記入してから読み込んでください。");
@@ -3412,10 +3576,11 @@ document.getElementById("entryForm").addEventListener("change", ttFormSync);
 // 候補は選ぶ前の「ヒント」で、無視して自由に入力できる(所属を自由に決められる大会がある)。
 // 選手名の候補は氏名・ふりがな・所属。選ぶと、氏名・ふりがなと所属が入る(所属は後から消す・直すのも自由)。学年などは出さない/入れない。候補が出ない環境でも入力は普通にできる。
 var TT_SUG = { base: SUBMIT_URL.replace(/submit-team-entry$/, ""), ticket: "", players: false, seq: 0, timer: null, box: null, cur: null, items: [], idx: -1 };
+function ttNameSpaceKey(name) { return String(name || "").replace(/\\s+/g, ""); }
 function ttSugFetchTicket() {
   return fetch(TT_SUG.base + "suggest-ticket", { method: "POST" })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) { if (j && j.ticket) { TT_SUG.ticket = j.ticket; TT_SUG.players = !!j.players; ttPlayerLinksSync(); } return !!(j && j.ticket); })
+    .then(function (j) { if (j && j.ticket) { TT_SUG.ticket = j.ticket; TT_SUG.ticketAt = Date.now(); TT_SUG.players = !!j.players; ttPlayerLinksSync(); } return !!(j && j.ticket); })
     .catch(function () { return false; });
 }
 // 入力欄の種類: "team"(所属・チーム名)/ "player"(氏名)/ ""(対象外)
@@ -3461,7 +3626,7 @@ function ttPlayerNameEl(inp) {
 function ttPlayerLinkValue(inp) {
   var el = ttPlayerNameEl(inp), link = el && el._ttPlayerLink;
   if (!link) return null;
-  if (ttSugQuery(el).trim() !== link.name || (ttSugTeamEl(el) && ttSugTeamOf(el) !== link.entryTeam)) {
+  if (ttNameSpaceKey(ttSugQuery(el)) !== ttNameSpaceKey(link.name) || (ttSugTeamEl(el) && ttSugTeamOf(el) !== link.entryTeam)) {
     el._ttPlayerLink = null;
     if (el._ttLinkStatus) el._ttLinkStatus.textContent = "氏名・所属が変わりました。候補を確認してください。";
     return null;
@@ -3605,8 +3770,10 @@ function ttSugPick(i) {
   if (join) {
     var parts = scope.querySelectorAll('[data-join="' + join + '"]');
     var nm = split(it.name);
-    if (parts[0]) parts[0].value = nm[0];
-    if (parts[1]) parts[1].value = nm[1];
+    if (nm[1] || ttNameSpaceKey(it.name) !== ttNameSpaceKey(ttSugQuery(inp))) {
+      if (parts[0]) parts[0].value = nm[0];
+      if (parts[1]) parts[1].value = nm[1];
+    }
     ttJoin(parts[0] || inp);
   } else {
     ttSugSet(inp, it.name);
@@ -4005,6 +4172,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
   #editPane .mfoot #editCancel{flex:0 0 auto;max-width:none;padding:0 22px;}
   #editBody input,#editBody select{border:1.5px solid #3d73b3;background:#f6f9fd;border-radius:4px;min-height:48px;}
   #editBody input:focus,#editBody select:focus{background:#fff;border-color:var(--st-navy);}
+  ${participantFeeStyles}
 </style>
 </head>
 <body>
@@ -4068,6 +4236,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
         <p class="sec-h">申し込んだ種目 <small id="rEvCount"></small></p>
         <nav class="chips" id="rChips" aria-label="種目の色の見方"></nav>
         <div class="evgrid" id="rEvents"></div>
+        <section class="participant-fees" id="rParticipantFees"></section>
       </main>
     </div>
   </div>
@@ -4096,6 +4265,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
 
 <script src="/shared/submission-editor.js"></script>
 <script>
+${renderParticipantFees.toString()}
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
     return {"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"}[c];});}
   var DIV={general:"一般",middle:"中学生",high:"高校生",student:"中高生"};
@@ -4182,6 +4352,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
     names.forEach(function(ev){var sm=0;groups[ev].forEach(function(x){if(!x.e.cancelled)sm+=x.e.fee||0;});live+=sm;if(sm>0)parts.push(ev+" "+sm.toLocaleString("ja-JP")+"円");});
     var optSum=(d.total_amount||0)-live;if(optSum>0)parts.push("オプション "+optSum.toLocaleString("ja-JP")+"円");
     document.getElementById("rTotalSub").textContent=parts.join(" / ");
+    renderParticipantFees(document.getElementById("rParticipantFees"), d.participant_fees);
     show("result",true);
   }
 

@@ -79,6 +79,25 @@ test("② 種目別の小計を足すと合計に一致する", () => {
   assert.match(st, /id="rTotalSub"/, "申込後の確認ページにも補足");
 });
 
+test("徴収額は端数を配分し、選手変更と全取消の後も最新の申込額と一致する", () => {
+  const t = openT();
+  const single = EVENTS[0].name, pair = EVENTS[1].name;
+  db.updateEntrySettings(t.id, { entries_open: 1, event_config: [EVENTS[0], { ...EVENTS[1], fee: 1001, fee_unit: "entry" }] });
+  const r = db.createTeamEntry(t.id, { ...BASE, entries: [
+    { event: single, name: "架空 甲", team: "検証クラブ", fee: 1 },
+    { event: pair, type: "doubles", name1: "架空　甲", name2: "架空 乙", team1: "検証クラブ", fee: 1 },
+  ] });
+  assert.ok(r.ok, r.error);
+  assert.deepStrictEqual(r.participant_fees.rows.map(p => p.amount), [1501, 500]);
+  assert.strictEqual(r.participant_fees.total, 2001);
+  const edited = db.applicantReplaceEntrantBySubmission(r.submission_id, r.entrant_ids[1], { slot: 2, name: "架空 丙", team: "検証クラブ" });
+  assert.ok(edited.ok, edited.error);
+  const updated = db.getSubmissionById(r.submission_id);
+  assert.ok(updated.participant_fees.rows.some(p => p.name === "架空 丙" && p.amount === 500));
+  for (const id of r.entrant_ids) assert.ok(db.applicantCancelEntrantBySubmission(r.submission_id, id, "試験").ok);
+  assert.deepStrictEqual(db.getSubmissionById(r.submission_id).participant_fees, { rows: [], other: 0, total: 0 });
+});
+
 test("③ 申込側に6桁IDの入力・表示が無い。候補を確認は残り、内部の player_id は送る", () => {
   assert.ok(!html.includes("6桁ID"), "6桁ID入力欄なし");
   const noComments = html.split("\n").filter(l => !/^\s*\/\//.test(l)).join("\n");

@@ -13,6 +13,7 @@ const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダ
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
 const { prepareEntryPlayerLinks } = require("./lib/entry-player-link");
+const { participantFees } = require("./lib/participant-fees");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
 const MANUAL_TID = "__manual_records__";
@@ -9941,6 +9942,9 @@ function _submissionView(sub) {
     .filter(e => ["cancelled", "rejected"].indexOf(e.status || "confirmed") < 0)
     .reduce((s, e) => s + (e.fee || 0), 0) + optionTotal;
   const t = stmts.getTournament.get(sub.tournament_id);
+  const amount = rows.length || optionItems.length ? total : (sub.total_amount || 0);
+  const feeCfg = t && _eventCfgOf(t);
+  const feeView = t ? participantFees(rows.map(e => _entrantToPayloadEntry(e, t, feeCfg)), amount) : null;
   // 申込単位スコープの構造化データ(引率者/顧問/コーチ + 自由回答)。生の生年月日は含まない。
   let subExtra = null; try { subExtra = sub.extra_json ? JSON.parse(sub.extra_json) : null; } catch (_) { subExtra = null; }
   return {
@@ -9950,7 +9954,8 @@ function _submissionView(sub) {
     event_order: (() => { try { return t ? Object.keys(_eventCfgOf(t) || {}) : []; } catch (_) { return []; } })(),
     team_name: sub.team_name || "",
     contact_name: sub.contact_name || "",
-    total_amount: total || sub.total_amount || 0,
+    total_amount: amount,
+    participant_fees: feeView,
     created_at: sub.created_at,
     entries,
     options: optionItems,   // 申込者の確認ページに出す(何をいくつ頼んだか)
@@ -11069,7 +11074,8 @@ function editSubmission(submissionId, patch, opts) {
         contact_email: cs.contact_email || "", supervisor: cx.supervisor || "", advisor: cx.advisor || "",
         coach: cx.coach || "", extra: cx.answers || undefined, entries: adds, source: "form",
       };
-      const r = createTeamEntry(t.id, formData, "", { into_submission: sub.id, enforce: actor !== "admin", allow_closed: actor === "admin" });
+      const r = createTeamEntry(t.id, formData, "", { into_submission: sub.id, enforce: actor !== "admin",
+        allow_closed: actor === "admin", confirm_player_links: actor !== "admin" });
       if (r.error) throw Object.assign(new Error(r.error), { editResult: { error: r.error, validation: !!r.validation, full: !!r.full } });
       if (r.duplicate_events && r.duplicate_events.length && !r.entry_count) {
         throw Object.assign(new Error("dup"), { editResult: { error: `${r.duplicate_events.join("・")} は既に同じ内容で申し込まれています` } });
@@ -11226,7 +11232,7 @@ function suggestTeams(q, limit) {
   return pre.concat(inc).slice(0, Math.max(1, Math.min(10, parseInt(limit) || 8))).map(t => t.name);
 }
 // team は「並べ替え」にだけ使う(絞り込みはしない)=別のチームで出場する人も選べる。
-function suggestPlayers(q, team, limit) {
+function suggestPlayers(q, team, limit, { exactName = false, entryDate } = {}) {
   const raw = String(q == null ? "" : q).replace(/[\s　]+/g, "");
   if ([...raw].length < SUGGEST_MIN_CHARS) return [];
   const nk = _playerNameKey(raw), fk = _normFuri(raw), tk = normalizeTeam(team);
@@ -11234,12 +11240,18 @@ function suggestPlayers(q, team, limit) {
   for (const p of _suggestSource().players) {
     const byName = p.nameKey.startsWith(nk), byFuri = !!fk && p.furiKey.startsWith(fk);
     const byNo = /^\d{6}$/.test(raw) && p.player_no === raw;
-    if (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri)) continue;
+    if (exactName ? p.nameKey !== nk : (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri))) continue;
     // 同名・同所属でも別IDなら候補を残す。ここでまとめると本人が選び分けられない。
-    hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, teamHit: tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
+    hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, exact: p.nameKey === nk,
+      teamHit: tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
   }
-  hits.sort((a, b) => (b.teamHit - a.teamHit) || (b.n - a.n) || a.furigana.localeCompare(b.furigana, "ja"));
-  return hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5))).map(h => ({ player_id: h.player_id, player_no: h.player_no, name: h.name, furigana: h.furigana, team: h.team }));
+  hits.sort((a, b) => (b.exact - a.exact) || (b.teamHit - a.teamHit) || (b.n - a.n) || a.furigana.localeCompare(b.furigana, "ja"));
+  return hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5))).map(h => {
+    const item = { player_id: h.player_id, player_no: h.player_no, name: h.name, furigana: h.furigana, team: h.team };
+    if (entryDate !== undefined) item.can_link = tk ? normalizeTeam(h.team) === tk ||
+      affiliationAt(h.player_id, entryDate || _todayJST()).some(a => normalizeTeam(a.team) === tk) : !!h.team;
+    return item;
+  });
 }
 
 // ── 管理画面の通知(ナビの鈴) ─────────────────────────────────────
@@ -11662,6 +11674,7 @@ function getEntryExport(tournamentId) {
 function _prepareEntryPlayerLinks(entry, tournament) {
   return prepareEntryPlayerLinks(entry, {
     nameKey: _playerNameKey,
+    spaceKey: _normName,
     teamKey: normalizeTeam,
     getPlayer: (id) => {
       const raw = stmts.getPlayer.get(id) || sqlite.prepare("SELECT * FROM players WHERE player_no=?").get(id);
@@ -12889,10 +12902,11 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   if (matchQueue.length) {
     try {
       const pool = _loadPlayerMatchPool();
-      for (const q of matchQueue) _applyEntrantPlayerMatch(q.entrant_id, q.persons, pool);
+      for (const q of matchQueue) _applyEntrantPlayerMatch(q.entrant_id, q.persons, pool, opts.confirm_player_links);
     } catch (err) { console.error("[player-match]", err && err.message); }
   }
 
+  const feeCfg = _eventCfgOf(t);
   return {
     ok: true,
     entry_count: createdEntrants.length,
@@ -12905,6 +12919,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
     total_amount: computedTotal,
     entrant_ids: createdEntrants.map(e => e.id),
     created_entries: pricedEntries,   // 確認メール用(作成分のみ・権威料金)
+    participant_fees: createdEntrants.length ? participantFees(createdEntrants.map(e => _entrantToPayloadEntry(e, t, feeCfg)), computedTotal) : null,
     options: optionPricing.items,     // 有料オプションの確定明細(確認メール・控えで使う)
     options_total: optionPricing.total,
     submission_id: mergedInto || (createdEntrants.length ? submissionId : ""),
@@ -13208,17 +13223,23 @@ function _readPlayerMatch(e) {
   try { const o = JSON.parse((e && e.player_match) || "{}"); return o && typeof o === "object" ? o : {}; }
   catch (_) { return {}; }
 }
-function _applyEntrantPlayerMatch(entrantId, persons, pool) {
+function _applyEntrantPlayerMatch(entrantId, persons, pool, requiresConfirmation = false) {
   const e = entrantStmts.get.get(entrantId);
   if (!e) return null;
   const prev = _readPlayerMatch(e);
   const out = { at: new Date().toISOString() };
+  if (requiresConfirmation || prev.requires_confirmation) out.requires_confirmation = true;
   ["p1", "p2"].forEach((slot, i) => {
     const p = persons[i];
     if (!p || !p.name) return;
     if (prev[slot] && PLAYER_MATCH_DONE.has(prev[slot].status)) { out[slot] = prev[slot]; return; }   // 人の判断は上書きしない
     const r = matchPersonToPlayers(p, pool);
     if (r.status === "none") return;
+    if (out.requires_confirmation && r.status === "matched") {
+      r.status = "review";
+      r.reason = "氏名とふりがなが一致・本人確認待ち";
+      delete r.player_id;
+    }
     out[slot] = Object.assign({ name: normalizeName(p.name), furigana: String(p.furi || "").trim() }, r);
     const linked = i === 0 ? e.player_id : e.partner_player_id;
     if (r.status === "matched" && !linked) linkEntrantToPlayer(entrantId, r.player_id, i === 1);
