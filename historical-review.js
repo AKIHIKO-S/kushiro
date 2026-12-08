@@ -16,8 +16,23 @@ function statedWinnerSlots(source, includeLineHint = false) {
   return [...new Set(slots)];
 }
 
+const WITHDRAWAL_MARK = /棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線/u;
+
+function withdrawalHint(source, pair, declared, advanced, absent) {
+  // 種別が未確認のメモでは、登録ボタンだけを出して勝者を選んでもらう。
+  const uncertain = /推定|疑義|矛盾|不明|未判読|未確認|未確定|要確認|要照合|組[み]?合[わ]?せ表のみ|(?:棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線)(?:は|の記載)?(?:なし|ない)|(?:試合・不戦|棄権|欠場)の(?:別|有無)/u;
+  if (uncertain.test(source) || (!WITHDRAWAL_MARK.test(source) && absent.length!==1)) return {note:false,winner:null};
+  const withdrawn=[...new Set(absent.concat(
+    [...source.matchAll(/枠\s*(\d+)\s*(?:の選手)?(?:は|が|に|を)?\s*(?:棄権|欠場|不戦敗|取(?:り)?消(?:し)?線)/gu)]
+      .map(match=>Number(match[1]))))];
+  if (withdrawn.length>1 || withdrawn.some(slot=>!pair.includes(slot)) ||
+      declared.length>1 || declared.some(slot=>!pair.includes(slot)) || advanced.length>1) return {note:true,winner:null};
+  const hints=new Set([...declared,...advanced,...(withdrawn.length ? pair.filter(slot=>slot!==withdrawn[0]) : [])]);
+  return {note:true,winner:hints.size===1 ? [...hints][0] : null};
+}
+
 function priorResult(source, advancingSlot) {
-  if (/棄権|不戦|取消|失格|欠場|「キ」|\bBYE\b|推定|疑義|矛盾|不明|未判読|未確認|未確定|判読できない|確定できない|要確認|要照合|確認が必要|照合が必要|組[み]?合[わ]?せ表のみ|対戦(?:カード|票|相手).{0,16}(?:なし|ない|未発見|空欄)|(?:赤線|朱線|勝ち上がり線).{0,5}(?:なし|ない|空欄)/iu.test(source)) return null;
+  if (WITHDRAWAL_MARK.test(source) || /不戦|取消|失格|「キ」|\bBYE\b|推定|疑義|矛盾|不明|未判読|未確認|未確定|判読できない|確定できない|要確認|要照合|確認が必要|照合が必要|組[み]?合[わ]?せ表のみ|対戦(?:カード|票|相手).{0,16}(?:なし|ない|未発見|空欄)|(?:赤線|朱線|勝ち上がり線).{0,5}(?:なし|ない|空欄)/iu.test(source)) return null;
   const statedWinners = statedWinnerSlots(source);
   if (statedWinners.some(slot=>slot!==advancingSlot)) return null;
   const found = [...source.matchAll(/(?:原本(?:の)?(?:セット|ゲーム)数|赤線・セット数)(?:は|\s+)\s*([0-9]{1,2})[-–－]([0-9]{1,2})(?=\s|。|／|$)/gu)];
@@ -556,16 +571,19 @@ function createHistoricalReviewStore(dbPath, connection) {
       loser_slot:roster.get(matchKey(m,"loser"))?.slot ?? null}));
     const rawCandidates = sql.prepare(`SELECT candidate_no,round,slot_a,slot_b,source FROM historical_review_candidates
       WHERE tournament_id=? AND event=? ORDER BY candidate_no`).all(tid,event);
+    const absentSlots = new Set(slots.filter(s=>s.disposition==="absent").map(s=>s.slot));
     const candidates = rawCandidates.filter(c => !registered.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))))
       .map(c=>{
         const pair=[c.slot_a,c.slot_b], declared=statedWinnerSlots(c.source,true);
         const sourceWinner = declared.length===1 && pair.includes(declared[0]) &&
-          !/組[み]?合[わ]?せ表のみ|推定|棄権|取消線|欠場|不明|未判読|矛盾/u.test(c.source) ? declared[0] : null;
+          !WITHDRAWAL_MARK.test(c.source) && !/組[み]?合[わ]?せ表のみ|推定|不明|未判読|矛盾/u.test(c.source) ? declared[0] : null;
         const advanced = pair.filter(slot=>lastRound.get(slot)>ROUNDS.get(c.round));
         const original = sourceWinner || (advanced.length===1?advanced[0]:null);
         const confirmed = original && advanced.length < 2 && (!advanced.length || advanced[0]===original) && priorResult(c.source,original);
+        const absent=pair.filter(slot=>absentSlots.has(slot));
+        const walkover=withdrawalHint(c.source,pair,declared,advanced,absent);
         return {...c, advanced_slots:advanced,source_winner_slot:sourceWinner,
-          confirmed_winner_slot:confirmed ? original : null};
+          confirmed_winner_slot:confirmed ? original : null,walkover_note:walkover.note,walkover_winner_slot:walkover.winner};
       });
     return {
       tournament: t, event, ...presentation, has_roster:true, slots: reviewedSlots, matches:withSlot, pending, candidates,
@@ -722,12 +740,13 @@ function createHistoricalReviewStore(dbPath, connection) {
     return getLedger(tid,event);
   }
 
-  function checkMatch(ledger, winner, loser, round) {
+  function checkMatch(ledger, winner, loser, round, kind = "played") {
     if (!winner || !loser) return "出場枠が見つかりません";
     const order=ROUNDS.get(round), w=slotKey(winner), l=slotKey(loser);
     const matches=ledger.matches.map(m=>({round:m.round_order,w:matchKey(m,"winner"),l:matchKey(m,"loser")}));
     if (matches.some(m=>m.round>order && (m.w===l || m.l===l))) return "敗者に選んだ選手は後の回戦に進出済みです。勝者と対戦相手を確認してください";
-    if (loser.result !== "要確認" || matches.some(m=>m.l===l)) return "敗者は登録済み・欠場・優勝のいずれかです";
+    const withdrawn=kind==="walkover" && loser.result==="欠場・取消";
+    if ((!withdrawn && loser.result !== "要確認") || matches.some(m=>m.l===l)) return "敗者は登録済み・欠場・優勝のいずれかです";
     if (winner.result === "欠場・取消") return "欠場・取消の選手を勝者にできません";
     if (matches.some(m=>m.round === order && (m.w===w || m.l===w || m.w===l))) return "同じ回戦で別の試合が登録済みです";
     if (round === "決勝" && matches.some(m=>m.round === order)) return "決勝はすでに登録済みです";
@@ -832,7 +851,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       }
       const winner = ledger.slots.find(s => s.slot === winnerSlot);
       const loser = ledger.slots.find(s => s.slot === loserSlot);
-      const problem=checkMatch(ledger,winner,loser,round);
+      const problem=checkMatch(ledger,winner,loser,round,kind);
       if (problem) return error(problem);
       const corrected = candidate && ![candidate.slot_a,candidate.slot_b].includes(loserSlot);
       if (corrected && ledger.candidates.some(c=>c.candidate_no!==candidate.candidate_no &&
@@ -910,7 +929,7 @@ function createHistoricalReviewStore(dbPath, connection) {
           else hold("登録済みの結果と異なります");
           continue;
         }
-        const problem=checkMatch(projected,winner,loser,c.round);
+        const problem=checkMatch(projected,winner,loser,c.round,kind);
         if(problem) { hold(problem);continue; }
         const scores=kind==="played"?priorResult(c.source,winner.slot)?.sets:null;
         const evidence=(`原本を運営が確認し、回戦まとめ入力で${kind==="played"?"勝敗":"不戦勝"}を確定。 `+c.source).slice(0,400);

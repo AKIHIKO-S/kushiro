@@ -576,6 +576,37 @@ test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の�
   assert.equal(store.getLedger("test-cup",event).summary.matches,3);
 });
 
+test("原本の棄権枠を不戦勝として登録し、欠場記録や通常試合と区別する",()=>{
+  const event="取り消し線の不戦勝", r=linkedRoster(event,8);
+  store.seedRoster("test-cup",event,r,[
+    candidate("1回戦",1,2,"原本p.1。枠2に取り消し線あり。"),
+    candidate("1回戦",3,4,"原本p.1。棄権の取消線あり。"),
+    candidate("1回戦",5,6,"原本p.1。勝者枠は6。枠6は棄権。"),
+    candidate("1回戦",7,8,"原本p.1。枠8の棄権は要確認。"),
+  ]);
+  store.setDisposition("test-cup",event,2,{disposition:"absent",evidence:"原本で棄権を確認"},"owner");
+  const ledger=()=>store.getLedger("test-cup",event);
+  assert.deepEqual(ledger().candidates.map(c=>[c.walkover_note,c.walkover_winner_slot,c.confirmed_winner_slot]),[
+    [true,1,null],[true,null,null],[true,null,null],[false,null,null],
+  ]);
+  const pending={candidate_no:1,winner_slot:1,kind:"played"};
+  const preview=batch=>store.addMatchBatch("test-cup",event,{batch:[batch],preview:true},"owner");
+  assert.match(preview(pending).hold[0].reason,/欠場/);
+  const walkover={...pending,kind:"walkover"};
+  const before=preview(walkover);
+  assert.equal(before.add[0].loser_slot,2);
+  assert.equal(ledger().matches.length,0);
+  const save={batch:[walkover],batch_token:before.batch_token,source_confirmed:true};
+  const result=store.addMatchBatch("test-cup",event,save,"owner");
+  assert.equal(result.added,1);
+  const [match]=result.ledger.matches;
+  assert.deepEqual([match.is_walkover,match.winner_sets,match.loser_sets,match.winner_slot,match.loser_slot],[1,0,0,1,2]);
+  assert.equal(db.getPlayer(r[0].player_id).walkovers.some(m=>m.id===match.id),true);
+  assert.equal(db.getPlayer(r[0].player_id).matches.some(m=>m.id===match.id),false);
+  assert.equal(store.addMatchBatch("test-cup",event,save,"owner").added,0);
+  assert.equal(store.voidMatch("test-cup",event,match.id,"owner").slots[1].result,"欠場・取消");
+});
+
 test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {
   const event="原本線の直接入力", r=linkedRoster(event,6);
   const result=store.seedRoster("test-cup",event,r,[

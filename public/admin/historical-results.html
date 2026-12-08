@@ -249,6 +249,7 @@
     <h2 id="batchReviewTitle">登録内容の確認</h2>
     <div id="batchReviewItems"></div>
     <label id="batchAttestField" class="create-player"><input type="checkbox" id="batchAttest">原本で、保存する試合の実施区分・勝者・対戦相手を確認した</label>
+    <p id="batchWalkoverHint" class="sub" hidden>原本の取り消し線と、不戦勝・棄権の選手を確認してください。</p>
     <p id="batchSaveMessage" role="alert"></p>
     <form method="dialog" class="preview-actions"><button class="quiet" autofocus>入力に戻る</button><button class="primary" type="button" id="batchCommit">この内容で保存</button></form>
   </dialog>
@@ -263,7 +264,7 @@
       <button class="primary" value="save">この内容で登録</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261207-identity-bulk"></script>
+  <script src="/admin/historical-batch.js?v=20261208-walkover"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -315,7 +316,7 @@
       review: data=>request(`${base}/matches`,"POST",{event,...data}),
       onSaved: out=>{ledger=out.ledger;notifyHistoryChanged();render();},
       openSaved: openSavedReview,
-      openCandidate: c=>{openIndividual();selectCandidate(c);},
+      openCandidate: (c,kind)=>{openIndividual();selectCandidate(c,kind);},
       openIdentity: number=>{
         openIndividual();$("identitySlot").value=String(number);clearIdentityFields();updateIdentityFields();
         $("identitySection").scrollIntoView({block:"start"});$("identitySlot").focus({preventScroll:true});
@@ -341,15 +342,17 @@
     function refreshEntry(resetCandidateLoser=false) {
       const winner = currentWinner();
       const select = $("loser");
-      const options = (ledger?.pending || []).filter(s=>mode==="absence" || s.slot!==winner);
+      const walkover=mode==="match" && $("kind").value==="walkover";
+      const options = (walkover ? (ledger?.slots || []).filter(s=>s.result==="要確認" || s.result==="欠場・取消") : ledger?.pending || [])
+        .filter(s=>mode==="absence" || s.slot!==winner);
       select.disabled=!!candidate && !winner;
       fillSelect(select,select.disabled ? [] : options,
-        mode==="absence" ? "確認待ちの枠を選択" : select.disabled ? "先に勝者を選択" : "敗者を選択");
+        mode==="absence" ? "確認待ちの枠を選択" : select.disabled ? "先に勝者を選択" : walkover ? "棄権した選手を選択" : "敗者を選択");
       if (candidate && winner && resetCandidateLoser) {
         const other=candidate.slot_a===winner?candidate.slot_b:candidate.slot_a;
         select.value=options.some(s=>s.slot===other)?String(other):"";
       }
-      $("loserLabel").textContent=mode==="absence" ? "対象の枠" : "敗者（対戦相手）";
+      $("loserLabel").textContent=mode==="absence" ? "対象の枠" : walkover ? "棄権した選手（対戦相手）" : "敗者（対戦相手）";
       $("entryContext").classList.toggle("hidden",mode==="absence");
       const label=s=>s?`枠${s.slot} ${names(s)}${teams(s)?`（${teams(s)}）`:""}`:"未選択";
       for (const [id,value] of [["contextRound",roundLabel(currentRound())||"未選択"],
@@ -385,10 +388,11 @@
       for (const id of ["winnerSets","loserSets"]) $(id).disabled=!show || !$("scoreFields").open;
       $("bracketLineField").classList.toggle("hidden",!show);
       if (!show) $("bracketLine").checked=false;
+      if(mode==="match")$("saveButton").textContent=show?"登録内容と下位回戦を確認":"不戦勝の内容を確認";
       $("evidence").required=!$("bracketLine").checked;
       $("evidenceLabel").textContent=$("bracketLine").checked ? "確認メモ（任意）" : "確認根拠";
     }
-    function selectCandidate(c) {
+    function selectCandidate(c,kind) {
       setMode("match");candidate=c;
       $("candidateDecision").classList.remove("hidden");$("candidateWinner").required=true;
       $("selectedCandidate").textContent="確認待ちの組み合わせ： "+[c.slot_a,c.slot_b].map(s=>names(slotByNumber(s))).join(" 対 ");
@@ -396,14 +400,16 @@
       const advanced=c.advanced_slots || [];
       const sourceWinner=c.source_winner_slot;
       const conflict=advanced.length===1 && sourceWinner && sourceWinner!==advanced[0];
-      $("candidateWinner").value=advanced.length===2 || conflict ? "" : String(advanced[0] || sourceWinner || "");
+      const walkover=kind==="walkover" || c.walkover_note;
+      $("candidateWinner").value=walkover ? String(c.walkover_winner_slot || "") :
+        advanced.length===2 || conflict ? "" : String(advanced[0] || sourceWinner || "");
       $("advancedCandidate").classList.toggle("hidden",!advanced.length && !sourceWinner);
       $("advancedCandidate").textContent=advanced.length===2
         ? "両方に後の回戦の記録があります。原本を確認し、対戦相手を選び直してください。"
         : conflict ? "資料メモの勝者と後の回戦の記録が一致しません。原本を確認してください。"
         : advanced.length===1 ? `後の回戦に進出：${names(slotByNumber(advanced[0]))}`
         : sourceWinner ? `資料メモの勝者：${names(slotByNumber(sourceWinner))}` : "";
-      $("kind").value="played";
+      $("kind").value=walkover?"walkover":"played";
       $("bracketLine").checked=false;
       $("scoreFields").open=false;
       $("winnerSets").value=$("loserSets").value="";
@@ -411,7 +417,7 @@
       for(const id of ["roundField","winnerField"]) $(id).classList.add("hidden");
       $("round").required=$("winner").required=false;
       refreshEntry(true);
-      $("evidence").value=c.source;
+      $("evidence").value=walkover ? ("原本の取り消し線で棄権を確認。 "+c.source).slice(0,400) : c.source;
       $("entrySection").scrollIntoView({block:"start"});$("candidateWinner").focus({preventScroll:true});
     }
     function render(identityFeedback = "") {
@@ -913,7 +919,7 @@
     $("cancelCandidate").addEventListener("click",()=>{
       $("entryForm").reset();$("scoreFields").open=false;setMode("match");$("round").focus();
     });
-    $("kind").addEventListener("change",updateScoreFields);
+    $("kind").addEventListener("change",()=>{updateScoreFields();refreshEntry();});
     $("bracketLine").addEventListener("change",updateScoreFields);
     $("scoreFields").addEventListener("toggle",updateScoreFields);
     for(const id of ["winner","loser","round"]) $(id).addEventListener("change",()=>refreshEntry());
@@ -964,7 +970,9 @@
           const additions=preview.advancement.map(p=>`${roundLabel(p.round)}：勝者 ${nameOf(p.winner_slot)} 対 ${nameOf(p.loser_slot)}（${p.sets ? p.sets.join("-") : "ゲーム数なし"}）`);
           const score=data.winner_sets!==""?`（${data.winner_sets}-${data.loser_sets}）`:"";
           const line=data.bracket_line ? "（勝ち上がり線で確認）" : "";
-          if(!await confirmMatch(`${roundLabel(round)}：勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}${line}`,additions,corrected))return;
+          const result=data.kind==="walkover" ? `不戦勝 ${names(winner)} ／ 棄権 ${names(loser)}`
+            : `勝者 ${names(winner)} ／ 敗者 ${names(loser)}${score}${line}`;
+          if(!await confirmMatch(`${roundLabel(round)}：${result}`,additions,corrected))return;
           const out=await request(`${base}/matches`,"POST",{...data,advancement_token:preview.advancement_token});
           ledger=out.ledger;
           advanced=out.advancement.length;

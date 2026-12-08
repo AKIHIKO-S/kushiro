@@ -72,6 +72,11 @@
     const current=c=>c.round===round;
     const unlinked=c=>[c.slot_a,c.slot_b].filter(n=>!slots.has(n)||slots.get(n).identity_pending);
     const suggested=c=>{
+      if(c.walkover_note) {
+        const slot=c.walkover_winner_slot;
+        if(slot && imageHints.has(c.candidate_no) && imageHints.get(c.candidate_no)!==slot) return {text:"原本で棄権と不戦勝の選手を確認"};
+        return {slot,text:slot?"不戦勝候補":"原本に棄権・取消線の記録あり"};
+      }
       const fromSource=c.source_winner_slot || (c.advanced_slots.length===1?c.advanced_slots[0]:null);
       const fromImage=imageHints.get(c.candidate_no);
       const conflict=c.advanced_slots.length>1 || (fromSource && c.advanced_slots.length===1 && c.advanced_slots[0]!==fromSource) ||
@@ -138,14 +143,14 @@
       row.dataset.candidate=String(no);
       const blocked=unlinked(c), value=draft.get(no), hold=holds.has(no), hint=suggested(c);
       head.append(make("h3","",`対戦 ${no}`),blocked.length ? tag("ID未照合","hold") : hold ? tag("保留","hold") :
-        value ? tag(value.kind==="walkover"?"不戦・下書き":"下書き","draft") : tag(hint.slot?"勝者候補あり":"未入力","todo"));
+        value ? tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft") : tag(c.walkover_note?"棄権の記録あり":hint.slot?"勝者候補あり":"未入力","todo"));
       for(const slot of [c.slot_a,c.slot_b]){
         const s=slots.get(slot), chosen=value?.winner_slot===slot;
         pair.append(choice({slot,name:names(s)||`枠${slot}`,team:teams(s),winner:chosen,kind:value?.kind,
           disabled:!!blocked.length || hold || !!ledger.issues.length,key:`${no}-${slot}`,
           click:()=>{
             if(!draft.has(no)&&draft.size>=128){notice("一度に確認できるのは128試合までです。",true);return;}
-            draft.set(no,{candidate_no:no,winner_slot:slot,kind:value?.kind||"played"});
+            draft.set(no,{candidate_no:no,winner_slot:slot,kind:value?.kind||(c.walkover_note?"walkover":"played")});
             const next=downstream(c,slot);
             notice(next?`${names(s)}：次の対戦候補は ${roundLabel(next.round)}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
             saveDraft();render();
@@ -168,6 +173,15 @@
         foot.append(select,action("hold-"+no,"保留",()=>{draft.delete(no);holds.add(no);saveDraft();render();}));
       } else if(hold) foot.append(action("hold-"+no,"保留を解除",()=>{holds.delete(no);saveDraft();render();}));
       else foot.append(action("hold-"+no,"保留",()=>{holds.add(no);saveDraft();render();}));
+      if(!blocked.length && !hold && !ledger.issues.length) {
+        const winner=value?.winner_slot || (c.walkover_note ? hint.slot : null);
+        const walkover=action("walkover-"+no,winner?"不戦勝を登録":"棄権・不戦勝を入力",()=>{
+          if(winner)previewBatch([{candidate_no:no,winner_slot:winner,kind:"walkover"}],true);
+          else openCandidate(c,"walkover");
+        });
+        walkover.disabled=sending;
+        foot.append(walkover);
+      }
       foot.append(action("detail-"+no,"個別入力",()=>openCandidate(c)));
       row.append(head,pair,foot);return row;
     }
@@ -204,39 +218,49 @@
       if(focus)[...$("batch").querySelectorAll("[data-hb-focus]")].find(el=>el.dataset.hbFocus===focus)?.focus({preventScroll:true});
     }
     const ready=c=>current(c)&&!unlinked(c).length&&!holds.has(c.candidate_no)&&!draft.has(c.candidate_no);
-    const quickEligible=c=>ready(c)&&c.confirmed_winner_slot&&suggested(c).slot===c.confirmed_winner_slot;
-    const imageEligible=c=>ready(c)&&imageHints.has(c.candidate_no)&&suggested(c).slot===imageHints.get(c.candidate_no);
+    const quickEligible=c=>ready(c)&&(c.walkover_note ? c.walkover_winner_slot && suggested(c).slot===c.walkover_winner_slot :
+      c.confirmed_winner_slot && suggested(c).slot===c.confirmed_winner_slot);
+    const imageEligible=c=>ready(c)&&!c.walkover_note&&imageHints.has(c.candidate_no)&&suggested(c).slot===imageHints.get(c.candidate_no);
     function quick(pick,winner){
       const list=ledger.candidates.filter(pick).slice(0,128-draft.size);
-      for(const c of list)draft.set(c.candidate_no,{candidate_no:c.candidate_no,winner_slot:winner(c),kind:"played"});
+      for(const c of list)draft.set(c.candidate_no,{candidate_no:c.candidate_no,winner_slot:winner(c),kind:c.walkover_note?"walkover":"played"});
       notice(`${list.length}試合を下書きに追加しました。内容を確認するまで登録されません。`);
       saveDraft();render();
     }
-    $("batchQuick").onclick=()=>quick(quickEligible,c=>c.confirmed_winner_slot);
+    $("batchQuick").onclick=()=>quick(quickEligible,c=>c.walkover_note?c.walkover_winner_slot:c.confirmed_winner_slot);
     $("batchImageQuick").onclick=()=>quick(imageEligible,c=>imageHints.get(c.candidate_no));
-    const resultLine=r=>`${roundLabel(r.round)}：${names(slots.get(r.winner_slot))} 対 ${names(slots.get(r.loser_slot))}${r.kind==="walkover"?"（不戦勝）":""}`;
-    $("batchPreview").onclick=async()=>{
-      const batch=[...draft.values()].map(row=>({...row}));
+    const resultLine=r=>{
+      const winner=names(slots.get(r.winner_slot)), loser=names(slots.get(r.loser_slot));
+      return `${roundLabel(r.round)}：${r.kind==="walkover"?`不戦勝 ${winner} ／ 棄権 ${loser}`:`${winner} 対 ${loser}`}`;
+    };
+    async function previewBatch(batch,singleWalkover=false) {
+      if(sending)return;
       sending=true;render();
       try{
         const result=await review({batch,preview:true});
-        pending={batch,result};
+        pending={batch,result,singleWalkover};
         const items=$("batchReviewItems");items.replaceChildren();
         for(const [label,rows,format] of [["新規",result.add,resultLine],["登録済み",result.existing,resultLine],
           ["保存せず保留",result.hold,r=>`${roundLabel(r.round)} 対戦 ${r.candidate_no}：${r.reason}`]]){
+          if(singleWalkover && !rows.length)continue;
           items.append(make("h3","",`${label} ${rows.length}試合`));
           if(rows.length){const list=make("ul","");list.append(...rows.map(r=>make("li","",format(r))));items.append(list);}
         }
-        $("batchAttestField").hidden=!result.add.length;
-        $("batchAttest").checked=false;$("batchCommit").disabled=true;
+        $("batchReviewTitle").textContent=singleWalkover?"不戦勝の登録確認":"登録内容の確認";
+        $("batchAttestField").classList.toggle("hidden",singleWalkover || !result.add.length);
+        $("batchAttest").checked=false;
+        $("batchCommit").textContent=singleWalkover?"この不戦勝を登録":"この内容で保存";
+        $("batchCommit").disabled=!singleWalkover || !result.add.length;
+        $("batchWalkoverHint").hidden=!singleWalkover || !result.add.length;
         $("batchSaveMessage").textContent="";
         $("batchReview").showModal();
       }catch(e){notice(e.message,true);}
       finally{sending=false;render();}
-    };
+    }
+    $("batchPreview").onclick=()=>previewBatch([...draft.values()].map(row=>({...row})));
     $("batchAttest").onchange=()=>{$("batchCommit").disabled=!$("batchAttest").checked||!pending?.result.add.length;};
     $("batchCommit").onclick=async()=>{
-      if(!$("batchAttest").checked||!pending?.result.add.length||sending)return;
+      if(!pending?.result.add.length || sending || (!pending.singleWalkover && !$("batchAttest").checked))return;
       sending=true;$("batchCommit").disabled=true;
       try{
         const out=await review({batch:pending.batch,batch_token:pending.result.batch_token,source_confirmed:true});
@@ -244,7 +268,7 @@
         for(const r of out.hold){draft.delete(r.candidate_no);holds.add(r.candidate_no);}
         saveDraft();
         $("batchReview").close();onSaved(out);
-        notice(`${out.added}試合を選手DBに反映しました。${out.hold.length?` ${out.hold.length}試合は保留しました。`:""}`);
+        notice(`${pending.singleWalkover && out.added ? "不戦勝を登録しました。" : out.added+"試合を選手DBに反映しました。"}${out.hold.length?` ${out.hold.length}試合は保留しました。`:""}`);
         $("batchTitle").tabIndex=-1;$("batchTitle").focus({preventScroll:true});
       }catch(e){$("batchSaveMessage").textContent=e.message;}
       finally{sending=false;render();}
