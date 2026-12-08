@@ -94,8 +94,7 @@ jobs:
             # 専用DBの観戦トライアルが設置済みなら、同じコードへ更新する。本番モードは変えない。
             if sudo systemctl is-active --quiet ktta-spectator-trial; then
               sudo systemctl restart ktta-spectator-trial
-              sleep 3
-              curl -fs http://127.0.0.1:3101/api/health
+              curl --retry 30 --retry-connrefused --retry-delay 1 --max-time 10 -fsS http://127.0.0.1:3101/api/health
             fi
             echo ""
 
