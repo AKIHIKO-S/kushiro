@@ -163,6 +163,177 @@ test("勝者訂正は確認した関連回戦だけを保留し、再確認か�
   assert.equal(db.getPlayer(b.id).matches.filter(m=>m.event===event).length,2);
 });
 
+test("回戦だけの訂正は旧PDFの勝敗・得点・公開状態を保ち、種目全体の回戦も更新する",()=>{
+  const t=db.createTournament({name:"回戦訂正の検証"});
+  const event="検証シングルス Aブロック";
+  const [a,b]=withIds(roster.slice(0,2));
+  const run=data=>db.saveHistoricalMatchReview(t.id,event,"round-only",{winner_side:"winner",...data},"owner");
+  const read=()=>sql.prepare("SELECT * FROM matches WHERE id='round-only'").get();
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,loser_id,player1_name,player2_name,winner_sets,loser_sets,sets_json,public_player_history)
+    VALUES('round-only',?,?,'準決勝',2,'completed','historical_pdf',?,?,?,?,?,?,?,3,0,'[[4,11],[5,11],[6,11]]',1)`)
+    .run(t.id,event,a.name,b.name,a.team,b.team,b.player_id,b.name,a.name);
+  assert.ok(!store.seedRoster(t.id,event,[a,b]).error);
+  assert.ok(!store.seedRoster(t.id,"検証シングルス Bブロック",withIds(roster.slice(2))).error);
+  const before=read();
+  assert.equal(before.historical_round,"準々決勝");
+  assert.match(run({round:"未定義",preview:true}).error,/回戦/);
+  const preview=run({round:"決勝",preview:true});
+  assert.equal(preview.before.round_label,"準々決勝");
+  assert.equal(preview.after.round_label,"準決勝");
+  assert.deepEqual(preview.before.games,[3,0]);
+  assert.deepEqual(preview.after.games,[3,0]);
+  assert.equal(preview.before.winner.slot,1);
+  assert.equal(preview.after.loser.slot,2);
+  assert.equal(preview.clears_points,false);
+  assert.deepEqual(read(),before);
+  assert.match(run({round:"決勝",token:preview.token}).error,/確認/);
+  assert.equal(run({round:"決勝",token:preview.token,attested:true}).hold_count,0);
+  const corrected=read();
+  assert.deepEqual([corrected.round,corrected.round_order,corrected.historical_event,corrected.historical_round,corrected.historical_round_order],
+    ["決勝",7,"検証シングルス","準決勝",7]);
+  for(const field of ["winner_id","loser_id","player1_name","player2_name","sets_json","winner_sets","loser_sets","public_player_history"]) {
+    assert.equal(corrected[field],before[field],field);
+  }
+  assert.equal(db.undoLastOp(t.id).action,"historical_match_correct");
+  assert.deepEqual(read(),before);
+});
+
+test("ゲーム数だけを訂正すると古い各ゲームの得点だけを取り消し、変更後の版を再確認する",()=>{
+  const event="検証スコア訂正";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_sets,loser_sets,sets_json,review_state,public_player_history,historical_advancement_from)
+    VALUES('games-only','test-cup',?,'4回戦',2,'completed','historical_pdf','選手甲','選手乙',
+    3,0,'[[11,4],[11,5],[11,6]]','confirmed',1,'archived-source')`).run(event);
+  const read=()=>sql.prepare("SELECT * FROM matches WHERE id='games-only'").get();
+  const run=data=>store.saveMatchReview("test-cup",event,"games-only",{winner_side:"winner",...data},"owner");
+  for(const games of [[2,2],[3],[3,1.5],[10,0],["3",1]]) assert.match(run({games,preview:true}).error,/ゲーム数/);
+  const preview=run({games:[3,1],preview:true});
+  assert.deepEqual(preview.before.games,[3,0]);
+  assert.deepEqual(preview.after.games,[3,1]);
+  assert.equal(preview.clears_points,true);
+  assert.deepEqual(preview.holds,[]);
+  assert.equal(read().loser_sets,0);
+  sql.prepare("UPDATE matches SET review_note='原本再照合' WHERE id='games-only'").run();
+  assert.match(run({games:[3,1],token:preview.token,attested:true}).error,/確認/);
+  const fresh=run({games:[3,1],preview:true});
+  assert.equal(run({games:[3,1],token:fresh.token,attested:true}).hold_count,0);
+  const row=read();
+  assert.deepEqual([row.winner_sets,row.loser_sets,row.sets_json],[3,1,"[]"]);
+  assert.deepEqual([row.round,row.round_order,row.winner_name,row.loser_name,row.public_player_history,row.historical_advancement_from],
+    ["4回戦",2,"選手甲","選手乙",1,"archived-source"]);
+  sql.prepare("UPDATE matches SET is_walkover=1 WHERE id='games-only'").run();
+  assert.match(run({games:[3,2],preview:true}).error,/ゲーム数/);
+});
+
+test("両側の原本出場枠を明示してダブルスを訂正し、当時の氏名・所属と選手番号を確認できる",()=>{
+  const event="検証ダブルス原本枠";
+  const entries=roster.map((s,i)=>{
+    const p=db.createPlayer({name:`登録選手 ${i+1}`,team:"現在の所属"});
+    const mate=db.createPlayer({name:`登録相方 ${i+1}`,team:"現在の相方所属"});
+    return {...s,player_id:p.id,partner_name:`原本相方 ${i+1}`,partner_team:"当時の相方所属",
+      partner_player_id:mate.id,numbers:[p.player_no,mate.player_no]};
+  });
+  store.seedRoster("test-cup",event,[...entries,{slot:6,name:"未照合枠",team:"旧所属"}]);
+  const added=store.addMatch("test-cup",event,{winner_slot:1,loser_slot:2,round:"準決勝",
+    kind:"played",winner_sets:3,loser_sets:1,evidence:"合成原本"},"owner");
+  assert.ok(added.id,added.error);
+  const run=data=>store.saveMatchReview("test-cup",event,added.id,{winner_side:"winner",...data},"owner");
+  const info=store.getMatchReview("test-cup",event,added.id);
+  assert.deepEqual(info.current_slots,{winner:1,loser:2});
+  assert.equal(info.slots.find(s=>s.slot===6).ready,false);
+  for(const slot of [6,999]) assert.match(run({slots:{loser:slot},preview:true}).error,/出場枠/);
+  assert.match(run({slots:{loser:1},preview:true}).error,/同じ選手ID/);
+  assert.match(run({slots:{winner:3},sides:{winner:[{number:entries[0].numbers[0]}]},preview:true}).error,/同時指定/);
+  const data={slots:{winner:3,loser:4}};
+  const preview=run({...data,preview:true});
+  assert.deepEqual([preview.before.winner.slot,preview.before.loser.slot,preview.after.winner.slot,preview.after.loser.slot],[1,2,3,4]);
+  for(const [side,index] of [["winner",2],["loser",3]]) {
+    assert.deepEqual(preview.after[side].players.map(p=>p.number),entries[index].numbers);
+    assert.deepEqual(preview.after[side].players.map(p=>p.team),[entries[index].team,entries[index].partner_team]);
+  }
+  assert.match(run({slots:{winner:4,loser:3},token:preview.token,attested:true}).error,/確認/);
+  const saved=run({...data,token:preview.token,attested:true});
+  const [match]=saved.ledger.matches;
+  assert.deepEqual([match.winner_slot,match.loser_slot,match.winner_name,match.loser_name,match.winner_sets,match.loser_sets],
+    [3,4,entries[2].name,entries[3].name,3,1]);
+  assert.equal(saved.ledger.slots[0].player_id,entries[0].player_id);
+});
+
+test("誤った選手番号を個別に訂正しても、左右の対戦位置と整合する各ゲームの得点を保つ",()=>{
+  const event="検証選手番号の訂正";
+  const [good,b,wrong]=["合成甲","合成乙","合成丙"].map(name=>db.createPlayer({name,team:"合成所属"}));
+  const points="[[5,11],[11,8],[9,11],[7,11]]";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,winner_id,loser_id,player1_id,player2_id,player1_name,player2_name,winner_sets,loser_sets,sets_json)
+    VALUES('wrong-number','test-cup',?,'1回戦',1,'completed','historical_pdf',?,?,'合成所属','合成所属',?,?,?,?,?,?,3,0,?)`)
+    .run(event,good.name,b.name,wrong.id,b.id,b.id,wrong.id,b.name,good.name,points);
+  store.seedRoster("test-cup",event,[{slot:1,name:good.name,team:good.team,player_id:good.id},
+    {slot:2,name:b.name,team:b.team,player_id:b.id}]);
+  const run=data=>store.saveMatchReview("test-cup",event,"wrong-number",{winner_side:"winner",...data},"owner");
+  const data={sides:{winner:[{number:good.player_no,replace:true,team:good.team}]},games:[3,1]};
+  assert.match(run({...data,sides:{winner:[{number:good.player_no}]},preview:true}).error,/訂正を指定/);
+  const preview=run({...data,preview:true});
+  assert.deepEqual([preview.before.winner.players[0].number,preview.after.winner.players[0].number],[wrong.player_no,good.player_no]);
+  assert.equal(preview.before.winner.slot,1);
+  assert.equal(preview.after.winner.slot,1);
+  assert.equal(preview.clears_points,false);
+  assert.ok(!run({...data,token:preview.token,attested:true}).error);
+  const row=sql.prepare("SELECT * FROM matches WHERE id='wrong-number'").get();
+  assert.deepEqual([row.winner_id,row.player1_id,row.player2_id,row.sets_json,row.loser_sets],[good.id,b.id,good.id,points,1]);
+});
+
+test("訂正先の回戦と矛盾する試合は承認後に保留し、運営用の組合せは保護する",()=>{
+  const event="検証回戦の保護";
+  const [a,b,c,d]=withIds(roster);
+  const insert=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,winner_id,loser_id,next_match_id)
+    VALUES(?,'test-cup',?,?,?,'completed','historical_pdf',?,?,?,?,?,?,?)`);
+  const add=(id,round,order,w,l,next=null)=>insert.run(id,event,round,order,w.name,l.name,w.team,l.team,w.player_id,l.player_id,next);
+  add("moved","準決勝",2,a,b);
+  add("linked-fixture","準々決勝",1,c,a,"moved");
+  add("actual-final","決勝",3,c,d);
+  const run=(id,data)=>store.saveMatchReview("test-cup",event,id,{winner_side:"winner",...data},"owner");
+  assert.match(run("linked-fixture",{games:[3,1],preview:true}).error,/照合・訂正できる/);
+  assert.match(run("moved",{round:"準々決勝",preview:true}).error,/運営用/);
+  assert.match(run("moved",{round:"決勝",preview:true}).error,/決勝が登録済み/);
+  sql.prepare("UPDATE matches SET next_match_id=NULL WHERE id='linked-fixture'").run();
+  const data={round:"準々決勝"};
+  const preview=run("moved",{...data,preview:true});
+  assert.deepEqual(preview.holds.map(m=>m.round),["準々決勝"]);
+  assert.match(run("moved",{...data,token:preview.token,attested:true}).error,/確認/);
+  const saved=run("moved",{...data,token:preview.token,attested:true,accept_holds:true});
+  assert.equal(saved.hold_count,1);
+  assert.deepEqual(saved.ledger.recheck.map(m=>m.id),["linked-fixture"]);
+  assert.equal(saved.ledger.matches.find(m=>m.id==="moved").round_order,5);
+});
+
+test("旧PDFの番号が1・2・3でも回戦名を優先して勝ち上がりを示し、前の回戦をまとめて登録する",()=>{
+  const event="検証旧PDF回戦順";
+  const people=withIds([...roster,{slot:5,name:"選手戊",team:"団体戊"},{slot:6,name:"選手己",team:"団体己"}]);
+  store.seedRoster("test-cup",event,people,[
+    {round:"4回戦",slot_a:1,slot_b:5,source:"合成原本。試合実施を確認"},
+    {round:"4回戦",slot_a:2,slot_b:6,source:"合成原本。試合実施を確認"},
+  ]);
+  const insert=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,winner_id,loser_id) VALUES(?,'test-cup',?,?,?,'completed','historical_pdf',?,?,?,?,?,?)`);
+  for(const [i,round,loser] of [[1,"準々決勝",people[3]],[2,"準決勝",people[2]],[3,"決勝",people[1]]]) {
+    const [w]=people;
+    insert.run("legacy-order-"+i,event,round,i,w.name,loser.name,w.team,loser.team,w.player_id,loser.player_id);
+  }
+  const ledger=store.getLedger("test-cup",event);
+  assert.deepEqual(ledger.candidates.map(c=>c.advanced_slots),[[1],[2]]);
+  const run=data=>store.addMatchBatch("test-cup",event,{batch:[
+    {candidate_no:1,winner_slot:1,kind:"played"},{candidate_no:2,winner_slot:6,kind:"played"},
+  ],...data},"owner");
+  const preview=run({preview:true});
+  assert.deepEqual(preview.add.map(r=>r.candidate_no),[1]);
+  assert.match(preview.hold[0].reason,/後の回戦に進出済み/);
+  const saved=run({batch_token:preview.batch_token,source_confirmed:true});
+  assert.equal(saved.added,1);
+  assert.equal(saved.ledger.matches.find(m=>m.id==="legacy-order-1").round_order,1);
+});
+
 test("登録済み試合の未照合選手を非公開で新規登録し、同じ試合へ照合する",()=>{
   const t=db.createTournament({name:"新規選手の照合検証"});
   const event="男子ダブルス";

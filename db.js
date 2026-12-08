@@ -13004,6 +13004,9 @@ function historicalPlayerRegistration() {
     },
   };
 }
+function correctHistoricalSlotNumbers(tid,event,data) {
+  return require("./lib/historical-slot-numbers").correctHistoricalSlotNumbers(sqlite,historicalReviewStore(),tid,event,data);
+}
 function saveHistoricalMatchReview(tid,event,id,data,actor) {
   return historicalReviewStore().saveMatchReview(tid,event,id,data,actor,recordOp,historicalPlayerRegistration());
 }
@@ -16646,7 +16649,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
-  historicalPlayerRegistration, historicalSlotRegistrationOptions, saveHistoricalMatchReview,
+  historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,

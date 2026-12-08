@@ -2420,6 +2420,12 @@ app.post("/api/admin/historical-ledgers/:id/decisions", requireSameOrigin, requi
 app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requireOwner, (req, res) => {
   res.set("Cache-Control","no-store");
   const data = req.body || {};
+  if (data.slot_numbers === true) {
+    if (isPublicTournament(db.getTournamentMeta(req.params.id))) return res.status(400).json({error:"公開中の大会は非公開にしてから枠番号を訂正してください"});
+    const result = db.correctHistoricalSlotNumbers(req.params.id,String(data.event || ""),data);
+    if (!result.error && data.preview!==true) auditOwner(req,"historical_slot_number_correct");
+    return res.status(result.error ? 400 : 200).json(result);
+  }
   if (data.bulk_identity) return saveHistoricalBulkIdentity(req,res,data,null);
   const result = db.saveHistoricalIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
   if (!result.error && data.preview !== true) {

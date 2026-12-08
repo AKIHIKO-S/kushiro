@@ -377,7 +377,15 @@
         y:Math.max(0,Math.min(scan.image.height-1,pos.y+offsets[1]*step))};
       drawMarkers();
     };
-    return {setLedger(next){
+    return {invalidateSlotDrafts(changes){
+      const affected=new Set(changes.flatMap(row=>[row.from,row.to]));
+      for(const c of ledger.candidates) {
+        if(!affected.has(c.slot_a) && !affected.has(c.slot_b))continue;
+        draft.delete(c.candidate_no);
+      }
+      saveDraft();imageHints.clear();cancelCalibration();
+      scanStatus("");
+    },setLedger(next){
       ledger=next;slots=new Map(ledger.slots.map(s=>[s.slot,s]));
       const valid=new Set(ledger.candidates.map(c=>c.candidate_no));
       for(const n of draft.keys())if(!valid.has(n))draft.delete(n);

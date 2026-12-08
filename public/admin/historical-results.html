@@ -61,6 +61,12 @@
     .form-status:empty { display:none; }
     .form-status { font-weight:700; overflow-wrap:anywhere; }
     .identity-links { display:flex; gap:8px; flex-wrap:wrap; }
+    #slotNumberDetails { margin:0 0 10px; padding:4px 14px; border-bottom:1px solid var(--line); }
+    #slotNumberDetails[open] { padding-bottom:14px; }
+    #slotNumberDetails summary { display:list-item; min-height:44px; padding:10px 0; cursor:pointer; font-weight:700; }
+    #slotNumberDetails .two { min-width:0; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #slotNumberPlan { margin:0; padding-inline-start:22px; overflow-wrap:anywhere; }
+    @media (max-width:480px) { #slotNumberDetails .two { grid-template-columns:minmax(0,1fr); } }
     .entry-context { background:var(--pale); padding:10px 12px; overflow-wrap:anywhere; }
     .entry-context strong { display:block; }
     .entry-context dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 10px; margin:4px 0 0; }
@@ -78,10 +84,12 @@
     #savedReview fieldset { min-width:0; border:1px solid var(--line); padding:12px; border-radius:6px; }
     #savedReview fieldset p { margin:2px 0 10px; }
     #savedReview [hidden] { display:none !important; }
+    #savedReview .two { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #savedReviewPlan .entry-context { margin-bottom:8px; }
     #bulkIdentityEvents { max-height:240px; overflow:auto; overflow-wrap:anywhere; }
     #bulkIdentityStatus { overflow-wrap:anywhere; }
     .bulk-action { justify-self:start; min-height:44px; text-align:left; }
-    @media (max-width:600px) { #savedReviewPeople { grid-template-columns:1fr; } }
+    @media (max-width:600px) { #savedReview .two { grid-template-columns:minmax(0,1fr); } }
     .preview-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:18px; }
     .history { margin-top:22px; }
     .history-controls { display:flex; justify-content:space-between; gap:14px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
@@ -119,6 +127,21 @@
     <div id="ledgerContent" class="hidden">
     <section id="batch" class="hb" aria-labelledby="batchTitle">
       <header class="hb-top"><div><h2 id="batchTitle">回戦まとめ入力</h2><p id="batchProgress" class="sub"></p></div><button type="button" class="quiet" id="batchIndividual">個別入力・ID照合</button></header>
+      <details id="slotNumberDetails">
+        <summary>出場枠番号を訂正</summary>
+        <form id="slotNumberForm">
+          <div class="two">
+            <label>変更する原本の出場枠<select id="slotNumberFrom" required></select></label>
+            <label>変更後の枠番号<input id="slotNumberTo" type="number" min="1" max="2048" inputmode="numeric" required></label>
+          </div>
+          <ul id="slotNumberPlan" hidden></ul>
+          <p id="slotNumberStatus" class="form-status" role="status"></p>
+          <div class="identity-links">
+            <button class="quiet" type="submit" id="slotNumberCheck">枠番号の変更内容を確認</button>
+            <button class="primary" type="button" id="slotNumberSave" hidden>この枠番号で保存</button>
+          </div>
+        </form>
+      </details>
       <div id="identityRequired" class="notice" hidden>
         <p>未照合の選手は、既存候補に紐づけるか新規登録してください。IDだけの照合では、登録済みの勝敗やゲーム数は変わりません。</p>
         <button type="button" class="quiet" id="showUnlinked" hidden>未照合の試合を表示</button>
@@ -218,14 +241,22 @@
     <h2 id="savedReviewTitle">登録済み試合の照合・訂正</h2>
     <p id="savedReviewRound" class="sub"></p>
     <form id="savedReviewForm">
+      <div class="two">
+        <label id="savedReviewRoundField">原本で確認した回戦<select id="savedReviewRoundChoice"></select></label>
+        <label id="savedReviewWinnerField">原本で確認した勝者<select id="savedReviewWinner"></select></label>
+      </div>
+      <div id="savedReviewGames">
+        <label class="create-player"><input id="savedReviewEditGames" type="checkbox">ゲーム数を訂正する</label>
+        <div id="savedReviewGameFields" class="two" hidden>
+          <label>勝者のゲーム数<input id="savedReviewWon" type="number" min="1" max="9" inputmode="numeric"></label>
+          <label>敗者のゲーム数<input id="savedReviewLost" type="number" min="0" max="8" inputmode="numeric"></label>
+        </div>
+      </div>
       <div id="savedReviewPeople" class="two"></div>
-      <label id="savedReviewWinnerField">原本で確認した勝者<select id="savedReviewWinner"></select></label>
-      <details id="savedReviewGames"><summary>訂正後のゲーム数（任意）</summary><div class="two">
-        <label>勝者<input id="savedReviewWon" type="number" min="1" max="9"></label>
-        <label>敗者<input id="savedReviewLost" type="number" min="0" max="8"></label>
-      </div></details>
       <div id="savedReviewPlan" hidden>
-        <h3>保存内容</h3><p id="savedReviewSummary"></p><ul id="savedReviewHolds"></ul>
+        <h3>保存内容</h3>
+        <div class="two" id="savedReviewComparison"></div>
+        <p id="savedReviewSummary"></p><ul id="savedReviewHolds"></ul>
         <label class="create-player"><input type="checkbox" id="savedReviewAttest">原本と照合・訂正後の内容を確認しました</label>
       </div>
       <p id="savedReviewStatus" role="alert"></p>
@@ -264,7 +295,7 @@
       <button class="primary" value="save">この内容で登録</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261208-walkover"></script>
+  <script src="/admin/historical-batch.js?v=20261208-slot-numbers"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -424,7 +455,7 @@
       $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event_label || ledger.event}`;
       batchView.setLedger(ledger);
       for (const option of $("round").options) if(option.value) option.textContent=roundLabel(option.value);
-      for(const id of ["pendingList","entrySection","identitySection"]) $(id).classList.toggle("hidden",!ledger.has_roster);
+      for(const id of ["pendingList","entrySection","identitySection","slotNumberDetails"]) $(id).classList.toggle("hidden",!ledger.has_roster);
       $("sEntrants").textContent = ledger.summary.entrants;
       $("sMatches").textContent = ledger.summary.matches;
       $("sPending").textContent = ledger.summary.pending;
@@ -491,6 +522,7 @@
       }
       fillSelect($("winner"),ledger.slots.filter(s=>s.result!=="欠場・取消"),"勝者を選択");
       fillSelect($("identitySlot"),ledger.slots.filter(s=>s.identity_pending),"未照合の枠を選択");
+      fillSelect($("slotNumberFrom"),ledger.slots,"変更する枠を選択");
       refreshEntry();
       updateIdentityFields("",identityFeedback);
       renderHistory();
@@ -592,6 +624,7 @@
       for (const c of rows) select.add(new Option(`${c.name} / ${c.team || "登録所属なし"} / ${c.number}（${c.reason}）`,c.number));
     }
     function savedReviewReset() {
+      if(savedReviewRequest) savedReviewRequest.revision++;
       savedReviewTrial=null;
       $("savedReviewPlan").hidden=true;$("savedReviewCommit").hidden=true;$("savedReviewCommit").disabled=true;
       $("savedReviewAttest").checked=false;$("savedReviewStatus").textContent="";
@@ -599,11 +632,15 @@
     async function openSavedReview(m, targetSide) {
       const dialog=$("savedReview");
       const url=`${base}/matches/${encodeURIComponent(m.id)}/review`;
-      const key=savedReviewRequest={url,fields:{}};
+      const key=savedReviewRequest={url,fields:{},slots:{},revision:0};
       savedReviewReset();
       $("savedReviewRound").textContent=roundLabel(m.round);
       $("savedReviewPeople").replaceChildren();$("savedReviewWinner").replaceChildren();
-      $("savedReviewWon").value=$("savedReviewLost").value="";$("savedReviewGames").open=false;
+      $("savedReviewRoundChoice").replaceChildren();
+      $("savedReviewEditGames").checked=false;$("savedReviewGameFields").hidden=true;
+      for(const id of ["savedReviewWon","savedReviewLost"]) {
+        $(id).value="";$(id).disabled=true;
+      }
       $("savedReviewPreview").disabled=true;
       if (!dialog.open) dialog.showModal();
       $("savedReviewStatus").textContent="読み込んでいます。";
@@ -612,11 +649,34 @@
       try {
         const info=await request(url+"?"+new URLSearchParams({event}));
         if (key!==savedReviewRequest || !dialog.open) return;
-        for(const id of ["savedReviewWinnerField","savedReviewGames","savedReviewPreview"]) $(id).hidden=!!info.bulk_only;
+        for(const id of ["savedReviewRoundField","savedReviewWinnerField","savedReviewPreview"]) $(id).hidden=!!info.bulk_only;
+        $("savedReviewGames").hidden=!!(info.bulk_only || info.walkover);
+        $("savedReviewRound").textContent=`登録時：${roundLabel(info.round) || "回戦未記録"} ／ ${savedGameLabel(info.games,info.walkover)}`;
+        $("savedReviewWon").value=info.games?.[0] ?? "";
+        $("savedReviewLost").value=info.games?.[1] ?? "";
+        const rounds=info.rounds.includes(info.round) ? info.rounds : [info.round,...info.rounds];
+        for(const round of rounds) {
+          const label=roundLabel(round);
+          $("savedReviewRoundChoice").add(new Option(!round ? "回戦未記録" : label===round ? round : `${label}（原本 ${round}）`,round));
+        }
+        $("savedReviewRoundChoice").value=info.round;
         for (const side of savedSide) {
           const label=side==="winner"?"登録時の勝者側":"登録時の敗者側";
           const set=node("fieldset");set.append(node("legend",label));
-          $("savedReviewWinner").append(new Option(info.sides[side].map(p=>p.name).join("・")+"（"+label+"）",side));
+          const winnerChoice=new Option("",side);
+          $("savedReviewWinner").append(winnerChoice);
+          const slotChoice=node("select"), controls=node("div","");
+          key.slots[side]=slotChoice;
+          const slot=info.current_slots[side];
+          slotChoice.add(new Option(slot===null ? "登録時の対戦者を使う" : `登録時の対戦者を使う（枠 ${slot}）`,""));
+          for(const s of info.slots) {
+            const people=s.players.map(p=>`${p.name || "氏名不明"}${p.team ? "（"+p.team+"）" : ""}`).join("・");
+            const note=s.absent ? " ／ 欠場・取消" : "";
+            slotChoice.add(Object.assign(new Option(`枠 ${s.slot} ／ ${people}${note}${s.ready ? "" : " ／ ID未照合"}`,s.slot),
+              {disabled:!s.ready || (s.absent && !info.walkover)}));
+          }
+          if(info.slots.length) set.append(field("訂正先の原本出場枠",slotChoice));
+          set.append(controls);
           key.fields[side]=info.sides[side].map((p,index)=>{
             const name=node("strong",p.name || (index?"相方の氏名不明":"氏名不明"));
             const number=Object.assign(node("input"),{inputMode:"numeric",pattern:"[0-9]{6}",maxLength:6,value:p.number,readOnly:!!p.number});
@@ -633,12 +693,12 @@
             for(const t of sourceTeams)registerTeam.append(new Option(t,t));
             const team=Object.assign(node("input"),{value:p.team,maxLength:120});
             const teamField=field("当時の所属",team);teamField.hidden=true;
-            const changeField=node("label","");changeField.className="create-player";changeField.append(change,"原本を確認して選手を訂正");
+            const changeField=node("label","");changeField.className="create-player";changeField.append(change,"選手ID・所属を個別に訂正する");
             changeField.hidden=!!info.bulk_only;
             const selectField=field("選手IDの候補",choose);
             const allow=()=>{
               number.readOnly=(!!p.number && !change.checked) || create.checked;
-              number.required=!create.checked;
+              number.required=change.checked;
               selectField.hidden=number.readOnly || choose.options.length<2;teamField.hidden=!change.checked;
               change.disabled=create.checked;create.disabled=change.checked;
               teamPick.hidden=!create.checked || sourceTeams.length<2;registerTeam.required=!teamPick.hidden;
@@ -647,15 +707,25 @@
             choose.onchange=()=>{if(choose.value)number.value=choose.value;};
             change.onchange=()=>{if(!change.checked)number.value=p.number;choose.value="";allow();};
             create.onchange=()=>{if(create.checked){number.value="";choose.value="";}allow();};
-            set.append(name,node("p",p.team || "原本の所属なし"),selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,changeField,teamField);
+            controls.append(name,node("p",p.team || "原本の所属なし"),selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,changeField,teamField);
             if (p.bulk) {
               const bulk=Object.assign(node("button","大会内の同じ選手に反映"),{type:"button",className:"quiet bulk-action"});
               bulk.setAttribute("aria-label",`${p.name}のIDを大会内の同じ選手に反映`);
               bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
-              set.append(bulk);
+              controls.append(bulk);
             }
-            return {number,change,team,create,registerTeam,createField,choose,allow};
+            return {number,originalNumber:p.number,change,team,create,registerTeam,createField,choose,allow};
           });
+          slotChoice.onchange=()=>{
+            const selected=info.slots.find(s=>String(s.slot)===slotChoice.value);
+            controls.hidden=!!selected;
+            for(const f of key.fields[side]) {
+              f.number.disabled=!!selected;f.registerTeam.disabled=!!selected;
+            }
+            const people=(selected?.players || info.sides[side]).map(p=>p.name || "氏名不明").join("・");
+            winnerChoice.textContent=`${people}（${selected ? "枠 "+selected.slot : label}）`;
+          };
+          slotChoice.onchange();
           $("savedReviewPeople").append(set);
         }
         $("savedReviewPreview").disabled=false;$("savedReviewStatus").textContent="";
@@ -664,6 +734,28 @@
         const focusField=firstPending || (targetSide && targetFields[0]);
         (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $(info.bulk_only?"savedReviewClose":"savedReviewPreview")).focus();
       } catch(e) { if(key===savedReviewRequest)$("savedReviewStatus").textContent=e.message; }
+    }
+    const savedGameLabel=(games,walkover)=>walkover ? "不戦勝" : games ? `ゲーム数 ${games.join("－")}` : "ゲーム数の記録なし";
+    function savedReviewComparison(title,record,walkover) {
+      const container=document.createElement("div");container.className="entry-context";
+      const heading=document.createElement("strong");heading.textContent=title;
+      const list=document.createElement("dl");
+      const person=p=>{
+        const name=p.name || "氏名不明";
+        if(p.new_profile) return `${name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）`;
+        const registered=p.matched_name && p.matched_name!==name ? `・登録名 ${p.matched_name}` : "";
+        return `${name}（${p.team || "所属なし"}・${p.number ? "ID "+p.number : "ID未照合"}${registered}）`;
+      };
+      const side=group=>`${group.slot===null ? "出場枠未特定" : "枠 "+group.slot} ／ ${group.players.map(person).join("、")}`;
+      const label=record.round_label && record.round_label!==record.round ?
+        `${record.round_label}（原本 ${record.round}）` : record.round || "回戦未記録";
+      for(const [term,value] of [["回戦",label],["勝者",side(record.winner)],["敗者",side(record.loser)],
+        ["結果",savedGameLabel(record.games,walkover)]]) {
+        const dt=document.createElement("dt"),dd=document.createElement("dd");
+        dt.textContent=term;dd.textContent=value;list.append(dt,dd);
+      }
+      container.append(heading,list);
+      return container;
     }
     async function showSavedReviewError(review,err) {
       if(savedReviewRequest!==review || !$("savedReview").open)return;
@@ -681,37 +773,52 @@
       if(savedReviewRequest===review)$("savedReviewStatus").textContent=err.message;
     }
     $("savedReviewClose").onclick=()=>$("savedReview").close();
+    $("savedReviewEditGames").onchange=()=>{
+      const enabled=$("savedReviewEditGames").checked;
+      $("savedReviewGameFields").hidden=!enabled;
+      for(const id of ["savedReviewWon","savedReviewLost"]) $(id).disabled=!enabled;
+      if(enabled) $("savedReviewWon").focus();
+    };
     $("savedReviewForm").addEventListener("input",e=>{if(e.target!==$("savedReviewAttest"))savedReviewReset();});
     $("savedReviewAttest").onchange=()=>{$("savedReviewCommit").disabled=!$("savedReviewAttest").checked;};
     $("savedReviewForm").onsubmit=async e=>{
       e.preventDefault();savedReviewReset();
-      if($("savedReviewPreview").hidden)return;
+      if($("savedReviewPreview").hidden || $("savedReviewPreview").disabled)return;
       const review=savedReviewRequest;
+      const revision=review.revision;
       const data={event,winner_side:$("savedReviewWinner").value,
-        sides:Object.fromEntries(savedSide.map(side=>[side,review.fields[side].map(f=>({
-          number:f.number.value.trim(),replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value
-        }))]))};
+        round:$("savedReviewRoundChoice").value,sides:{},slots:{}};
+      for(const side of savedSide) {
+        const slot=review.slots[side].value;
+        if(slot) data.slots[side]=Number(slot);
+        else data.sides[side]=review.fields[side].map(f=>({
+          number:f.change.checked || f.number.value!==f.originalNumber ? f.number.value.trim() : "",
+          replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value
+        }));
+      }
       const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;
-      if(ws!=="" || ls!==""){
+      if($("savedReviewEditGames").checked){
         if(ws==="" || ls===""){$("savedReviewStatus").textContent="勝者と敗者のゲーム数を両方入力してください。";return;}
         data.games=[Number(ws),Number(ls)];
       }
       $("savedReviewPreview").disabled=true;
       try {
         const result=await request(review.url,"POST",{...data,preview:true});
-        if(savedReviewRequest!==review || !$("savedReview").open)return;
+        if(savedReviewRequest!==review || review.revision!==revision || !$("savedReview").open)return;
         savedReviewTrial={data,result};
-        const people=[result.winner_players,result.loser_players].map(side=>side.map(p=>p.new_profile ? `${p.new_profile.name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）` :
-          p.matched_name ? `${p.name} → ${p.matched_name}（${p.registered_team || "登録所属なし"}・${p.number}）` :
-          p.number ? `${p.name}（${p.number}）` : p.name).join("・"));
-        $("savedReviewSummary").textContent=`勝者：${people[0]} / 敗者：${people[1]}${result.games ? " / "+result.games.join("－") : " / ゲーム数なし"}。`+
-          (result.outcome && result.was_public ? "訂正した対戦は、再確認まで非公開になります。" : "");
+        $("savedReviewComparison").replaceChildren(savedReviewComparison("変更前",result.before,result.walkover),
+          savedReviewComparison("変更後",result.after,result.walkover));
+        $("savedReviewSummary").textContent=[
+          result.outcome && result.was_public ? "訂正した対戦は、再確認まで非公開になります。" : "",
+          result.clears_points ? "登録済みの各ゲームの得点は取り消します。" : "",
+          result.detaches_advancement ? "勝ち上がりからの自動登録との紐づけを解除します。" : "",
+        ].filter(Boolean).join(" ");
         const holds=$("savedReviewHolds");holds.replaceChildren();
         if(result.holds.length) for (const row of result.holds) {
           const li=document.createElement("li");li.textContent=`確認待ちへ戻す：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
         }
         $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;$("savedReviewAttest").focus();
-      } catch(e) { await showSavedReviewError(review,e); }
+      } catch(e) { if(review.revision===revision) await showSavedReviewError(review,e); }
       finally { if(savedReviewRequest===review)$("savedReviewPreview").disabled=false; }
     };
     $("savedReviewCommit").onclick=async()=>{
@@ -913,6 +1020,56 @@
         else message(err.message,"error","identityMessage");
       }
       finally{slotSelect.disabled=false;btn.disabled=!slotSelect.value;}
+    };
+    let slotNumberTrial=null;
+    function clearSlotNumberTrial() {
+      slotNumberTrial=null;
+      $("slotNumberPlan").replaceChildren();
+      $("slotNumberPlan").hidden=$("slotNumberSave").hidden=true;
+      message("","","slotNumberStatus");
+    }
+    function lockSlotNumberForm(disabled) {
+      for(const id of ["slotNumberFrom","slotNumberTo","slotNumberCheck","slotNumberSave"]) $(id).disabled=disabled;
+    }
+    $("slotNumberForm").addEventListener("input",clearSlotNumberTrial);
+    $("slotNumberForm").onsubmit=async e=>{
+      e.preventDefault();
+      if($("slotNumberCheck").disabled)return;
+      clearSlotNumberTrial();
+      const data={event,slot_numbers:true,from:Number($("slotNumberFrom").value),to:Number($("slotNumberTo").value)};
+      lockSlotNumberForm(true);
+      try {
+        const out=await request(base+"/identity","POST",{...data,preview:true});
+        slotNumberTrial={...data,token:out.token,attested:true};
+        const plan=$("slotNumberPlan");plan.hidden=false;
+        for(const row of out.changes) {
+          const li=document.createElement("li");
+          const names=[row.name,row.partner].filter(Boolean).join("・");
+          li.textContent=`枠 ${row.from} から枠 ${row.to} に変更　${names}${row.team ? "（"+row.team+"）" : ""}`;
+          plan.append(li);
+        }
+        message(`登録済みの試合 ${out.matches} 件、確認候補 ${out.candidates} 件の参照枠を反映します。`,"","slotNumberStatus");
+        $("slotNumberSave").hidden=false;
+      } catch(err) {message(err.message,"error","slotNumberStatus");}
+      finally {
+        lockSlotNumberForm(false);
+        if(slotNumberTrial)$("slotNumberSave").focus();
+      }
+    };
+    $("slotNumberSave").onclick=async ()=>{
+      if(!slotNumberTrial || $("slotNumberSave").disabled)return;
+      lockSlotNumberForm(true);
+      try {
+        const out=await request(base+"/identity","POST",slotNumberTrial);
+        batchView.invalidateSlotDrafts(out.changes);
+        ledger=out.ledger;$("entryForm").reset();setMode("match");notifyHistoryChanged();render();
+        $("slotNumberForm").reset();
+        clearSlotNumberTrial();
+        message("出場枠番号を訂正しました","ok","slotNumberStatus");
+      } catch(err) {
+        clearSlotNumberTrial();
+        message(err.message,"error","slotNumberStatus");
+      } finally {lockSlotNumberForm(false);$("slotNumberFrom").focus();}
     };
     $("matchMode").addEventListener("click",()=>setMode("match"));
     $("absenceMode").addEventListener("click",()=>setMode("absence"));
