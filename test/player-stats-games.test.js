@@ -23,7 +23,7 @@ test("ダブルスの相方とゲーム数なしの勝利は数えるが、完�
 
 test("2番枠が勝った場合、公開する各ゲームの得点とマッチの得点を同じ選手側にそろえる",()=>{
   const a={id:"a",name:"架空一"},b={id:"b",name:"架空二"};
-  const m={tournament_id:"fixture",tournament_date:"2026-09-01",winner_id:b.id,loser_id:a.id,player1_id:a.id,player2_id:b.id,
+  const m={tournament_id:"fixture",tournament_date:"2026-09-01",status:"completed",winner_id:b.id,loser_id:a.id,player1_id:a.id,player2_id:b.id,
     winner_sets:3,loser_sets:0,sets:[[5,11],[8,11],[9,11]]};
   const api=create({getPlayers:()=>[a,b],getPlayer:id=>({...([a,b].find(p=>p.id===id)),matches:[m]}),
     getTournaments:()=>[{id:"fixture",public_view_enabled:1}],kvGet:()=>"fixture-only"});

@@ -533,7 +533,7 @@
         h("i", { className: "l", style: { flexGrow: String(st.losses || 0) } }))));
     const kvItem = (v, l) => h("div", { className: "psum-kv-i" }, h("b", {}, String(v)), h("span", {}, l));
     const kv = h("div", { className: "psum-kv" },
-      kvItem(st.total, "試合"), kvItem(st.tournaments.length, "出場大会"),
+      kvItem(st.total, "試合"), kvItem(player.tournament_appearances?.total ?? st.tournaments.length, "出場大会"),
       ...(st.scored ? [kvItem(st.setRate + "%", "セット率")] : []));
     if (st.recent && st.recent.length) kv.appendChild(kvItem(st.recent.filter(r => r === "W").length + "/" + st.recent.length, "直近"));
     band.appendChild(kv);

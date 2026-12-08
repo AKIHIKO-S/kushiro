@@ -51,3 +51,50 @@ test("出場回数は試合由来の自動集計=大会の異なり数(手動値
   const sorted = db.getPlayers({ sort: "appearances" });
   assert.strictEqual(sorted.find(x => x.id === me.id).appearances, 2, "appearancesソートでも自動集計");
 });
+
+test("大会別の開催回を重複なく集計し、一般向けの件数には非公開の開催回を含めない", () => {
+  const me = db.createPlayer({ name: "検証 参加者" });
+  const opp = db.createPlayer({ name: "検証 対戦者" });
+  const event = "男子シングルス";
+  const editions = [
+    playOneTournament("2024年度 第1回 検証杯", "2024-11-01", event, me.id, opp.id),
+    playOneTournament("第2回 検証大会", "2025-11-01", event, me.id, opp.id),
+    playOneTournament("2026年度 第3回 検証杯", "2026-11-01", event, me.id, opp.id),
+  ];
+  for (const t of editions) db.kvSet("entry_statistics:" + t.id, JSON.stringify({ series_key: "検証杯" }));
+  const sql = require("better-sqlite3")(process.env.DB_PATH);
+  try {
+    // 同一開催回の別種目、試合の記録が確定していない開催回、個別戦績を混在させる。
+    const add = sql.prepare(`INSERT INTO matches(id,tournament_id,event,status,winner_id,loser_id,winner_name,loser_name)
+      VALUES(?,?,?,?,?,?,?,?)`);
+    add.run("second-event", editions[0].id, "男子ダブルス", "completed", me.id, opp.id, me.name, opp.name);
+    const pending = db.createTournament({ name: "未確定の検証大会" });
+    add.run("pending-test", pending.id, event, "pending", me.id, opp.id, me.name, opp.name);
+    assert.ok(db.createManualMatch(me.id, {won:true, opponent_name:opp.name}).ok);
+
+    const admin = db.getPlayer(me.id, { includeAppearanceBreakdown: true });
+    assert.strictEqual(admin.appearances, 3);
+    assert.deepStrictEqual(admin.tournament_appearances, {total:3, by_tournament:[{label:"検証杯",count:3}]});
+    assert.strictEqual(db.getPlayers().find(p => p.id === me.id).appearances, admin.appearances);
+
+    const { create } = require("../lib/public-players");
+    const publicIds = new Set([editions[0].id,editions[1].id,pending.id]);
+    const pub = create(db,{isPublicTournament:t=>publicIds.has(t.id)});
+    const row = pub.playerPage(pub.pidOf(me.id));
+    assert.strictEqual(row.appearances, 2);
+    assert.deepStrictEqual(row.tournament_appearances, [{label:"検証大会",count:2}]);
+    publicIds.delete(editions[1].id);
+    assert.deepStrictEqual(pub.playerPage(pub.pidOf(me.id)).tournament_appearances,[{label:"検証杯",count:1}]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("表記が変わった同じ大会の開催回をまとめ、単独の併催種目と混ぜない",()=>{
+  const { summarizeAppearances } = require("../lib/player-appearances");
+  const names = ["第18回なごやか亭杯くしろオープン","第19回なごやか亭杯／PMシニアオープン","PMシニアオープン",
+    "第45回 湿原の風オープン選手権（VICTAS杯）","VICTAS杯 湿原の風オープン選手権"];
+  const result = summarizeAppearances({kvGet:()=>null},names.map((name,i)=>({id:String(i),name})));
+  assert.deepStrictEqual(Object.fromEntries(result.by_tournament.map(t=>[t.label,t.count])),
+    {"なごやか亭杯":2,"PMシニアオープン":1,"VICTAS杯 湿原の風オープン選手権":2});
+});

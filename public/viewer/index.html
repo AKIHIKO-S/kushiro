@@ -1428,6 +1428,10 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 .pp-tour { margin:16px 0 6px; font-weight:800; font-size:16px; }
 .pp-tour .pp-ev { font-weight:400; font-size:14px; color:var(--tc-ink2, #555); }
 .pp-note { font-size:13px; color:var(--tc-ink3, #777); margin:10px 0 0; }
+.kt-record-appearances { border-block:1px solid var(--kr-line); }
+.kt-record-appearances summary { cursor:pointer; min-height:44px; padding:10px 12px; font-weight:700; }
+.kt-record-appearances dl > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; padding:8px 12px; border-top:1px solid var(--kr-line); }
+.kt-record-appearances dt { overflow-wrap:anywhere; }
 .pp-mates { display:flex; flex-wrap:wrap; gap:8px; }
 .pp-mates a { display:inline-flex; align-items:center; min-height:44px; padding:0 14px; border:1px solid var(--tc-line, #d8d6d0); border-radius:999px; background:#fff; color:inherit; text-decoration:none; font-size:15px; }
 #tab-search, #tab-player { --tc-ink3:#555b64; }
@@ -2733,7 +2737,14 @@ const V = {
  const name = h("h1", {}, p.name);
  root.append(h("header", {className:"kt-record-mast"}, picture,
    h("p", {className:"kt-record-kicker", lang:"en"}, "PLAYER RECORD"), name,
-   h("p", {className:"kt-record-team"}, [p.team || "所属なし", p.category_label, p.branch].filter(Boolean).join(" ／ "))));
+   h("p", {className:"kt-record-team"}, [p.team || "所属なし", p.category_label, p.branch].filter(Boolean).join(" ／ ")),
+   h("p", {className:"kt-record-team"}, "通算の大会出場　", h("strong", {className:"num"}, String(p.appearances || 0)), " 回")));
+ if (p.tournament_appearances?.length) {
+   root.append(h("details", {className:"kt-record-appearances"},
+     h("summary", {}, "大会別の出場回数"),
+     h("dl", {}, p.tournament_appearances.map(t => h("div", {},
+       h("dt", {}, t.label), h("dd", {className:"num"}, t.count + " 回"))))));
+ }
  const dashboard = h("div", {className:"kt-record-dashboard", id:"ktRecordDashboard"});
  const status = h("p", {className:"kt-record-sr", role:"status"});
 
@@ -2792,7 +2803,7 @@ const V = {
    }, {wins:0, losses:0});
    const {wins, losses} = counts(entries), total = wins + losses;
    const metrics = [
-     ["出場大会", new Set(entries.map(({t}) => t.key)).size, "大会"],
+     ["絞り込み中の出場", new Set(entries.map(({t}) => t.key)).size, "回"],
      ["試合数", total, "試合"],
      ["勝敗", total ? [wins, h("small", {}, "勝"), losses, h("small", {}, "敗")] : "―"],
      ["勝率", total ? Math.round(wins * 100 / total) + "%" : "―"],

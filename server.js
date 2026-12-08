@@ -1863,7 +1863,7 @@ app.get("/api/players/teams-without-branch", requireAdmin, (req, res) => {
   res.json(db.teamsMissingBranches());
 });
 app.get("/api/players/:id", requireAdmin, (req, res) => {
-  const player = db.getPlayer(req.params.id);
+  const player = db.getPlayer(req.params.id, { includeAppearanceBreakdown: true });
   if (!player) return res.status(404).json({ error: "選手が見つかりません" });
   res.json(player);
 });

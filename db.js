@@ -7,12 +7,14 @@ const crypto = require("crypto");
 const fs = require("fs");
 const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
 const { historicalRoundView } = require("./lib/historical-rounds");
+const { summarizeAppearances } = require("./lib/player-appearances");
 const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダー検証 (admin と同一実装)
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
 const { prepareEntryPlayerLinks } = require("./lib/entry-player-link");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
+const MANUAL_TID = "__manual_records__";
 // 新規に指定されたDB_PATHまで「空DBの破損」と扱うと、同じスナップショット置き場の
 // 別大会を誤って復元してしまう。起動前に存在した空ファイルだけを復旧対象にする。
 const DB_FILE_EXISTED_AT_BOOT = fs.existsSync(DB_PATH);
@@ -1419,29 +1421,28 @@ function completedPlayerIdsForTournaments(ids) {
   return new Set(rows.flatMap(r => [r.winner_id, r.loser_id, r.partner1, r.partner2]).filter(Boolean));
 }
 
-// 出場回数の自動集計(試合由来): 各選手が対戦した大会の異なり数を一括で返す(2026-07-18)。
-// getPlayers/一覧表示・ソートで手動appearances列の代わりに使う=閲覧の「出場大会」と一致。
+// 実選手同士の確定結果がある開催回を数える。不戦勝・棄権は含み、BYEと個別記録は除く。
+const appearanceResult = `m.status='completed' AND m.tournament_id!='${MANUAL_TID}'
+  AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')`;
 const _appearanceCountStmt = sqlite.prepare(`
   SELECT pid, COUNT(DISTINCT tournament_id) AS n FROM (
-    SELECT winner_id AS pid, tournament_id FROM matches WHERE winner_id IS NOT NULL AND status!='void' AND winner_name != 'BYE' AND loser_name != 'BYE'
+    SELECT winner_id AS pid, tournament_id FROM matches m WHERE winner_id IS NOT NULL AND ${appearanceResult}
     UNION ALL
-    SELECT loser_id AS pid, tournament_id FROM matches WHERE loser_id IS NOT NULL AND status!='void' AND winner_name != 'BYE' AND loser_name != 'BYE'
+    SELECT loser_id AS pid, tournament_id FROM matches m WHERE loser_id IS NOT NULL AND ${appearanceResult}
     UNION ALL
-    SELECT historical_winner_partner_id, tournament_id FROM matches WHERE historical_winner_partner_id IS NOT NULL AND status='completed'
+    SELECT historical_winner_partner_id, tournament_id FROM matches m WHERE historical_winner_partner_id IS NOT NULL AND ${appearanceResult}
     UNION ALL
-    SELECT historical_loser_partner_id, tournament_id FROM matches WHERE historical_loser_partner_id IS NOT NULL AND status='completed'
+    SELECT historical_loser_partner_id, tournament_id FROM matches m WHERE historical_loser_partner_id IS NOT NULL AND ${appearanceResult}
     UNION ALL
     SELECT e.partner_player_id AS pid, m.tournament_id FROM matches m JOIN entrants e
       ON e.id=m.player1_entrant_id OR e.id=m.player2_entrant_id
-    WHERE e.partner_player_id IS NOT NULL AND m.winner_name!='BYE' AND m.loser_name!='BYE'
+    WHERE e.partner_player_id IS NOT NULL AND ${appearanceResult}
   ) GROUP BY pid`);
-// 出場の数え方は一覧と詳細で同じ: 実選手どうしの試合(不戦勝=棄権も含む)がある大会。BYE(相手が実選手でない)は数えない。
-// 勝敗・Elo・戦績は従来どおり不戦勝を除く(別の集計)。
-const _appearanceOneStmt = sqlite.prepare(`
-  SELECT COUNT(DISTINCT m.tournament_id) AS n FROM matches m
-  WHERE m.status!='void' AND (@id IN (m.winner_id,m.loser_id,m.historical_winner_partner_id,m.historical_loser_partner_id) OR EXISTS (
+const _appearanceEditionsStmt = sqlite.prepare(`
+  SELECT DISTINCT t.id, t.name, t.date FROM matches m JOIN tournaments t ON t.id=m.tournament_id
+  WHERE ${appearanceResult} AND (@id IN (m.winner_id,m.loser_id,m.historical_winner_partner_id,m.historical_loser_partner_id) OR EXISTS (
     SELECT 1 FROM entrants e WHERE (e.id=m.player1_entrant_id OR e.id=m.player2_entrant_id) AND e.partner_player_id=@id
-  )) AND m.winner_name != 'BYE' AND m.loser_name != 'BYE' AND m.tournament_id IS NOT NULL`);
+  ))`);
 function _appearanceMap() {
   const m = new Map();
   for (const r of _appearanceCountStmt.all()) if (r.pid) m.set(r.pid, r.n);
@@ -1519,7 +1520,7 @@ function _oppTeamOf(m, playerId, winnerSide) {
   } catch (_) { return ""; }
 }
 
-function getPlayer(id) {
+function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
   let player = stmts.getPlayer.get(id);
   if (player && player.merged_into) {
     // 統合済みID → 統合先(正)の選手を返す。redirected_from で旧ID経由だと分かるようにする。
@@ -1572,7 +1573,9 @@ function getPlayer(id) {
   // 出場回数は試合データ由来の自動集計に一本化(オーナー決定 2026-07-18・手動appearances列は表示に使わない)。
   // = その選手が対戦した(winner/loser)大会の異なり数。閲覧・詳細の「出場大会」と同義になり、カードの
   //   「出場N回」と食い違わない。統合(merged_into)後はmatchesがsurvivorへ張り替わるので統合先で合算される。
-  player.appearances = _appearanceOneStmt.get({ id: player.id }).n;   // 一覧(_appearanceMap)と同じ数え方。棄権の大会も出場に入る
+  const editions = _appearanceEditionsStmt.all({ id: player.id });
+  player.appearances = editions.length;
+  if (includeAppearanceBreakdown) player.tournament_appearances = summarizeAppearances({ kvGet }, editions);
   // 大会レベル別の勝敗内訳 (全道/全国の戦績を別記録)
   player.level_stats = getPlayerLevelStats(player.id);
   player.affiliations = listAffiliations(player.id);   // 所属履歴 (#298)
@@ -2943,7 +2946,6 @@ function autoAddPlayersFromMatchData(data) {
 
 // ── 大会 ────────────────────────────────────────────────
 // 手動戦績用の隠し大会 (個別の試合記録の受け皿)
-const MANUAL_TID = "__manual_records__";
 function getOrCreateManualTournament() {
   let t = stmts.getTournament.get(MANUAL_TID);
   if (!t) {
