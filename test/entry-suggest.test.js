@@ -2,7 +2,7 @@
 //
 // 守らせる不変条件:
 //   ① チーム名の候補は、登録チームと選手DBの所属から前方一致→部分一致の順で返る
-//   ② 選手名の候補は氏名・ふりがな・所属・選手IDだけ(学年・生年月日などを返さない)。2文字未満は返さない。最大5件
+//   ② 選手名の候補は氏名・ふりがな・所属・選手IDだけ(学年・生年月日などを返さない)。1文字から検索し、空入力は返さない。最大5件
 //   ③ 所属は並べ替えのヒントにだけ使い、絞り込まない(別のチームで出場する人も候補に出る)
 //   ④ 統合済みの選手は出ない。同じ氏名・ふりがな・所属でも別IDは保持する(所属が違う同姓同名は別々に出る)
 //   ⑤ チケットは大会ごと・期限つき・回数つき。改ざん・別の大会・使い切りは通らない
@@ -40,9 +40,10 @@ test("① チーム名の候補: 前方一致が先、部分一致が後。空�
   assert.ok(inc.includes("鶴居クラブ"), "部分一致も出る: " + JSON.stringify(inc));
 });
 
-test("② 選手名の候補は氏名・ふりがな・所属・選手IDだけ。2文字未満は返さない", () => {
+test("② 選手名の候補は氏名・ふりがな・所属・選手IDだけ。1文字から検索できる", () => {
   _flush();
-  assert.deepStrictEqual(db.suggestPlayers("釧", ""), [], "1文字は返さない");
+  assert.ok(db.suggestPlayers("釧", "").some(p => p.name === "釧路 太郎"), "1文字から前方一致で探せる");
+  assert.deepStrictEqual(db.suggestPlayers("　 ", ""), [], "空入力は返さない");
   const r = db.suggestPlayers("釧路", "");
   assert.ok(r.length >= 3, JSON.stringify(r));
   r.forEach(x => assert.deepStrictEqual(Object.keys(x).sort(), ["furigana", "name", "player_id", "player_no", "team"], "氏名・ふりがな・所属・選手ID以外は返さない"));
@@ -51,6 +52,19 @@ test("② 選手名の候補は氏名・ふりがな・所属・選手IDだけ�
   const kata = db.suggestPlayers("クシロ", "");
   assert.ok(kata.some(x => x.name === "釧路 太郎"), "カタカナ入力でも探せる");
   assert.ok(db.suggestPlayers("釧路", "").length <= 5, "最大5件");
+});
+
+test("1文字の名字も漢字・読みから探せ、所属優先と最大5件・数字の完全一致を保つ", () => {
+  const p = db.createPlayer({ name: "森 検証", furigana: "もり けんしょう", team: "一字姓クラブ" });
+  for (let i = 0; i < 7; i++) db.createPlayer({ name: "森 架空" + i, furigana: "もり かくう" + i, team: "別クラブ" });
+  _flush();
+  for (const q of ["森", "も", "モ", " 森　"]) {
+    const hits = db.suggestPlayers(q, "一字姓クラブ");
+    assert.strictEqual(hits[0].player_id, p.id);
+    assert.strictEqual(hits.length, 5);
+  }
+  assert.deepStrictEqual(db.suggestPlayers("0"), [], "選手番号を1桁で列挙しない");
+  assert.deepStrictEqual(db.suggestPlayers("森", "", 5, { exactName: true }), [], "Excelの氏名完全一致は姓だけを採用しない");
 });
 
 test("③ 所属は並べ替えのヒントだけ。絞り込まない", () => {
@@ -195,8 +209,8 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
   sandbox.ttSugPick(0);
   assert.strictEqual(name1.value, "釧路 次郎");
   assert.strictEqual(furi1.value, "くしろ じろう");
-  assert.strictEqual(team1.value, "自分で書いた所属", "自分で書いた所属は上書きしない");
-  // 所属が空欄なら入る。候補から入れた所属は、別の候補を選ぶと入れ替わる。書き換えた所属は、そのまま残る
+  assert.strictEqual(team1.value, "釧路高校", "候補を選んだときは選手の所属へ置き換える");
+  // 手入力していても、別の候補を選んだときは氏名・所属・ふりがなを一緒に入れ替える。
   team1.value = "";
   sandbox.TT_SUG.items = [{ name: "釧路 次郎", furigana: "くしろ じろう", team: "釧路高校" }];   // 選ぶと候補は閉じて空になるので、毎回入れ直す
   sandbox.TT_SUG.cur = { inp: name1, kind: "player" };
@@ -210,7 +224,13 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
   sandbox.TT_SUG.items = [{ name: "釧路 太郎", furigana: "くしろ たろう", team: "釧路中学校" }];
   sandbox.TT_SUG.cur = { inp: name1, kind: "player" };
   sandbox.ttSugPick(0);
-  assert.strictEqual(team1.value, "根室中学校(A)", "自分で直した所属は残る");
+  assert.strictEqual(team1.value, "釧路中学校", "別の選手の所属を残さない");
+  assert.strictEqual(furi1.value, "くしろ たろう");
+  sandbox.TT_SUG.items = [{ name: "所属読み未登録", furigana: "", team: "" }];
+  sandbox.TT_SUG.cur = { inp: name1, kind: "player" };
+  sandbox.ttSugPick(0);
+  assert.strictEqual(team1.value, "", "新候補に所属がなければ旧所属を消す");
+  assert.strictEqual(furi1.value, "", "新候補に読みがなければ旧ふりがなを消す");
 
   // チーム名: 選ぶとその欄に入る
   const tm = mk("team_name");
@@ -230,7 +250,7 @@ test("⑧ 候補の部品の動き: 入力欄の種類の判定と、選んだ�
   sandbox.ttSugPick(0);
   assert.strictEqual(bulkNames[1].value, candidate.name);
   assert.strictEqual(bulkNames[1].bulkFields.furigana.value, candidate.furigana);
-  assert.strictEqual(bulkNames[1].bulkFields.team.value, "希望する出場所属");
+  assert.strictEqual(bulkNames[1].bulkFields.team.value, "合成クラブ");
   assert.strictEqual(bulkNames[1]._ttBulkPlayer, candidate);
   assert.strictEqual(bulkNames[0].value, "");
   assert.strictEqual(bulkNames[0].bulkFields.furigana.value, "");

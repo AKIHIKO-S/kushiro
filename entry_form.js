@@ -2937,7 +2937,7 @@ function ttBulkOpen(idx, trigger) {
   };
   box.innerHTML = '<h3 id="bkTitle">選手名をまとめて入力</h3>' +
     '<p id="bkHelp" class="bk-help">' + escapeHtml(ev.name) + '。出場する方のふりがなは必須です。' +
-    (TT_SUG.players ? '氏名を2文字以上入力すると候補を探せます。' : '') +
+    (TT_SUG.players ? '氏名は1文字から候補を探せます。' : '') +
     (dbl ? 'ペア希望の場合は選手2を空欄にしてください。' : '') + '</p>' +
     '<div class="bk-rows"></div><div class="bk-foot"><div id="bkMessage" class="bk-msg" role="alert"></div>' +
     '<button type="button" class="bk-ok">入力欄に入れる</button><button type="button" class="bk-more">5行ふやす</button><button type="button" class="bk-cancel">やめる</button></div>';
@@ -3658,7 +3658,7 @@ function ttPlayerLinksSync() {
     el._ttLinkStatus = status;
     search.addEventListener("click", function () {
       var q = ttSugQuery(el).trim();
-      if ([...q.replace(/[\\s\u3000]+/g, "")].length < 2) { status.textContent = "氏名を2文字以上入れてから押してください。"; return; }
+      if ([...q.replace(/[\\s\u3000]+/g, "")].length < 1) { status.textContent = "氏名を1文字以上入れてから押してください。"; return; }
       var input = parts[0] || el;
       if (input.type !== "hidden") input.focus();
       ttSugRequest(input, "player", q);
@@ -3739,12 +3739,9 @@ function ttSugRender(inp, kind, items) {
 }
 function ttSugSet(el, v) { if (!el) return; el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); }
 function ttSugSetTeam(inp, team) {
-  // 空欄または候補から入った所属だけ変更し、手入力の所属は保つ。
+  // 選手を選び直したとき、前の選手や手入力の所属を引き継がない。
   var tel = ttSugTeamEl(inp);
-  if (tel && team && (!String(tel.value || "").trim() || tel.getAttribute("data-sug-team") === tel.value)) {
-    tel.setAttribute("data-sug-team", team);
-    ttSugSet(tel, team);
-  }
+  if (tel) ttSugSet(tel, team || "");
 }
 function ttSugPick(i) {
   var c = TT_SUG.cur, it = TT_SUG.items[i];
@@ -3754,7 +3751,7 @@ function ttSugPick(i) {
   if (c.bulk) {
     ttSugSet(inp, it.name);
     ttSugSetTeam(inp, it.team);
-    if (it.furigana) ttSugSet(ttBulkField(inp, "furigana"), it.furigana);
+    ttSugSet(ttBulkField(inp, "furigana"), it.furigana || "");
     inp._ttBulkPlayer = it;
     ttSugClose();
     return;
@@ -3779,7 +3776,7 @@ function ttSugPick(i) {
     ttSugSet(inp, it.name);
   }
   ttSugSetTeam(inp, it.team);
-  if (furiTarget && it.furigana) {
+  if (furiTarget) {
     var fparts = scope.querySelectorAll('[data-join="' + furiTarget + '"]');
     if (fparts.length) {
       var fm = split(it.furigana);
@@ -3787,7 +3784,7 @@ function ttSugPick(i) {
       ttJoin(fparts[0]);
     } else {
       var f = scope.querySelector('input[name="' + furiTarget + '"]');
-      if (f) ttSugSet(f, it.furigana);
+      if (f) ttSugSet(f, it.furigana || "");
     }
   }
   ttPlayerLinkPick(inp, it);
@@ -3796,7 +3793,7 @@ function ttSugPick(i) {
 function ttSugRequest(inp, kind, query, retried) {
   clearTimeout(TT_SUG.blurTimer);
   var q = query || ttSugQuery(inp).trim();
-  var minLen = kind === "team" ? 1 : 2;
+  var minLen = 1;
   if ([...q.replace(/[\\s　]+/g, "")].length < minLen) return ttSugClose();
   if (kind === "player" && !TT_SUG.players) return;
   if (!TT_SUG.ticket) return;
@@ -4263,7 +4260,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
   </div>
 </div>
 
-<script src="/shared/submission-editor.js"></script>
+<script src="/shared/submission-editor.js?v=20261209b"></script>
 <script>
 ${renderParticipantFees.toString()}
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){

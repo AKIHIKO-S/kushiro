@@ -11210,7 +11210,7 @@ function listBackupToResend(tournamentId, limit) {
 //   チーム名 … 個人情報ではないので、登録チームと選手DBの所属から返す。
 //   選手名   … 氏名・ふりがな・所属だけ(オーナー指示 2026-11-20: 選ぶと所属も入るように)。学年・生年月日・成績は返さない。
 // 呼び出し側(server.js)が、受付中の大会・チケット・回数制限・大会ごとのスイッチを確かめる。
-const SUGGEST_MIN_CHARS = 2;
+const SUGGEST_MIN_CHARS = 1;
 let _suggestCache = { at: 0, teams: [], players: [] };
 function _suggestSource() {
   if (Date.now() - _suggestCache.at < 60000) return _suggestCache;   // 60秒キャッシュ(連続入力でDBを叩かない)

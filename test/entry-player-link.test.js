@@ -190,7 +190,10 @@ test('公開候補と受付の実HTTP: ticket/大会スイッチ/最小文字数
   const byNo = (await (await fetch(base + 'suggest/players?q=' + a.player_no, { headers })).json()).items;
   assert.equal(byNo[0].player_id, a.id); assert.equal(byNo[0].player_no, a.player_no);
   items.forEach(x => assert.deepEqual(Object.keys(x).sort(), ['furigana', 'name', 'player_id', 'player_no', 'team']));
-  assert.deepEqual((await (await fetch(base + 'suggest/players?q=合', { headers })).json()).items, []);
+  const oneChar = (await (await fetch(base + 'suggest/players?q=合', { headers })).json()).items;
+  assert.ok(oneChar.some(x => x.player_id === a.id));
+  assert.ok(oneChar.length <= 5);
+  assert.deepEqual((await (await fetch(base + 'suggest/players?q=%E3%80%80', { headers })).json()).items, []);
   assert.equal((await fetch(base + 'suggest/players?q=合成', { headers: { ...headers, Origin: 'https://outside.example.invalid' } })).status, 403);
   const submit = await fetch(base + 'submit-team-entry', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(form([{ ...single(), team: b.team }])) });
   assert.equal(submit.status, 400); assert.match((await submit.json()).error, /所属と選手ID/);

@@ -284,7 +284,7 @@
       if (!member && kind !== "name") return;
       var line = member ? memberLine(name) : null;
       var query = line ? line.name : name.value.trim();
-      if ([...playerKey(query)].length < 2) return;
+      if ([...playerKey(query)].length < 1) return;
 
       var request = {};
       var lookup = container._seSearchPlayers;
@@ -348,6 +348,7 @@
                 if (input) input.value = item[1] || "";
               });
               name.dataset.sePlayerId = selected.id;
+              delete name.dataset.sePlayerFurigana;
               if (selected.furigana && !field(prefix + "furigana" + slot)) name.dataset.sePlayerFurigana = selected.furigana;
             }
             status.textContent = "選択済み：" + selected.name + (admin ? " ／ ID " + (selected.player_no || "未付与") : "");

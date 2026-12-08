@@ -6041,7 +6041,7 @@ app.post("/api/public/tournaments/:id/entry-template/read",
 // 公開フォームから誰でも呼べるため、悪用(名簿の総当たり)を難しくする:
 //   ・受付中の大会のフォームからだけ(受付していない大会は404)
 //   ・フォームを開いたときに発行する短命チケット(30分・200回まで)が要る。チケットは再起動で無効になる
-//   ・1分あたり・1日あたりのIP別の回数制限。2文字以上の入力・最大5件
+//   ・1分あたり・1日あたりのIP別の回数制限。1文字以上の入力・最大5件
 //   ・送信元オリジンの確認(自分のオリジンと許可済みオリジンだけ)
 const SUGGEST_KEY = crypto.randomBytes(32);   // プロセスごとに作り直す(再起動で古いチケットは使えなくなる)
 const SUGGEST_TICKET_TTL_MS = 30 * 60 * 1000;
@@ -6092,7 +6092,7 @@ function addWorkbookPlayerCandidates(req, workbook, tournament) {
   let limited = false;
   const lookup = (person, fallbackTeam) => {
     const name = String(person.name || "").slice(0, 40).replace(/\s+/g, "");
-    if ([...name].length < 2) return [];
+    if ([...name].length < 1) return [];
     const team = String(person.team || fallbackTeam || "").slice(0, 60);
     const key = JSON.stringify([name, team]);
     if (!cache.has(key)) {
