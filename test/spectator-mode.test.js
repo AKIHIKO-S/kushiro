@@ -8,6 +8,11 @@ test("観戦の共有・詳細ダイアログを非表示の終了ボタンの�
   assert.match(segment, /<\/button>/);
 });
 
+test("観戦トライアルの保存時刻を日本時間に固定する", () => {
+  const installer = require("node:fs").readFileSync(require("node:path").join(__dirname, "../deploy/spectator-trial/install.cjs"), "utf8");
+  assert.match(installer, /TZ: "Asia\/Tokyo"/);
+});
+
 test("観戦専用は環境設定でのみ有効。本番の既定と保存されたモードを変えない", () => {
   assert.equal(mode.resolveMode("spectator", "entry"), "spectator");
   assert.equal(mode.resolveMode(undefined, "spectator"), "entry");

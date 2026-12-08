@@ -10,7 +10,7 @@ try { execFileSync("id", ["ktta-trial"], { stdio: "ignore" }); }
 catch (_) { execFileSync("useradd", ["--system", "--home-dir", "/var/lib/ktta-spectator-trial", "--shell", "/usr/sbin/nologin", "ktta-trial"]); }
 execFileSync("install", ["-d", "-m", "700", "-o", "ktta-trial", "-g", "ktta-trial", "/var/lib/ktta-spectator-trial"]);
 const env = {
-  NODE_ENV: "production", KTTA_APP_MODE: "spectator", PORT: "3101", BIND_HOST: "127.0.0.1", TRUST_PROXY: "loopback",
+  NODE_ENV: "production", TZ: "Asia/Tokyo", KTTA_APP_MODE: "spectator", PORT: "3101", BIND_HOST: "127.0.0.1", TRUST_PROXY: "loopback",
   DB_PATH: "/var/lib/ktta-spectator-trial/tournament.db", SNAPSHOT_DIR: "/var/lib/ktta-spectator-trial/snapshots",
   SEAL_DIR: "/var/lib/ktta-spectator-trial/images", ADMIN_KEY: input.admin_key, OWNER_KEY: "",
   ALLOW_LEGACY_KEY_HEADERS: "0", PUBLIC_BASE_URL: "https://" + input.trial_host,
