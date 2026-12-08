@@ -172,6 +172,7 @@
   function render(container, view, opts) {
     opts = opts || {};
     var admin = !!opts.admin;
+    container._seSuggestEnabled = admin;
     var s = view.submission || {};
     var f = view.form.fields || {};
     var L = view.form.labels || {};
@@ -228,9 +229,78 @@
     if (!opts.manual) html += '<section class="se-sec">' + input("reason", "修正の理由（任意）", "", { placeholder: admin ? "例: 電話で依頼あり" : "例: 記入ミスのため" }) + "</section>";
     mount(container, '<div class="se">' + html + "</div>");
     wireAdd(container, view);
+    if (admin) wirePlayerSuggestions(container);
     if (!admin && typeof opts.checkDuplicate === "function") wireDup(container, opts.checkDuplicate);
     container._seView = view;
     container._seInitial = collectRaw(container);
+  }
+
+  function wirePlayerSuggestions(container) {
+    if (container._sePlayerSuggestions) return;
+    container._sePlayerSuggestions = true;
+    var timers = {}, versions = {};
+    var field = function (key) { return container.querySelector('[data-k="' + key + '"]'); };
+    function clearSelection(name) {
+      delete name.dataset.sePlayerId;
+      var box = name.parentNode.querySelector(".se-player-choice");
+      if (box) box.remove();
+    }
+    container.addEventListener("input", function (e) {
+      if (!container._seSuggestEnabled) return;
+      var el = e.target, key = el.getAttribute && el.getAttribute("data-k");
+      var match = key && /^(a\d+\.)(name|furigana|team)([12]?)$/.exec(key);
+      if (!match) return;
+      var prefix = match[1], slot = match[3], nameKey = prefix + "name" + slot;
+      var name = field(nameKey);
+      if (!name) return;
+      clearSelection(name);
+      var version = versions[nameKey] = (versions[nameKey] || 0) + 1;
+      clearTimeout(timers[nameKey]);
+      if (match[2] !== "name" || name.value.replace(/[\s　]+/g, "").length < 2) return;
+      timers[nameKey] = setTimeout(async function () {
+        if (!container._seSuggestEnabled || versions[nameKey] !== version || !container.contains(name)) return;
+        var box = container.ownerDocument.createElement("div");
+        box.className = "se-player-choice";
+        var status = container.ownerDocument.createElement("p");
+        status.className = "se-hint"; status.setAttribute("role", "status");
+        status.textContent = "選手DBの候補を確認しています。"; box.appendChild(status);
+        name.parentNode.appendChild(box);
+        var current = function () { return container._seSuggestEnabled && versions[nameKey] === version && container.contains(name) && container.contains(box); };
+        try {
+          var result = await root.TT.api.get("/api/players?search=" + encodeURIComponent(name.value.trim()));
+          if (!current()) return;
+          if (!Array.isArray(result)) throw new Error("候補を取得できません");
+          var players = result.filter(function (p) { return p.id && !p.merged_into; }).slice(0, 12);
+          if (!players.length) { status.textContent = "選手DBに候補がありません。氏名などを直接入力できます。"; return; }
+          status.textContent = "所属と選手IDを確認して選択してください。";
+          var select = container.ownerDocument.createElement("select");
+          select.setAttribute("aria-label", slot ? "選手" + slot + "のDB候補" : "選手のDB候補");
+          select.add(new Option("選手DBの候補から選ぶ", ""));
+          players.forEach(function (p, i) {
+            select.add(new Option(p.name + " ／ " + (p.team || "所属なし") + (p.furigana ? " ／ " + p.furigana : "") +
+              " ／ ID " + (p.player_no || "未付与"), String(i)));
+          });
+          select.addEventListener("change", function () {
+            if (select.value === "") {
+              delete name.dataset.sePlayerId;
+              status.textContent = "所属と選手IDを確認して選択してください。";
+              return;
+            }
+            var selected = players[Number(select.value)];
+            versions[nameKey]++;
+            [["name", selected.name], ["furigana", selected.furigana], ["team", selected.team]].forEach(function (item) {
+              var input = field(prefix + item[0] + slot);
+              if (input) input.value = item[1] || "";
+            });
+            name.dataset.sePlayerId = selected.id;
+            status.textContent = "選択済み：" + selected.name + " ／ ID " + (selected.player_no || "未付与");
+          });
+          box.insertBefore(select, status);
+        } catch (_) {
+          if (current()) status.textContent = "候補を取得できませんでした。氏名を入力し直すか、直接入力してください。";
+        }
+      }, 300);
+    });
   }
 
   // 氏名を直したとき、同じ種目に同じ名前の選手が既に申込まれていそうなら、その欄の下に注意を出す(警告だけ)。
@@ -399,6 +469,10 @@
         } else a[sub] = v;
       }
       if (Object.keys(ex).length) a.extra_json = ex;
+      [["name", "player_id"], ["name1", "player_id1"], ["name2", "player_id2"]].forEach(function (pair) {
+        var name = blk.querySelector('[data-k="' + ap + pair[0] + '"]');
+        if (name && name.dataset.sePlayerId) a[pair[1]] = name.dataset.sePlayerId;
+      });
       adds.push(a);
     }
     if (adds.length) { payload.add = adds; any = true; }
