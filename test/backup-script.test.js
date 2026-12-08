@@ -74,6 +74,28 @@ test("既定の専用ディレクトリは既存世代を開かず0700に直す"
   assert.equal(fs.statSync(old).mode & 0o777, 0o644);
 });
 
+test("世代整理は直下の自動バックアップだけを扱い、別作業の退避フォルダを探索しない", needsSqlite, t => {
+  const f = fixture(t);
+  const nested = path.join(f.backup,"manual-snapshot");
+  fs.mkdirSync(f.backup, { mode: 0o700 });
+  fs.mkdirSync(nested);
+  const name = "ktta-20000101-000000.db.gz";
+  const old = path.join(f.backup,name);
+  const protectedFile = path.join(nested,name);
+  for (const file of [old,protectedFile]) {
+    fs.writeFileSync(file,"fixture");
+    fs.utimesSync(file,new Date("2000-01-01"),new Date("2000-01-01"));
+  }
+  fs.chmodSync(nested,0);
+  let r;
+  try { r=f.run(); } finally { fs.chmodSync(nested,0o700); }
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(fs.existsSync(old),false);
+  assert.equal(fs.readFileSync(protectedFile,"utf8"),"fixture");
+  assert.match(r.stdout,/古い|ファイル削除 \(1 件\)/);
+  assert.match(r.stdout,/保持数: 1 件/);
+});
+
 test("任意の共有保存先やリンク先は権限を変更せず、ログ・転送の前に停止", t => {
   const f = fixture(t);
   fs.mkdirSync(f.backup);

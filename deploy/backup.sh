@@ -119,11 +119,10 @@ else
   log "[INFO] オフサイト退避 未設定(OFFSITE_CMD)。現在は単一ディスク同居=メディア/VM喪失時に全損リスク。"
 fi
 
-# 30日より古いファイルを削除
-find "$BACKUP_DIR" -name 'ktta-*.db.gz' -type f -mtime +$KEEP_DAYS -delete
-DELETED=$(find "$BACKUP_DIR" -name 'ktta-*.db.gz' -type f -mtime +$KEEP_DAYS | wc -l | tr -d ' ')
+# 自動バックアップの世代整理は直下だけに限定し、別作業の退避ディレクトリには入らない。
+DELETED=$(find "$BACKUP_DIR" -maxdepth 1 -name 'ktta-*.db.gz' -type f -mtime "+$KEEP_DAYS" -print -delete | wc -l | tr -d ' ')
 log "ローテーション: ${KEEP_DAYS}日以上前のファイル削除 ($DELETED 件)"
 
 # 最終ステータス: 現状のバックアップ数
-COUNT=$(find "$BACKUP_DIR" -name 'ktta-*.db.gz' -type f | wc -l | tr -d ' ')
+COUNT=$(find "$BACKUP_DIR" -maxdepth 1 -name 'ktta-*.db.gz' -type f | wc -l | tr -d ' ')
 log "現在のバックアップ保持数: $COUNT 件"
