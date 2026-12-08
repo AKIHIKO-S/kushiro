@@ -98,3 +98,42 @@ test("表記が変わった同じ大会の開催回をまとめ、単独の併�
   assert.deepStrictEqual(Object.fromEntries(result.by_tournament.map(t=>[t.label,t.count])),
     {"なごやか亭杯":2,"PMシニアオープン":1,"VICTAS杯 湿原の風オープン選手権":2});
 });
+
+test("管理・一般の戦績は大会ごとに混合複、複、単の順になり、同日同名の別大会を混ぜない", () => {
+  const me = db.createPlayer({ name: "種目順 検証者" });
+  const opp = db.createPlayer({ name: "種目順 対戦者" });
+  const name = "種目順 検証大会";
+  const date = "2026-10-03";
+  const t = db.createTournament({ name, date, public_view_enabled: true });
+  const other = db.createTournament({ name, date, public_view_enabled: true });
+  db.updateEntrySettings(t.id, { event_config: [{name:"一般の部", type:"doubles", fee:0}] });
+  const sql = require("better-sqlite3")(process.env.DB_PATH);
+  try {
+    const insert = sql.prepare(`INSERT INTO matches
+      (id,tournament_id,event,round,round_order,status,winner_id,loser_id,winner_name,loser_name,result_source,is_walkover)
+      VALUES(?,?,?,?,?,'completed',?,?,?,?,'historical_pdf',?)`);
+    const add = (id, tid, event, round, order, walkover = 0) =>
+      insert.run(id, tid, event, round, order, me.id, opp.id, me.name, opp.name, walkover);
+    add("order-single", t.id, "男子シングルス", "1回戦", 1);
+    add("order-mixed-final", t.id, "ミックス", "決勝", 3);
+    add("order-doubles", t.id, "男子複（一般）", "準決勝", 2);
+    add("order-mixed-first", t.id, "ミックス", "1回戦", 1, 1);
+    add("order-configured", t.id, "一般の部", "1回戦", 1);
+    add("order-other-tournament", other.id, "男子シングルス", "1回戦", 1);
+  } finally { sql.close(); }
+
+  const admin = db.getPlayerMatchesForEdit(me.id);
+  assert.strictEqual(admin.length, 6);
+  assert.ok(admin[0].tournament_id === other.id || admin.at(-1).tournament_id === other.id);
+  assert.deepStrictEqual(admin.filter(m => m.tournament_id === t.id).map(m => [m.event, m.round]), [
+    ["ミックス", "1回戦"], ["ミックス", "決勝"], ["一般の部", "1回戦"], ["男子複（一般）", "準決勝"], ["男子シングルス", "1回戦"],
+  ]);
+
+  const pub = require("../lib/public-players").create(db);
+  const page = pub.playerPage(pub.pidOf(me.id));
+  const { key } = page.tournaments.find(g => g.kind === "mixed");
+  assert.deepStrictEqual(page.tournaments.filter(g => g.key === key).map(g => g.kind), ["mixed","doubles","doubles","singles"]);
+  assert.strictEqual(new Set(page.tournaments.map(g => g.key)).size, 2);
+  assert.deepStrictEqual(page.tournaments.find(g => g.key === key).rows.map(m => m.round), ["1回戦","決勝"]);
+  assert.strictEqual(page.tournaments.find(g => g.key === key).rows[0].result, "walkover_win");
+});

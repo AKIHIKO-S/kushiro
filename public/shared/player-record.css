@@ -10,7 +10,7 @@
   margin: 0 auto 32px;
   color: var(--st-ink);
 }
-.kt-record :is(p, h1, h2, dl, dd, ul, ol) { margin: 0; }
+.kt-record :is(p, h1, h2, h3, h4, dl, dd, ul, ol) { margin: 0; }
 .kt-record :is(ul, ol) { list-style: none; padding: 0; }
 .kt-record h2 { font-size: 20px; line-height: 1.25; }
 .kt-record :is(button, select, summary, a):focus-visible { outline: 3px solid #1c6288; outline-offset: 2px; }
@@ -72,10 +72,14 @@
 .kt-record-history { grid-area: 1 / 1 / span 2; min-width: 0; }
 .kt-record-pair, .kt-record-notes { grid-column: 2; border-top: 2px solid var(--st-ink); padding-top: 9px; min-width: 0; }
 .kt-record-history .kt-record-title { border-bottom: 2px solid var(--st-ink); }
+.kt-record-tournament + .kt-record-tournament { margin-top: 16px; }
+.kt-record-tournament h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 9px 12px; color: var(--st-navy); font-size: 16px; overflow-wrap: anywhere; }
+.kt-record-tournament h3 time { font-size: 13px; font-weight: 500; color: var(--kr-text); }
+.kt-record-tournament h4 { padding: 6px 12px; background: var(--kr-select); font-size: 14px; overflow-wrap: anywhere; }
 .kt-record-match { border-bottom: 1px solid var(--kr-line); background: #fff; }
 .kt-record-match summary {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr) 94px 16px;
+  grid-template-columns: minmax(0, 1fr) 94px 16px;
   align-items: center;
   gap: 9px;
   min-height: 66px;
@@ -84,9 +88,7 @@
   cursor: pointer;
 }
 .kt-record-match summary::-webkit-details-marker { display: none; }
-.kt-record-match :is(time, .kt-record-date) { font: 800 19px/1.1 var(--st-num); color: var(--st-navy); white-space: nowrap; }
 .kt-record-context { display: block; font-size: 13px; line-height: 1.4; color: var(--kr-text); overflow-wrap: anywhere; }
-.kt-record-round { display: inline-block; margin-inline-start: 4px; }
 .kt-record-match strong { display: block; margin-top: 2px; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
 .kt-record-result { display: flex; justify-content: flex-end; align-items: center; gap: 8px; white-space: nowrap; }
 .kt-record-flag { background: #edf0ef; color: #39474b; font-size: 12px; font-weight: 800; border-radius: 4px; padding: 2px 5px; }
@@ -96,7 +98,7 @@
 .kt-record-chevron { width: 9px; height: 9px; justify-self: center; margin-top: -4px; border: solid #526962; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .kt-record-match[open] .kt-record-chevron { transform: rotate(225deg); margin-top: 4px; }
 .kt-record-match[open] summary, .kt-record-match summary:hover, .kt-record-pair button:hover { background: #f1f5f2; }
-.kt-record-detail { padding: 10px 14px 12px 67px; color: var(--kr-text); font-size: 14px; overflow-wrap: anywhere; }
+.kt-record-detail { padding: 10px 14px 12px; color: var(--kr-text); font-size: 14px; overflow-wrap: anywhere; }
 .kt-record-detail p + p, .kt-record-notes p { margin-top: 6px; }
 .kt-record-points { color: var(--st-ink); font-variant-numeric: tabular-nums; }
 .kt-record-notes p { font-size: 13px; color: var(--kr-text); }
@@ -124,8 +126,7 @@
   .kt-record-stats > div { padding: 9px 6px; }
   .kt-record-stats dd { font-size: 29px; }
   .kt-record-stats dd small { font-size: 10px; }
-  .kt-record-match summary { grid-template-columns: 38px minmax(0, 1fr) 76px 12px; gap: 5px; padding-inline: 8px; }
-  .kt-record-match :is(time, .kt-record-date) { font-size: 17px; }
+  .kt-record-match summary { grid-template-columns: minmax(0, 1fr) 76px 12px; gap: 5px; padding-inline: 8px; }
   .kt-record-result { gap: 3px; }
   .kt-record-score { min-width: 29px; font-size: 18px; }
   .kt-record-match strong { font-size: 14px; }

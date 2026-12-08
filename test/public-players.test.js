@@ -291,7 +291,7 @@ test("詳細の大会キーと種目種別: 年度境界、同名・同日開催
   });
   const page = read.playerPage(read.pidOf(id));
   const byEvent = Object.fromEntries(page.tournaments.map(t => [t.event, t]));
-  assert.deepEqual(page.tournaments.map(t => t.kind), ["singles", "doubles", "mixed", "other"]);
+  assert.deepEqual(page.tournaments.map(t => t.kind), ["doubles", "singles", "mixed", "other"]);
   assert.equal(byEvent["男子団体"].year, "2026年度");
   assert.equal(byEvent["一般の部"].year, "2027年度");
   assert.match(byEvent["一般の部"].key, /^[0-9a-f]{20}$/);

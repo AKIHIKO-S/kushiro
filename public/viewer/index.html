@@ -2813,12 +2813,11 @@ const V = {
  clear(el);
  const groups = p.tournaments || [];
  const years = [...new Set(groups.map(t => t.year))];
- const labels = {singles:"シングルス", doubles:"ダブルス", mixed:"混合ダブルス"};
+ const labels = {all:"すべて", mixed:"混合ダブルス", doubles:"ダブルス", singles:"シングルス"};
  if (groups.some(t => t.kind === "other")) labels.other = "その他";
  const saved = V.state.playerRecordFilter?.pid === p.pid ? V.state.playerRecordFilter : {};
  let year = years.includes(saved.year) ? saved.year : years[0];
- let kind = Object.hasOwn(labels, saved.kind) ? saved.kind
-   : Object.keys(labels).find(k => groups.some(t => t.year === year && t.kind === k)) || "singles";
+ let kind = Object.hasOwn(labels, saved.kind) ? saved.kind : "all";
  let pair = saved.pair || "";
  const link = (pid, name) => pid
    ? h("a", {href:"#player/" + pid}, name)
@@ -2843,14 +2842,10 @@ const V = {
    const state = {win:"勝", loss:"敗", walkover_win:"不戦勝", withdrew:"棄権"}[r.result];
    const played = r.result === "win" || r.result === "loss";
    const score = r.score ? r.score.replace("-", "–") : "―";
-   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t.date);
    return h("li", {}, h("details", {className:"kt-record-match"},
      h("summary", {},
-       day ? h("time", {datetime:t.date, "aria-label":day[1] + "年" + Number(day[2]) + "月" + Number(day[3]) + "日"}, Number(day[2]) + "." + Number(day[3]))
-         : h("span", {className:"kt-record-date", "aria-label":"日付不明"}, "―"),
        h("span", {},
-         h("span", {className:"kt-record-context"}, t.label,
-           r.round ? h("span", {className:"kt-record-round"}, "／ " + r.round) : null),
+         r.round ? h("span", {className:"kt-record-context"}, r.round) : null,
          h("strong", {}, r.opp_name || "対戦相手不明")),
        h("span", {className:"kt-record-result"},
          h("span", {className:"kt-record-flag" + (played ? " " + r.result : "")}, state),
@@ -2886,7 +2881,7 @@ const V = {
      return;
    }
    [...types.children].forEach(button => button.setAttribute("aria-pressed", String(button.dataset.kind === kind)));
-   const entries = groups.filter(t => t.year === year && t.kind === kind).flatMap(t => t.rows.map(r => ({t, r})));
+   const entries = groups.filter(t => t.year === year && (kind === "all" || t.kind === kind)).flatMap(t => t.rows.map(r => ({t, r})));
    const counts = rows => rows.reduce((o, row) => {
      if (row.r.result === "win") o.wins++;
      if (row.r.result === "loss") o.losses++;
@@ -2901,7 +2896,7 @@ const V = {
    ];
    const scores = h("section", {"aria-labelledby":"ktRecordStatsTitle"},
      h("header", {className:"kt-record-title"},
-       h("h2", {id:"ktRecordStatsTitle"}, labels[kind] + "成績"), h("span", {}, year)),
+       h("h2", {id:"ktRecordStatsTitle"}, (kind === "all" ? "全種目の成績" : labels[kind] + "成績")), h("span", {}, year)),
      h("dl", {className:"kt-record-stats"}, metrics.map(([label, value, unit]) =>
        h("div", {}, h("dt", {}, label), h("dd", {}, value, unit ? h("small", {}, unit) : null)))));
 
@@ -2916,10 +2911,25 @@ const V = {
    V.state.playerRecordFilter = {pid:p.pid, year, kind, pair};
    const visible = pair ? entries.filter(({r}) => r.partner_pid === pair) : entries;
    const pairLabel = pair ? pairs.get(pair)?.[0].r.partner_name : "";
+   // APIの大会順と種目順を保ったまま、同じ大会の見出しを一度だけ表示する。
+   const byTournament = new Map();
+   for (const {t, r} of visible) {
+     if (!byTournament.has(t.key)) byTournament.set(t.key, new Map());
+     const events = byTournament.get(t.key);
+     if (!events.has(t)) events.set(t, []);
+     events.get(t).push(r);
+   }
    const history = h("section", {className:"kt-record-history", "aria-labelledby":"ktRecordHistoryTitle"},
      h("header", {className:"kt-record-title"},
        h("h2", {id:"ktRecordHistoryTitle"}, "対戦結果"), h("span", {}, pairLabel ? pairLabel + " ／ " + visible.length + "件" : visible.length + "件")),
-     visible.length ? h("ol", {className:"kt-record-games"}, visible.map(({t, r}) => historyRow(t, r)))
+     visible.length ? [...byTournament.values()].map(events => {
+       const first = events.keys().next().value;
+       return h("section", {className:"kt-record-tournament"},
+         h("h3", {}, first.label, first.date ? h("time", {datetime:first.date}, first.date.replaceAll("-", "/")) : null),
+         [...events].map(([t, rows]) => h("section", {},
+           h("h4", {}, t.event || "種目不明"),
+           h("ol", {className:"kt-record-games"}, rows.map(r => historyRow(t, r))))));
+     })
        : h("p", {className:"kt-record-empty"}, "この年度・種目の公開戦績はありません。"));
    const pairButtons = [];
    function pairButton(id, label, summary) {

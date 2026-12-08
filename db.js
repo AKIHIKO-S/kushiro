@@ -8,6 +8,7 @@ const fs = require("fs");
 const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
 const { historicalRoundView } = require("./lib/historical-rounds");
 const { summarizeAppearances } = require("./lib/player-appearances");
+const { eventKind, eventTypes, compareEventGroups } = require("./lib/player-history-order");
 const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダー検証 (admin と同一実装)
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
@@ -3002,9 +3003,25 @@ function getPlayerMatchesForEdit(playerId) {
     ...m, is_manual: m.tournament_id === MANUAL_TID, withdrew: false,
   }));
   const wo = (profile?.walkovers || []).map(m => ({ ...m, is_manual: m.tournament_id === MANUAL_TID }));
-  // 日付の新しい順に、棄権・不戦勝も並べる(同じ大会の中は回戦順)
-  return real.concat(wo).sort((a, b) => String(b.tournament_date || "").localeCompare(String(a.tournament_date || ""))
-    || (a.round_order || 0) - (b.round_order || 0) || (a.match_no || 0) - (b.match_no || 0));
+  const eventsByTournament = new Map();
+  for (const m of real.concat(wo)) {
+    if (!eventsByTournament.has(m.tournament_id)) eventsByTournament.set(m.tournament_id, new Map());
+    const events = eventsByTournament.get(m.tournament_id);
+    const event = m.event || "";
+    if (!events.has(event)) events.set(event, []);
+    events.get(event).push(m);
+  }
+  // 同じ大会の種目をまとめてから並べると、棄権・不戦勝も該当種目の位置に入る。
+  const groups = [];
+  for (const [tid, events] of eventsByTournament) {
+    const types = eventTypes(stmts.getTournament.get(tid)?.event_config);
+    for (const [event, matches] of events) {
+      groups.push({ tid, event, kind: eventKind(event, types.get(event), matches), matches,
+        date: matches[0].tournament_date || "", label: matches[0].tournament_label || "" });
+    }
+  }
+  return groups.sort(compareEventGroups)
+    .flatMap(g => g.matches.sort((a, b) => (a.round_order || 0) - (b.round_order || 0) || (a.match_no || 0) - (b.match_no || 0)));
 }
 
 function getTournament(id) {
