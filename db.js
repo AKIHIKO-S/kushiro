@@ -1481,6 +1481,7 @@ function getPlayers({ search, gender, category, team, sort } = {}) {
     const q = _searchNorm(search);
     rows = rows.filter(r =>
       _searchNorm(r.name).includes(q) ||
+      _parseAliases(r.name_aliases).some(n => _searchNorm(n).includes(q)) ||
       (r.player_no || "") === q ||
       _searchNorm(r.furigana).includes(q) ||
       _searchNorm(r.team).includes(q) ||
@@ -1614,6 +1615,14 @@ function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
       SELECT DISTINCT name FROM players WHERE id IN (SELECT id FROM chain) AND name != @name
     `).all({ root: player.id, name: player.name }).map(r => r.name);
   } catch (e) { player.former_names = []; }
+  player.identity_history = sqlite.prepare(`WITH RECURSIVE chain(id) AS (
+      SELECT @id UNION SELECT p.id FROM players p JOIN chain c ON p.merged_into=c.id)
+    SELECT pm.* FROM player_merges pm WHERE pm.survivor_id IN (SELECT id FROM chain)
+      OR pm.dup_id IN (SELECT id FROM chain) ORDER BY pm.rowid DESC`).all({ id: player.id })
+    .map(r => ({ id: r.id, ...mergeIdentityChange(r), operator: r.operator,
+      recorded_at: r.merged_at, undone_at: r.undone_at })).filter(r => r.kind);
+  player.former_names = [...new Set([...player.former_names, ...player.identity_history
+    .filter(r => !r.undone_at).flatMap(r => [r.old_name, r.new_name])])].filter(n => n && n !== player.name);
   return player;
 }
 
@@ -2356,7 +2365,52 @@ function auditOperatorCode(value) {
   const code = String(value || "").trim();
   return /^[A-Za-z0-9_-]{3,32}$/.test(code) ? code : "";
 }
+function mergeIdentityChange(row) {
+  try { return JSON.parse(row.survivor_before_json || "{}").identity_change || {}; } catch (_) { return {}; }
+}
+
+// 氏名の違いだけでは本人判定しない。選んだ2件と付替対象を固定してから承認する。
+function prepareManualPlayerMerge(survivor, dup, change) {
+  if (!change || !["surname_change", "name_completion", "duplicate"].includes(change.kind)) {
+    return { error: "統合の区分を選択してください" };
+  }
+  const selected = [survivor, dup].find(p => p.id === change.name_source_id);
+  if (!selected) return { error: "現在の氏名として採用する登録を選んでください" };
+  const changedOn = String(change.changed_on || "");
+  const date = new Date(changedOn + "T00:00:00Z");
+  if (changedOn && (!/^\d{4}-\d{2}-\d{2}$/.test(changedOn) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== changedOn)) {
+    return { error: "変更日は実在する日付を指定するか、不明の場合は空欄にしてください" };
+  }
+  const clash = sqlite.prepare(`SELECT m.id FROM matches m
+    LEFT JOIN entrants a ON a.id=m.player1_entrant_id LEFT JOIN entrants b ON b.id=m.player2_entrant_id
+    WHERE @s IN (m.winner_id,m.loser_id,m.player1_id,m.player2_id,m.historical_winner_partner_id,
+      m.historical_loser_partner_id,a.player_id,a.partner_player_id,b.player_id,b.partner_player_id)
+    AND @d IN (m.winner_id,m.loser_id,m.player1_id,m.player2_id,m.historical_winner_partner_id,
+      m.historical_loser_partner_id,a.player_id,a.partner_player_id,b.player_id,b.partner_player_id) LIMIT 1`)
+    .get({ s: survivor.id, d: dup.id });
+  const pair = sqlite.prepare(`SELECT id FROM entrants WHERE (player_id=@s AND partner_player_id=@d)
+    OR (player_id=@d AND partner_player_id=@s) LIMIT 1`).get({ s: survivor.id, d: dup.id });
+  if (clash || pair) return { error: "同じ対戦またはペアに両方の選手IDがあります。原本とID照合を訂正してから統合してください" };
+  const refs = {};
+  for (const [table, col] of MERGE_REPOINT) {
+    refs[table + "." + col] = sqlite.prepare(`SELECT id FROM ${table} WHERE ${col}=? ORDER BY id`).all(dup.id).map(r => r.id);
+  }
+  for (const [table, key] of [["tournament_players", "tournament_id || ':' || event"], ["coach_players", "coach_id"], ["push_subscriptions", "endpoint"]]) {
+    refs[table] = sqlite.prepare(`SELECT ${key} AS id FROM ${table} WHERE player_id=? ORDER BY 1`).all(dup.id).map(r => r.id);
+  }
+  const identity = { kind: change.kind, changed_on: changedOn, name_source_id: selected.id,
+    old_name: (selected.id === survivor.id ? dup : survivor).name, new_name: selected.name,
+    survivor_name: survivor.name, survivor_furigana: survivor.furigana || "", new_furigana: selected.furigana || "",
+    source_name: dup.name, survivor_no: survivor.player_no || "", source_no: dup.player_no || "" };
+  const signature = crypto.createHash("sha256").update(JSON.stringify({ survivor, dup, refs, identity })).digest("hex");
+  const count = prefix => new Set(Object.entries(refs).filter(([k]) => k.startsWith(prefix + ".")).flatMap(([, ids]) => ids)).size;
+  const slim = p => ({ id: p.id, name: p.name, team: p.team, furigana: p.furigana, player_no: p.player_no });
+  return { ok: true, dry_run: true, preview_signature: signature, identity_change: identity,
+    survivor: slim(survivor), duplicate: slim(dup), counts: { matches: count("matches"), entrants: count("entrants"),
+      achievements: count("achievements"), affiliations: count("affiliations") } };
+}
 function mergePlayers(survivorId, dupId, opts = {}) {
+  if (opts.dry_run && opts.identity_change === undefined) return { error: "確認する統合の区分と現在の氏名を指定してください" };
   if (!survivorId || !dupId) return { error: "結合する2名を指定してください" };
   if (survivorId === dupId) return { error: "同一の選手は結合できません" };
   const survivor = stmts.getPlayer.get(survivorId);
@@ -2364,6 +2418,13 @@ function mergePlayers(survivorId, dupId, opts = {}) {
   if (!survivor || !dup) return { error: "選手が見つかりません" };
   if (survivor.merged_into) return { error: "統合先の選手が既に別の選手へ統合済みです。先にそのマージを取り消してください" };
   if (dup.merged_into) return { error: "統合元の選手は既に統合済みです。先にそのマージを取り消してください" };
+  let manual = null;
+  if (opts.identity_change !== undefined) {
+    manual = prepareManualPlayerMerge(survivor, dup, opts.identity_change);
+    if (manual.error || opts.dry_run) return manual;
+    if (opts.same_person_confirmed !== true) return { error: "同一人物であることを確認してください" };
+    if (opts.preview_signature !== manual.preview_signature) return { error: "統合対象の内容が変わりました。変更内容をもう一度確認してください" };
+  }
   const mergeId = uid();
   const tx = sqlite.transaction(() => {
     const refs = {};
@@ -2412,6 +2473,7 @@ function mergePlayers(survivorId, dupId, opts = {}) {
     const before = { furigana: survivor.furigana || "", team: survivor.team || "",
       branch: survivor.branch || "", note: survivor.note || "",
       added_appearances: dup.appearances || 0 };
+    if (manual) before.identity_change = manual.identity_change;
     sqlite.prepare(`UPDATE players SET
       furigana = CASE WHEN COALESCE(furigana,'')='' THEN ? ELSE furigana END,
       team     = CASE WHEN COALESCE(team,'')=''     THEN ? ELSE team END,
@@ -2422,9 +2484,10 @@ function mergePlayers(survivorId, dupId, opts = {}) {
       WHERE id = ?`).run(dup.furigana || "", dup.team || "", dup.branch || "", dup.note || "", dup.appearances || 0, survivorId);
     // dup の氏名と別名を survivor の別名へ引き継ぐ(統合した書き間違いで申し込まれても自動照合で一致させる)。
     {
-      const have = new Set([_playerNameKey(survivor.name), ..._parseAliases(survivor.name_aliases).map(_playerNameKey)]);
+      const finalName = manual ? manual.identity_change.new_name : survivor.name;
+      const have = new Set([_playerNameKey(finalName), ..._parseAliases(survivor.name_aliases).map(_playerNameKey)]);
       const merged = _parseAliases(survivor.name_aliases);
-      [dup.name, ..._parseAliases(dup.name_aliases)].forEach(n => {
+      [survivor.name, dup.name, ..._parseAliases(dup.name_aliases)].forEach(n => {
         const k = _playerNameKey(n);
         if (k && !have.has(k)) { have.add(k); merged.push(normalizeName(n)); }
       });
@@ -2433,6 +2496,8 @@ function mergePlayers(survivorId, dupId, opts = {}) {
       before.aliases_after = after;
       if (after !== (survivor.name_aliases || "")) sqlite.prepare("UPDATE players SET name_aliases=? WHERE id=?").run(after, survivorId);
     }
+    if (manual) sqlite.prepare("UPDATE players SET name=?,furigana=? WHERE id=?")
+      .run(manual.identity_change.new_name, manual.identity_change.new_furigana, survivorId);
     // dup は削除せず「統合済み」として残す (旧IDのリンク温存 + 取り消し可能 + 改姓前表記の証跡)
     sqlite.prepare(`UPDATE players SET merged_into = ?, updated_at = datetime('now','localtime') WHERE id = ?`)
       .run(survivorId, dupId);
@@ -2503,10 +2568,13 @@ function unmergePlayers(mergeId, opts = {}) {
     // マージ後に手で書き換えた値は温存する。
     const cur = stmts.getPlayer.get(log.survivor_id);
     const undoFill = f => (before[f] === "" && (cur[f] || "") === (dup[f] || "")) ? "" : (cur[f] || "");
-    sqlite.prepare(`UPDATE players SET furigana=?, team=?, branch=?, note=?,
+    const identity = before.identity_change;
+    const oldName = identity && cur.name === identity.new_name ? identity.survivor_name : cur.name;
+    const oldFuri = identity && (cur.furigana || "") === identity.new_furigana ? identity.survivor_furigana : undoFill("furigana");
+    sqlite.prepare(`UPDATE players SET name=?, furigana=?, team=?, branch=?, note=?,
       appearances = MAX(0, COALESCE(appearances,0) - ?),
       updated_at = datetime('now','localtime') WHERE id = ?`)
-      .run(undoFill("furigana"), undoFill("team"), undoFill("branch"), undoFill("note"),
+      .run(oldName, oldFuri, undoFill("team"), undoFill("branch"), undoFill("note"),
         before.added_appearances || 0, log.survivor_id);
     // 別名の引き継ぎを戻す(統合後に手で変えていなければ)
     if (before.aliases_after != null && (cur.name_aliases || "") === before.aliases_after) {
@@ -2525,13 +2593,16 @@ function unmergePlayers(mergeId, opts = {}) {
 // マージ履歴 (オーナーパネルの一覧/取り消し用)
 function listPlayerMerges(limit = 50) {
   return sqlite.prepare(`SELECT pm.id, pm.survivor_id, pm.dup_id, pm.operator, pm.merged_at,
-      pm.undone_at, pm.undo_operator,
+      pm.undone_at, pm.undo_operator, pm.survivor_before_json,
       s.name AS survivor_name, s.team AS survivor_team,
       d.name AS dup_name, d.team AS dup_team
     FROM player_merges pm
     LEFT JOIN players s ON s.id = pm.survivor_id
     LEFT JOIN players d ON d.id = pm.dup_id
-    ORDER BY pm.rowid DESC LIMIT ?`).all(Math.min(parseInt(limit) || 50, 500));
+    ORDER BY pm.rowid DESC LIMIT ?`).all(Math.min(parseInt(limit) || 50, 500)).map(row => {
+      const { survivor_before_json, ...item } = row;
+      return { ...item, identity_change: mergeIdentityChange(row) };
+    });
 }
 
 function _normName(s) { return String(s == null ? "" : s).replace(/[\s　]+/g, ""); }

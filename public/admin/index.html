@@ -8141,12 +8141,119 @@ const A = {
  },
 
  // ─── 選手の重複結合 (マージ) #275 ──────────
+ async openManualMerge(initial) {
+   if (!(await A.ensureOwner())) return;
+   const previous = document.querySelector(".modal-bg");
+   if (previous && initial && !confirm("選手編集の未保存の内容は保存されません。統合する登録の選択へ進みますか？")) return;
+   previous?.remove();
+   const picked = [initial || null, null];
+   const kind = h("select", { className: "input", id: "manualMergeKind" },
+     h("option", { value: "" }, "選択してください"), h("option", { value: "surname_change" }, "改姓"),
+     h("option", { value: "name_completion" }, "名字のみ・氏名の補完"), h("option", { value: "duplicate" }, "重複・表記違い"));
+   const name = h("select", { className: "input", id: "manualMergeName" });
+   const date = h("input", { className: "input", type: "date", id: "manualMergeDate" });
+   const message = h("p", { role: "alert", className: "text-sm" });
+   const info = h("div", { "aria-live": "polite" });
+   const ack = h("input", { type: "checkbox", id: "manualMergeAck" });
+   const save = h("button", { type: "button", className: "btn btn-danger", disabled: true }, "同一選手として統合する");
+   let plan = null, data = null, busy = false, revision = 0;
+   const invalidate = () => { revision++; plan = null; data = null; ack.checked = false; save.disabled = true; info.replaceChildren(); message.textContent = ""; };
+   const describe = p => `${p.name} ／ ${p.team || "所属なし"} ／ 選手番号 ${p.player_no || "未付与"}`;
+   const updateNames = () => {
+     invalidate();
+     const value = name.value;
+     name.replaceChildren(h("option", { value: "" }, "現在の氏名として採用する登録を選択"),
+       ...picked.filter(Boolean).map(p => h("option", { value: p.id }, describe(p))));
+     if (picked.some(p => p && p.id === value)) name.value = value;
+   };
+   const picker = i => {
+     let version = 0, timer;
+     const search = h("input", { className: "input", type: "search", id: "manualMergeSearch" + i,
+       placeholder: "氏名・旧姓・ふりがな・選手番号", autocomplete: "off" });
+     const choices = h("select", { className: "input", id: "manualMergeSelect" + i,
+       "aria-label": `登録${i + 1}の候補`, style: { marginTop: "8px" } });
+     const status = h("p", { className: "text-sm text-sub", role: "status" });
+     let rows = picked[i] ? [picked[i]] : [];
+     const render = () => {
+       choices.replaceChildren(h("option", { value: "" }, "候補から選択してください"),
+         ...rows.map(p => h("option", { value: p.id }, describe(p))));
+       choices.value = picked[i]?.id || "";
+     };
+     render();
+     choices.addEventListener("change", () => { picked[i] = rows.find(p => p.id === choices.value) || null; updateNames(); });
+     search.addEventListener("input", () => {
+       clearTimeout(timer); const current = ++version;
+       picked[i] = null; rows = []; render(); updateNames(); status.textContent = "";
+       if (!search.value.trim()) return;
+       timer = setTimeout(async () => {
+         status.textContent = "候補を検索しています。";
+         try {
+           const result = await api.get("/api/players?search=" + encodeURIComponent(search.value.trim()));
+           if (current !== version || !search.isConnected) return;
+           if (!Array.isArray(result)) throw new Error("候補を取得できませんでした");
+           rows = result.slice(0, 40); render();
+           status.textContent = rows.length ? `${result.length}件。氏名・所属・番号を確認して選択してください。` : "候補がありません。検索語を変更してください。";
+         } catch (e) { if (current === version && search.isConnected) status.textContent = "検索に失敗しました。入力し直してください。"; }
+       }, 300);
+     });
+     return h("div", { className: "field" }, h("label", { className: "field-label", for: search.id }, `登録${i + 1}を検索`), search, choices, status);
+   };
+   [kind, name, date].forEach(el => el.addEventListener("change", invalidate));
+   ack.addEventListener("change", () => { save.disabled = busy || !plan || !ack.checked; });
+   const check = h("button", { type: "button", className: "btn" }, "変更内容を確認");
+   check.addEventListener("click", async () => {
+     invalidate();
+     if (!picked[0] || !picked[1] || picked[0].id === picked[1].id) { message.textContent = "異なる2件の登録を選択してください。"; return; }
+     const pair = [...picked].sort((a, b) => (a.created_at || "9999").localeCompare(b.created_at || "9999"));
+     const request = { duplicate_id: pair[1].id,
+       identity_change: { kind: kind.value, name_source_id: name.value, changed_on: date.value } };
+     const current = revision;
+     check.disabled = true;
+     try {
+       const r = await A.ownerFetch(`/api/players/${pair[0].id}/merge`, { method: "POST", body: { ...request, dry_run: true } });
+       if (current !== revision || !info.isConnected) return;
+       if (!r.ok || r.json?.error) throw new Error(r.json?.error || "変更内容を取得できませんでした");
+       plan = r.json; data = { id: pair[0].id, ...request };
+       info.replaceChildren(h("h4", {}, "統合後の登録"), h("p", {}, `氏名：${plan.identity_change.new_name}`),
+         h("p", {}, `残す登録：${describe(plan.survivor)}（先に登録されたID）`),
+         h("p", {}, `統合元：${describe(plan.duplicate)}`),
+         h("p", {}, `${plan.identity_change.old_name} → ${plan.identity_change.new_name} ／ 変更日：${plan.identity_change.changed_on || "不明"}`),
+         h("p", {}, `付け替える記録：試合${plan.counts.matches}件・出場枠${plan.counts.entrants}件・入賞${plan.counts.achievements}件・所属履歴${plan.counts.affiliations}件`),
+         h("p", { className: "text-sm text-sub" }, "元のIDと氏名、区分、変更日、記録日時、担当コードを管理用の履歴に保存します。公開設定と試合の勝敗・得点は変更しません。"));
+     } catch (e) { if (current === revision) message.textContent = e.message; }
+     finally { check.disabled = false; }
+   });
+   save.addEventListener("click", async () => {
+     if (!plan || !data || !ack.checked || busy) return;
+     busy = true; save.disabled = true; check.disabled = true;
+     try {
+       const { id, ...request } = data;
+       const r = await A.ownerFetch(`/api/players/${id}/merge`, { method: "POST", body: { ...request,
+         preview_signature: plan.preview_signature, same_person_confirmed: true } });
+       if (!r.ok || r.json?.error) throw new Error(r.json?.error || "統合できませんでした");
+       bg.remove(); A._playerSuggestCache = null;
+       toast("統合しました。改姓・氏名補完の記録は選手詳細で確認できます。", "ok");
+       try { await A.reload(); await A.editPlayer({ id }); }
+       catch (_) { toast("統合は完了しています。一覧を再読み込みして履歴を確認してください。", "err"); }
+     } catch (e) { invalidate(); message.textContent = e.message; }
+     finally { busy = false; check.disabled = false; }
+   });
+   const body = h("div", {}, h("p", { className: "text-sm text-sub" }, "同一人物の別登録だけを統合します。名前が一致しない登録も検索できます。"),
+     h("div", { className: "two-col" }, picker(0), picker(1)),
+     h("div", { className: "field" }, h("label", { className: "field-label", for: kind.id }, "統合の区分"), kind),
+     h("div", { className: "field" }, h("label", { className: "field-label", for: name.id }, "現在の氏名"), name),
+     h("div", { className: "field" }, h("label", { className: "field-label", for: date.id }, "改姓・変更日（不明の場合は空欄）"), date),
+     check, message, info, h("label", { className: "flex gap-2", style: { alignItems: "center", marginTop: "16px", minHeight: "44px" } }, ack, "両方の登録が同一人物であることを確認しました"));
+   updateNames();
+   const bg = openModal("選手を指定して統合", body, save, { size: "lg", trapFocus: true });
+ },
  async openMergeDialog() {
  let data;
  try { data = await api.get("/api/player-merge/candidates"); }
  catch (e) { return toast("重複候補の取得に失敗: " + e.message, "err"); }
  const groups = (data && data.groups) || [];
  const body = h("div", {});
+ body.appendChild(h("button", { className: "btn btn-ghost mb-3", onClick: () => A.openManualMerge() }, "選手を指定して統合（改姓・名字のみ）"));
  body.appendChild(h("div", { className: "text-sm text-sub mb-3", style: { lineHeight: "1.6" } },
  groups.length
  ? `確認待ちの候補が ${groups.length} 組あります。一字違い・所属違いは別人の場合があります。同じ選手だと確認できた組だけオーナーが統合してください。統合元のIDは残り、オーナーの「選手マージ履歴」から取り消せます。`
@@ -8370,7 +8477,7 @@ const A = {
  let list = [...A.state.players];
  if (q) list = list.filter(p =>
  String(p.player_no || "") === q ||
- [p.name, p.furigana, p.team, p.branch].some(v => normalizePlayerSearch(v).includes(q)));
+ [p.name, p.furigana, p.team, p.branch, p.name_aliases].some(v => normalizePlayerSearch(v).includes(q)));
  if (g !== "all") list = list.filter(p => p.gender === g);
  if (noId) list = list.filter(p => !p.player_no);
 
@@ -9231,6 +9338,8 @@ const A = {
  h("input", { className: "input", id: "plFuri", value: p.furigana || "",
    placeholder: "例: やまだ たろう" })),
  ),
+ !isNew ? h("div", { className: "field" },
+   h("button", { type: "button", className: "btn btn-ghost", onClick: () => A.openManualMerge(p) }, "この選手と別の登録を統合")) : null,
  !isNew ? h("section", {className:"field", "aria-labelledby":"playerAppearancesTitle"},
    h("h3", {className:"field-label", id:"playerAppearancesTitle"}, "通算の大会出場回数"),
    h("p", {}, h("strong", {className:"num"}, String(p.appearances || 0)), " 回"),
@@ -9345,6 +9454,10 @@ const A = {
        background: "#f1f5f9", color: "#475569", borderRadius: "10px", fontWeight: 600 } }, nm))),
    h("div", { className: "text-xs text-sub", style: { marginTop: "4px" } },
      "この選手に統合された旧登録の氏名です（過去大会・旧表記との照合用）。統合の取り消しはオーナーの「選手マージ履歴」から。")) : null,
+ !isNew ? h("section", { className: "field" }, h("h3", { className: "field-label" }, "改姓・氏名補完の記録（管理用）"),
+   ...(p.identity_history || []).map(item => h("p", { className: "text-sm" },
+     `${item.kind === "surname_change" ? "改姓" : item.kind === "name_completion" ? "氏名補完" : "重複・表記違い"}：${item.old_name} → ${item.new_name}`,
+     h("br"), `変更日：${item.changed_on || "不明"} ／ 記録：${item.recorded_at} ／ 担当：${item.operator || "未記録"}${item.undone_at ? " ／ 取消済：" + item.undone_at : ""}`))) : null,
 
  // ─── 対戦相手別の成績 (H2H・運営照会用) ───
  (!A.entryOnly && opponents && opponents.length) ? h("div", { className: "field" },
@@ -10250,7 +10363,8 @@ const A = {
          } }, "取り消す")),
        h("div", { className: "text-xs text-sub" },
          (m.merged_at || ""), m.operator ? `　実施: ${m.operator}` : "",
-         undone ? `　取消: ${m.undone_at}${m.undo_operator ? " / " + m.undo_operator : ""}` : "")));
+         undone ? `　取消: ${m.undone_at}${m.undo_operator ? " / " + m.undo_operator : ""}` : ""),
+       m.identity_change?.kind ? h("p", {}, `${m.identity_change.kind === "surname_change" ? "改姓" : m.identity_change.kind === "name_completion" ? "氏名補完" : "重複・表記違い"}：${m.identity_change.old_name} → ${m.identity_change.new_name}（変更日：${m.identity_change.changed_on || "不明"}）`) : null));
    });
    openModal("選手マージ履歴", body, null);
  },

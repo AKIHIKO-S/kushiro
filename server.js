@@ -2159,8 +2159,12 @@ app.post("/api/player-merge/not-same/remove", requireAdmin, (req, res) => {
 app.post("/api/players/:id/merge", requireOwner, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
-  const r = db.mergePlayers(req.params.id, (req.body || {}).duplicate_id, { operator });
+  const b = req.body || {};
+  const r = db.mergePlayers(req.params.id, b.duplicate_id, { operator,
+    identity_change: b.identity_change, dry_run: b.dry_run === true,
+    preview_signature: b.preview_signature, same_person_confirmed: b.same_person_confirmed });
   if (r.error) return res.status(400).json(r);
+  if (r.dry_run) return res.json(r);
   auditOwner(req, "players_merge", "survivor=" + req.params.id + " dup=" + ((req.body || {}).duplicate_id || "") +
     " merge_id=" + (r.merge_id || ""));
   res.json(r);
