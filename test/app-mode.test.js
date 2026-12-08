@@ -198,7 +198,8 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   const suggestions = await fetch(suggestionURL,{headers:own});
   assert.strictEqual(suggestions.status,200);
   assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");
-  assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[],first_number:"",partner_number:""});
+  assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[],first_number:"",partner_number:"",
+    registration:{first:{allowed:true,review:""},partner:{allowed:false,review:""}}});
   assert.strictEqual((await fetch(suggestionURL.replace(/slot=1$/,"slot=2.5"),{headers:own})).status,404);
   const all = await Promise.all(["戦績確認甲","戦績確認乙"].map(name=>fetch(BASE+"/api/players",{
     method:"POST",headers:adm,body:JSON.stringify({name})

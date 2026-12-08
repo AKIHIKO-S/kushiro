@@ -12860,21 +12860,42 @@ function historicalReviewStore() {
   if (!historicalReview) historicalReview = require("./historical-review").createHistoricalReviewStore(null,sqlite);
   return historicalReview;
 }
+function historicalRegistrationProfile(rawName, team) {
+  const name=normalizeName(rawName), key=_playerNameKey(name);
+  if (!looksLikeValidPlayerName(name).ok || [...key].length<3 ||
+      /\d|[（）()・／/]|名無し|不明|未定|欠場|棄権|希望者/u.test(name)) {
+    return {error:"原本の枠に、選手個人の正式な氏名が必要です"};
+  }
+  return {name,key,team};
+}
+
+function historicalSlotRegistrationOptions(slot) {
+  const candidates = historicalIdentityCandidates(slot);
+  const registration = {};
+  for (const [role,name,team,id] of [["first",slot.name,slot.team,slot.player_id],
+    ["partner",slot.partner_name,slot.partner_team,slot.partner_player_id]]) {
+    const allowed = !id && !historicalRegistrationProfile(name,team).error;
+    const rows = [...candidates[role]].sort((a,b)=>a.number.localeCompare(b.number));
+    // 候補や原本が確認後に変わった場合は、別人として登録する前にもう一度確認する。
+    const review = allowed && rows.length ? crypto.createHash("sha256").update(JSON.stringify(
+      [slot.tournament_id,slot.event,slot.slot,role,name,team,rows])).digest("hex") : "";
+    registration[role] = {allowed,review};
+  }
+  return {...candidates,registration};
+}
+
 function historicalPlayerRegistration() {
   let pool, merged;
   return {
-    validate(rawName,team) {
-      const name=normalizeName(rawName), key=_playerNameKey(name);
-      if (!looksLikeValidPlayerName(name).ok || [...key].length<3 ||
-          /\d|[（）()・／/]|名無し|不明|未定|欠場|棄権|希望者/u.test(name)) {
-        return {error:"原本の枠に、選手個人の正式な氏名が必要です"};
-      }
+    validate(rawName,team,{candidatesReviewed=false}={}) {
+      const profile=historicalRegistrationProfile(rawName,team);
+      if (profile.error || candidatesReviewed) return profile;
       pool ??= _loadPlayerMatchPool();
       merged ??= sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all().map(p=>_playerNameKey(p.name));
-      if (matchPersonToPlayers({name},pool).candidates?.length || merged.includes(key)) {
+      if (matchPersonToPlayers({name:profile.name},pool).candidates?.length || merged.includes(profile.key)) {
         return {error:"既存の選手候補が見つかりました。候補を選んで照合してください",code:"historical_identity_candidate"};
       }
-      return {name,key,team};
+      return profile;
     },
     create({name,team},event) {
       const gender=/^女子(?!男子)/u.test(event)?"female":/^男子(?!女子)/u.test(event)?"male":"";
@@ -12887,8 +12908,8 @@ function saveHistoricalMatchReview(tid,event,id,data,actor) {
 }
 function saveHistoricalIdentity(tid,event,data,actor) {
   const store = historicalReviewStore();
-  const fields = [["create_first","name","team","player_id","number"],
-    ["create_partner","partner_name","partner_team","partner_player_id","partner_number"]];
+  const fields = [["create_first","first","name","team","player_id","number"],
+    ["create_partner","partner","partner_name","partner_team","partner_player_id","partner_number"]];
   const requested = fields.filter(([flag])=>data[flag]===true);
   if (!requested.length) return store.setIdentity(tid,event,data,actor);
   const rollback = new Error("過去戦績の新規登録を確定しない");
@@ -12900,18 +12921,31 @@ function saveHistoricalIdentity(tid,event,data,actor) {
       const registration = historicalPlayerRegistration(), prepared = {...data};
       const names = new Set();
       const profiles=[];
-      for (const [flag,nameKey,teamKey,idKey,numberKey] of requested) {
+      let options;
+      for (const [,role,nameKey,teamKey,idKey,numberKey] of requested) {
         if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
-        const profile=registration.validate(slot[nameKey],slot[teamKey]);
-        if (profile.error) return {...profile,role:flag==="create_first"?"first":"partner"};
+        const review = data[role+"_candidate_review"];
+        if (review) {
+          options ??= historicalSlotRegistrationOptions(slot).registration;
+          if (review !== options[role].review) return {
+            error:"原本の出場枠または選手候補が変わりました。候補をもう一度確認してください",
+            code:"historical_identity_candidate",role,
+          };
+        }
+        const profile=registration.validate(slot[nameKey],slot[teamKey],{candidatesReviewed:!!review});
+        if (profile.error) return {...profile,role};
         if (names.has(profile.key)) return {error:"同じ氏名を複数の位置に新規登録できません"};
         names.add(profile.key);
         profiles.push([numberKey,profile]);
       }
-      for (const [numberKey,profile] of profiles) prepared[numberKey]=registration.create(profile,event).player_no;
+      const created = profiles.map(([numberKey,profile])=>{
+        const player=registration.create(profile,event);
+        prepared[numberKey]=player.player_no;
+        return {name:player.name,number:player.player_no};
+      });
       outcome = store.setIdentity(tid,event,prepared,actor);
       if (data.preview===true || outcome.error) throw rollback;
-      return outcome;
+      return {...outcome,created_players:created};
     }).immediate();
   } catch (err) {
     if (err===rollback) return outcome;
@@ -16512,7 +16546,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
-  historicalPlayerRegistration, saveHistoricalMatchReview,
+  historicalPlayerRegistration, historicalSlotRegistrationOptions, saveHistoricalMatchReview,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,

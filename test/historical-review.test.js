@@ -378,6 +378,52 @@ test("新規登録時に候補が見つかったら、同じ出場枠の候補�
   assert.equal(store.setIdentity(t.id,event,{slot:1,number:candidates.first[0].number},"owner").slots[0].player_id,a.id);
 });
 
+test("候補を確認して別人を発番し、候補の差し替えと再送では二重登録しない",()=>{
+  const t=db.createTournament({name:"別人登録の検証"}), event="男子シングルス";
+  const existing=db.createPlayer({name:"照合 同名人",team:"登録クラブ"});
+  const opponent=db.createPlayer({name:"合成 相手人",team:"対戦クラブ"});
+  store.seedRoster(t.id,event,[
+    {slot:1,name:existing.name,team:"原本クラブ"},
+    {slot:2,name:opponent.name,team:opponent.team,player_id:opponent.id},
+  ]);
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,
+    winner_name,winner_team,loser_name,loser_team,loser_id,winner_sets,loser_sets)
+    VALUES('registration-fixture',?,?,'決勝',7,'completed','historical_pdf',?,?,?,?,?,3,1)`)
+    .run(t.id,event,existing.name,"原本クラブ",opponent.name,opponent.team,opponent.id);
+  const options=()=>db.historicalSlotRegistrationOptions(store.getIdentitySlot(t.id,event,1));
+  const save=data=>db.saveHistoricalIdentity(t.id,event,{slot:1,create_first:true,...data},"owner");
+  const start=options();
+  assert.deepEqual(start.first.map(p=>p.number),[existing.player_no]);
+  assert.equal(start.registration.first.allowed,true);
+  assert.equal(start.registration.partner.allowed,false);
+  assert.equal(save({preview:true}).code,"historical_identity_candidate");
+
+  const stale={first_candidate_review:start.registration.first.review};
+  const preview=save({...stale,preview:true});
+  assert.equal(preview.first.team,"原本クラブ");
+  assert.equal(preview.matches,1);
+  assert.equal(preview.created_players,undefined);
+  assert.equal(store.getIdentitySlot(t.id,event,1).player_id,null);
+  db.createPlayer({name:existing.name,team:"別クラブ"});
+  const before=db.getPlayers().length;
+  assert.equal(save(stale).code,"historical_identity_candidate");
+  assert.equal(db.getPlayers().length,before);
+
+  const reviewed={first_candidate_review:options().registration.first.review};
+  const linked=save(reviewed);
+  assert.ok(!linked.error,linked.error);
+  const person=db.getPlayer(linked.slots[0].player_id);
+  assert.notEqual(person.id,existing.id);
+  assert.match(person.player_no,/^\d{6}$/);
+  assert.equal(person.team,"原本クラブ");
+  assert.equal(person.historical_roster_private,1);
+  assert.deepEqual(linked.created_players,[{name:existing.name,number:person.player_no}]);
+  assert.deepEqual(sql.prepare("SELECT winner_id,winner_sets,loser_sets FROM matches WHERE id='registration-fixture'").get(),
+    {winner_id:person.id,winner_sets:3,loser_sets:1});
+  assert.match(save(reviewed).error,/既存の選手ID/);
+  assert.equal(db.getPlayers().length,before+1);
+});
+
 test("旧台帳で統合された氏名から、現行の選手IDを候補として選べる", () => {
   const old=db.createPlayer({name:"旧録 三津子",team:"合成所属"}), active=db.createPlayer({name:"架空 実澄",team:"合成所属"});
   sql.prepare("UPDATE players SET merged_into=? WHERE id=?").run(active.id,old.id);

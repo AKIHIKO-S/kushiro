@@ -200,8 +200,8 @@
           <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
           <label id="partnerField" class="hidden">相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
         </div>
-        <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox">原本の氏名・所属で選手を新規登録</label>
-        <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox">原本の氏名・所属で相方を新規登録</label>
+        <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox"><span id="createFirstLabel">選手を新規登録する</span></label>
+        <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox"><span id="createPartnerLabel">相方を新規登録する</span></label>
         <div class="identity-links hidden" id="bulkSlotActions">
           <button class="quiet bulk-action" type="button" id="bulkFirst">選手を大会内で一括照合</button>
           <button class="quiet bulk-action" type="button" id="bulkPartner">相方を大会内で一括照合</button>
@@ -793,12 +793,15 @@
     function clearIdentityFields() {
       $("firstNumber").value=$("partnerNumber").value="";
     }
+    let slotRegistration = {};
     function syncIdentityNumbers() {
       const pair = !$("partnerField").classList.contains("hidden");
       $("firstNumber").required=!$("createFirst").checked;
       $("firstNumber").disabled=$("createFirst").checked;
       $("partnerNumber").required=pair && !$("createPartner").checked;
       $("partnerNumber").disabled=!pair || $("createPartner").checked;
+      $("identitySubmit").textContent=$("createFirst").checked || $("createPartner").checked
+        ? "新規登録して紐づける" : "選手を確認して紐づける";
     }
     async function updateIdentityFields(retryRole="",feedback="") {
       if(!feedback)$("identitySection").style.removeProperty("min-height");
@@ -815,6 +818,7 @@
       syncIdentityNumbers();
       if(!keepDraft && !retryRole)for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
       const turn=++lookupVersion;
+      slotRegistration={};
       $("identitySubmit").disabled=true;
       if(!keepDraft)for(const id of ["firstNumber","partnerNumber"]) $(id).readOnly=false;
       if(feedback) {
@@ -837,45 +841,72 @@
         };
         fill("first",out.first,out.first_number,"候補を選択");
         fill("partner",out.partner,out.partner_number,"相方の候補を選択");
-        for(const [role,create,linked,choices] of [["first","createFirst",out.first_number,out.first],["partner","createPartner",out.partner_number,out.partner]]) {
-          const hide=(role==="partner" && !pair) || !!linked || !!choices.length;
-          $(create+"Field").classList.toggle("hidden",hide);
-          if(hide)$(create).checked=false;
+        slotRegistration=out.registration;
+        for(const [role,create,person] of [["first","createFirst","選手"],["partner","createPartner","相方"]]) {
+          const option=slotRegistration[role];
+          $(create+"Field").classList.toggle("hidden",!option.allowed);
+          $(create+"Label").textContent=option.review
+            ? "候補を確認し、別人として"+person+"を新規登録する" : "原本の氏名・所属で"+person+"を新規登録する";
+          if(!option.allowed)$(create).checked=false;
         }
         syncIdentityNumbers();
-        if(!feedback)message(retryRole ? "既存の選手候補が見つかりました。表示された候補から選んで照合してください。" :
-          out.first.length || out.partner.length ? "" : "候補がいない場合は、選手IDを指定するか新規登録を選択してください。","","identityMessage");
+        if(!feedback)message(retryRole ? "候補が変わりました。候補を選ぶか、別人と確認できた場合は新規登録を選んでください。" : "","","identityMessage");
         if(retryRole)($(retryRole+"ChoicesField").classList.contains("hidden")?$(retryRole+"Number"):$(retryRole+"Choices")).focus();
       } catch(err) {if(turn===lookupVersion)message(feedback ? feedback+" 候補を更新できませんでした。"+err.message : err.message,"error","identityMessage");}
       finally {if(turn===lookupVersion)$("identitySubmit").disabled=false;}
     }
-    $("createFirst").onchange=$("createPartner").onchange=syncIdentityNumbers;
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
-    $("firstChoices").onchange=e=>{$("firstNumber").value=e.target.value;};
-    $("partnerChoices").onchange=e=>{$("partnerNumber").value=e.target.value;};
+    for (const [role,create] of [["first","createFirst"],["partner","createPartner"]]) {
+      $(create).onchange=()=>{
+        if($(create).checked) {
+          $(role+"Choices").value="";
+          $(role+"Number").value="";
+        }
+        syncIdentityNumbers();
+      };
+      $(role+"Choices").onchange=e=>{
+        $(role+"Number").value=e.target.value;
+        if(e.target.value)$(create).checked=false;
+        syncIdentityNumbers();
+      };
+    }
     for (const [index,button,input,create] of [[0,"bulkFirst","firstNumber","createFirst"],[1,"bulkPartner","partnerNumber","createPartner"]]) {
       $(button).onclick=()=>openBulkIdentity(base+"/identity",{event,slot:Number($("identitySlot").value),bulk_identity:{index}},$(input),$(button),$(create).checked);
     }
     $("identityForm").onsubmit=async e=>{
-      e.preventDefault();const btn=e.submitter;btn.disabled=true;
+      e.preventDefault();
+      const btn=$("identitySubmit"), slotSelect=$("identitySlot");
+      if(btn.disabled || !slotSelect.value)return;
+      btn.disabled=slotSelect.disabled=true;
       try {
-        const data={event,slot:Number($("identitySlot").value),number:$("firstNumber").disabled?"":$("firstNumber").value,
+        const data={event,slot:Number(slotSelect.value),number:$("firstNumber").disabled?"":$("firstNumber").value,
           partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value,
           create_first:$("createFirst").checked,create_partner:$("createPartner").checked};
+        for(const role of ["first","partner"]) {
+          if(data["create_"+role] && slotRegistration[role]?.review) data[role+"_candidate_review"]=slotRegistration[role].review;
+        }
         const found=await request(base+"/identity","POST",{...data,preview:true});
         const slot=ledger.slots.find(s=>s.slot===data.slot);
         const detail=[found.first,found.partner].map((p,i)=>p&&`${p.name}（${p.team || "所属未登録"}）${(i===0?data.create_first:data.create_partner)?"［新規登録］":""}`).filter(Boolean).join("\n");
-        if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
-        ledger=await request(base+"/identity","POST",data);notifyHistoryChanged();$("identityForm").reset();render();
+        const distinct=data.first_candidate_review || data.partner_candidate_review
+          ? "\n候補の選手とは別人として、新しいIDを発行します。" : "";
+        if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${distinct}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
+        ledger=await request(base+"/identity","POST",data);
+        notifyHistoryChanged();
+        const created=ledger.created_players || [];
+        const feedback=created.length ? "新規登録して紐づけました。"+created.map(p=>p.name+"（"+p.number+"）").join("、")
+          : "選手IDを紐づけました";
+        $("identityForm").reset();
+        render(returnToEntry ? "" : feedback);
         if(returnToEntry) {
-          returnToEntry=false;message("選手IDを紐づけました","ok","entryMessage");
+          returnToEntry=false;message(feedback,"ok","entryMessage");
           $("entrySection").scrollIntoView({block:"start"});$("saveButton").focus({preventScroll:true});
-        } else message("選手IDを紐づけました","ok","identityMessage");
+        }
       } catch(err){
         if(err.code==="historical_identity_candidate")await updateIdentityFields(err.role);
         else message(err.message,"error","identityMessage");
       }
-      finally{btn.disabled=!$("identitySlot").value;}
+      finally{slotSelect.disabled=false;btn.disabled=!slotSelect.value;}
     };
     $("matchMode").addEventListener("click",()=>setMode("match"));
     $("absenceMode").addEventListener("click",()=>setMode("absence"));
