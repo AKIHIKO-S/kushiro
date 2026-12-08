@@ -86,6 +86,8 @@
     #savedReview [hidden] { display:none !important; }
     #savedReview .two { grid-template-columns:repeat(2,minmax(0,1fr)); }
     #savedReviewPlan .entry-context { margin-bottom:8px; }
+    .current-affiliations { min-width:0; margin:12px 0; padding:10px 12px; }
+    .current-affiliations label, .current-affiliations select { min-width:0; max-width:100%; }
     #bulkIdentityEvents { max-height:240px; overflow:auto; overflow-wrap:anywhere; }
     #bulkIdentityStatus { overflow-wrap:anywhere; }
     .bulk-action { justify-self:start; min-height:44px; text-align:left; }
@@ -229,6 +231,7 @@
           <button class="quiet bulk-action" type="button" id="bulkFirst">選手を大会内で一括照合</button>
           <button class="quiet bulk-action" type="button" id="bulkPartner">相方を大会内で一括照合</button>
         </div>
+        <fieldset id="identityAffiliations" class="current-affiliations" hidden></fieldset>
         <p id="identityMessage" class="form-status" role="status"></p>
         <button class="primary" type="submit" id="identitySubmit">選手を確認して紐づける</button>
       </form>
@@ -260,6 +263,7 @@
         <h3>保存内容</h3>
         <div class="two" id="savedReviewComparison"></div>
         <p id="savedReviewSummary"></p><ul id="savedReviewHolds"></ul>
+        <fieldset id="savedReviewAffiliations" class="current-affiliations" hidden></fieldset>
         <label class="create-player"><input type="checkbox" id="savedReviewAttest"><span id="savedReviewAttestLabel">原本と照合・訂正後の内容を確認しました</span></label>
       </div>
       <p id="savedReviewStatus" role="alert"></p>
@@ -629,9 +633,35 @@
       select.replaceChildren(new Option(caption,""));
       for (const c of rows) select.add(new Option(`${c.name} / ${c.team || "登録所属なし"} / ${c.number}（${c.reason}）`,c.number));
     }
+    function showCurrentAffiliations(container, conflicts=[]) {
+      container.replaceChildren();
+      container.hidden=!conflicts.length;
+      if (!conflicts.length) return;
+      const legend=document.createElement("legend"), hint=document.createElement("p");
+      legend.textContent="選手DBに表示する現在の所属";
+      hint.className="sub";
+      hint.textContent="過去の試合には大会当時の所属を表示します。";
+      container.append(legend,hint);
+      for(const player of conflicts) {
+        const label=document.createElement("label"), select=document.createElement("select");
+        label.textContent=player.name;
+        select.name=player.number;
+        select.required=true;
+        select.append(new Option("現在の所属を選ぶ",""),
+          new Option(`選手DBの所属（${player.registered_team || "所属なし"}）`,"registered"),
+          new Option(`大会資料の所属（${player.source_team}）`,"source"));
+        label.append(select);
+        container.append(label);
+      }
+    }
+    function currentAffiliationChoices(container) {
+      return Object.fromEntries(Array.from(container.querySelectorAll("select"), select=>[select.name,select.value]));
+    }
+
     function savedReviewReset() {
       if(savedReviewRequest) savedReviewRequest.revision++;
       savedReviewTrial=null;
+      showCurrentAffiliations($("savedReviewAffiliations"));
       $("savedReviewPlan").hidden=true;$("savedReviewCommit").hidden=true;$("savedReviewCommit").disabled=true;
       $("savedReviewAttest").checked=false;$("savedReviewStatus").textContent="";
     }
@@ -824,8 +854,15 @@
       for(const id of ["savedReviewWon","savedReviewLost"]) $(id).disabled=!enabled;
       if(enabled) $("savedReviewWon").focus();
     };
-    $("savedReviewForm").addEventListener("input",e=>{if(e.target!==$("savedReviewAttest"))savedReviewReset();});
-    $("savedReviewAttest").onchange=()=>{$("savedReviewCommit").disabled=!$("savedReviewAttest").checked;};
+    $("savedReviewForm").addEventListener("input",e=>{
+      if(e.target!==$("savedReviewAttest") && !$("savedReviewAffiliations").contains(e.target)) savedReviewReset();
+    });
+    function updateSavedReviewCommit() {
+      $("savedReviewCommit").disabled=!$("savedReviewAttest").checked ||
+        Object.values(currentAffiliationChoices($("savedReviewAffiliations"))).some(value=>!value);
+    }
+    $("savedReviewAttest").onchange=updateSavedReviewCommit;
+    $("savedReviewAffiliations").onchange=updateSavedReviewCommit;
     $("savedReviewForm").onsubmit=async e=>{
       e.preventDefault();savedReviewReset();
       if($("savedReviewPreview").hidden || $("savedReviewPreview").disabled)return;
@@ -865,17 +902,20 @@
         if(result.holds.length) for (const row of result.holds) {
           const li=document.createElement("li");li.textContent=`確認待ちへ戻す：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
         }
-        $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;$("savedReviewAttest").focus();
+        showCurrentAffiliations($("savedReviewAffiliations"),result.affiliation_conflicts);
+        $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;
+        ($("savedReviewAffiliations").querySelector("select") || $("savedReviewAttest")).focus();
       } catch(e) { if(review.revision===revision) await showSavedReviewError(review,e); }
       finally { if(savedReviewRequest===review)$("savedReviewPreview").disabled=false; }
     };
     $("savedReviewCommit").onclick=async()=>{
       const trial=savedReviewTrial;
-      if(!trial || !$("savedReviewAttest").checked)return;
+      if(!trial || $("savedReviewCommit").disabled || !$("savedReviewAttest").checked)return;
       const review=savedReviewRequest;
       $("savedReviewCommit").disabled=true;
       try {
-        const out=await request(review.url,"POST",{...trial.data,token:trial.result.token,attested:true,accept_holds:trial.result.holds.length>0});
+        const out=await request(review.url,"POST",{...trial.data,token:trial.result.token,attested:true,
+          accept_holds:trial.result.holds.length>0,affiliation_choices:currentAffiliationChoices($("savedReviewAffiliations"))});
         ledger=out.ledger;notifyHistoryChanged();$("savedReview").close();render();
         $("batchFilter").focus();
         const registered=out.created_players || [];
@@ -883,7 +923,7 @@
           out.hold_count ? `保存しました。関連する${out.hold_count}試合を確認待ちに戻しました。` : "変更を保存しました。","ok");
       } catch(e) {
         if(e.code==="historical_identity_candidate")savedReviewReset();
-        else $("savedReviewCommit").disabled=false;
+        else updateSavedReviewCommit();
         await showSavedReviewError(review,e);
       }
     };
@@ -965,6 +1005,7 @@
         ? "新規登録して紐づける" : "選手を確認して紐づける";
     }
     async function updateIdentityFields(retryRole="",feedback="") {
+      resetIdentityAffiliations();
       if(!feedback)$("identitySection").style.removeProperty("min-height");
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       const pair=!!slot?.partner_name;
@@ -1016,6 +1057,16 @@
       } catch(err) {if(turn===lookupVersion)message(feedback ? feedback+" 候補を更新できませんでした。"+err.message : err.message,"error","identityMessage");}
       finally {if(turn===lookupVersion)$("identitySubmit").disabled=false;}
     }
+    let identityAffiliationTrial=null, identityRevision=0;
+    function resetIdentityAffiliations() {
+      identityRevision++;
+      identityAffiliationTrial=null;
+      showCurrentAffiliations($("identityAffiliations"));
+      $("identitySubmit").textContent="選手を確認して紐づける";
+    }
+    $("identityForm").addEventListener("input",e=>{
+      if(!$("identityAffiliations").contains(e.target))resetIdentityAffiliations();
+    });
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
     for (const [role,create] of [["first","createFirst"],["partner","createPartner"]]) {
       $(create).onchange=()=>{
@@ -1039,6 +1090,7 @@
       const btn=$("identitySubmit"), slotSelect=$("identitySlot");
       if(btn.disabled || !slotSelect.value)return;
       btn.disabled=slotSelect.disabled=true;
+      const revision=identityRevision;
       try {
         const data={event,slot:Number(slotSelect.value),number:$("firstNumber").disabled?"":$("firstNumber").value,
           partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value,
@@ -1046,24 +1098,41 @@
         for(const role of ["first","partner"]) {
           if(data["create_"+role] && slotRegistration[role]?.review) data[role+"_candidate_review"]=slotRegistration[role].review;
         }
-        const found=await request(base+"/identity","POST",{...data,preview:true});
+        const found=identityAffiliationTrial || await request(base+"/identity","POST",{...data,preview:true});
+        if(revision!==identityRevision)return;
+        if(!identityAffiliationTrial && found.affiliation_conflicts?.length) {
+          identityAffiliationTrial=found;
+          showCurrentAffiliations($("identityAffiliations"),found.affiliation_conflicts);
+          btn.textContent="選手IDと現在の所属を保存";
+          $("identityAffiliations").querySelector("select").focus();
+          return;
+        }
+        if(identityAffiliationTrial) {
+          data.affiliation_token=found.affiliation_token;
+          data.affiliation_choices=currentAffiliationChoices($("identityAffiliations"));
+        }
         const slot=ledger.slots.find(s=>s.slot===data.slot);
         const detail=[found.first,found.partner].map((p,i)=>p&&`${p.name}（${p.team || "所属未登録"}）${(i===0?data.create_first:data.create_partner)?"［新規登録］":""}`).filter(Boolean).join("\n");
+        const affiliationUpdates=(found.affiliation_conflicts || [])
+          .filter(p=>data.affiliation_choices?.[p.number]==="source")
+          .map(p=>`${p.name}の現在の所属を「${p.source_team}」に更新します。`).join("\n");
         const distinct=data.first_candidate_review || data.partner_candidate_review
           ? "\n候補の選手とは別人として、新しいIDを発行します。" : "";
-        if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${distinct}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
+        if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${distinct}${affiliationUpdates?"\n"+affiliationUpdates:""}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
         ledger=await request(base+"/identity","POST",data);
         notifyHistoryChanged();
         const created=ledger.created_players || [];
         const feedback=created.length ? "新規登録して紐づけました。"+created.map(p=>p.name+"（"+p.number+"）").join("、")
           : "選手IDを紐づけました";
         $("identityForm").reset();
+        resetIdentityAffiliations();
         render(returnToEntry ? "" : feedback);
         if(returnToEntry) {
           returnToEntry=false;message(feedback,"ok","entryMessage");
           $("entrySection").scrollIntoView({block:"start"});$("saveButton").focus({preventScroll:true});
         }
       } catch(err){
+        resetIdentityAffiliations();
         if(err.code==="historical_identity_candidate")await updateIdentityFields(err.role);
         else message(err.message,"error","identityMessage");
       }

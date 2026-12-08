@@ -12989,8 +12989,24 @@ function historicalIdentityCandidates(slot) {
   return { first:lookup(slot.name), partner:slot.partner_name ? lookup(slot.partner_name) : [] };
 }
 let historicalReview;
+function updateHistoricalCurrentAffiliation(playerId, previousTeam, team) {
+  const today=_todayJST();
+  const current=currentAffiliations(playerId);
+  // 選択した代表所属だけを切り替え、他の現所属と大会当時の所属を保持する。
+  for (const affiliation of current) {
+    if (affiliation.team===previousTeam && (!affiliation.start_date || affiliation.start_date<=today))
+      endAffiliation(affiliation.id,today);
+  }
+  if (!current.some(a=>a.team===team && (!a.start_date || a.start_date<=today))) {
+    const saved=addAffiliation(playerId,{team,start_date:today});
+    if (saved.error) throw new Error(saved.error);
+  }
+  if (!updatePlayer(playerId,{team})) throw new Error("選手の現在の所属を保存できません");
+}
+
 function historicalReviewStore() {
-  if (!historicalReview) historicalReview = require("./historical-review").createHistoricalReviewStore(null,sqlite);
+  if (!historicalReview) historicalReview = require("./historical-review")
+    .createHistoricalReviewStore(null,sqlite,updateHistoricalCurrentAffiliation);
   return historicalReview;
 }
 function historicalRegistrationProfile(rawName, team) {
