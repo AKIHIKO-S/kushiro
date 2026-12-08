@@ -153,6 +153,7 @@
  "POST /api/player-merges/:id/undo",
  "POST /api/players",
  "POST /api/players/:id/affiliations",
+ "POST /api/players/:id/issue-number",
  "POST /api/players/:id/merge",
  "POST /api/players/apply-fill",
  "POST /api/players/branches-by-team",

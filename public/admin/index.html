@@ -116,6 +116,8 @@
  /* ─── 選手DB スタイリッシュカード ─── */
  .player-filters {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;margin:6px 0}
  .player-filters .input {min-width:0;width:100%}
+ .player-id-filter {display:inline-flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
+ #pIdStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  .player-tools {margin:4px 0 12px}
  .player-tools summary {cursor:pointer;padding:10px 0;font-weight:600}
  #tab-players .card-head {flex-wrap:wrap}
@@ -243,6 +245,7 @@
    display: flex; flex-direction: column; gap: 2px;
    opacity: 0; transition: opacity .12s;
  }
+ .pdb-card .pdb-issue-number {min-height:44px;margin-top:4px}
  .pdb-card:hover .pdb-actions { opacity: 1; }
  .pdb-card:focus-within .pdb-actions { opacity: 1; }
  @media (hover: none) { .pdb-card .pdb-actions { opacity: 1; } }
@@ -1614,6 +1617,8 @@ html body .toast { z-index: 100001; }
  <option value="rating">レート順</option><option value="flat">フラット一覧</option>
  </select>
  </div>
+ <label class="player-id-filter"><input type="checkbox" id="pNoId" onchange="A.renderPlayers()"> ID未付与のみ</label>
+ <span id="pIdStatus" role="status"></span>
  <details class="player-tools"><summary>台帳の整備</summary>
  <div class="flex gap-2" style="flex-wrap:wrap">
  <button class="btn btn-sm btn-ghost" onclick="A.openTidyDialog()" title="所属(学校名)からカテゴリを判定し、支部名を正規化。変更内容をプレビューで確認してから一括適用します">支部・カテゴリを整える</button>
@@ -8321,18 +8326,53 @@ const A = {
    return s.charAt(0);
  },
 
+ async issuePlayerNumber(p, button, label, editButton) {
+ const cardIsFocused = () => button === document.activeElement || document.activeElement === document.body;
+ if (button.disabled || !confirm(`「${p.name}」に6桁の選手IDを発行しますか？`)) return;
+ const status = document.getElementById("pIdStatus");
+ status.textContent = "";
+ button.disabled = true;
+ try {
+   const result = await api.post("/api/players/" + encodeURIComponent(p.id) + "/issue-number", {});
+   if (!result?.player_no) throw new Error(result?.error || "選手IDを発行できませんでした");
+   p.player_no = result.player_no;
+   const currentPlayer = A.state.players.find(player => player.id === p.id);
+   if (currentPlayer) currentPlayer.player_no = result.player_no;
+   A._playerSuggestCache = null;
+   const noIdFilter = document.getElementById("pNoId");
+   const restoreFocus = button.isConnected && cardIsFocused();
+   if (A.activeTab === "players" && (noIdFilter.checked || !button.isConnected)) {
+     A.renderPlayers();
+     if (restoreFocus) noIdFilter.focus();
+   } else {
+     label.textContent = "選手ID " + result.player_no;
+     if (restoreFocus) editButton.focus();
+     button.remove();
+   }
+   status.textContent = (result.issued ? "選手IDを発行しました " : "発行済みの選手ID ") + result.player_no;
+   toast(status.textContent, "ok");
+ } catch (error) {
+   button.disabled = false;
+   if (button.isConnected && cardIsFocused()) button.focus();
+   status.textContent = error.message || "選手IDを発行できませんでした";
+   toast(status.textContent, "err");
+ }
+ },
+
  renderPlayers() {
  const el = document.getElementById("playerList");
  clear(el);
  const q = normalizePlayerSearch(document.getElementById("pSearch")?.value);
  const g = document.getElementById("pGender")?.value || "all";
  const view = document.getElementById("pView")?.value || "accordion";
+ const noId = document.getElementById("pNoId").checked;
 
  let list = [...A.state.players];
  if (q) list = list.filter(p =>
  String(p.player_no || "") === q ||
  [p.name, p.furigana, p.team, p.branch].some(v => normalizePlayerSearch(v).includes(q)));
  if (g !== "all") list = list.filter(p => p.gender === g);
+ if (noId) list = list.filter(p => !p.player_no);
 
  // 既定はふりがな順で安定ソート。レート順ビューはレート降順(同点・未算出はふりがな順)。
  if (view === "rating") {
@@ -8344,7 +8384,7 @@ const A = {
 
  if (!list.length) {
  el.appendChild(h("div", { className: "empty-state", style: { padding: "40px 20px" } },
- q ? "該当する選手がいません。" : "選手がまだ登録されていません。"));
+ noId ? "該当するID未付与の選手がいません。" : (q || g !== "all") ? "該当する選手がいません。" : "選手がまだ登録されていません。"));
  return;
  }
 
@@ -8359,7 +8399,7 @@ const A = {
    (function(){
      const pushN = A.state.pushPlayers ? list.filter(p => A.state.pushPlayers.has(p.id)).length : 0;
      return h("div", { className: "pdb-total-side" },
-       h("div", { className: "pdb-total-lbl" }, (q || g !== "all") ? "絞込み結果" : "登録選手数"),
+       h("div", { className: "pdb-total-lbl" }, (q || g !== "all" || noId) ? "絞込み結果" : "登録選手数"),
        h("div", { className: "pdb-total-sub" }, `男子 ${males} ・ 女子 ${females}` + (unknown ? ` ・ 未設定 ${unknown}` : "")),
        pushN ? h("div", { className: "pdb-total-sub", style: { color: "#166534", fontWeight: 700 } }, `通知ON ${pushN}名（呼出が届く）`) : null);
    })()));
@@ -8392,6 +8432,8 @@ const A = {
  if (golds > 0) stats.push(h("span", { className: "pdb-stat medal" }, "優勝" + golds));
  else if (medalCount > 0) stats.push(h("span", { className: "pdb-stat medal" }, "入賞" + medalCount));
  const _bAccent = TT.branchColor(p.branch || p.team);   // 支部色は上端帯に(左縁アクセント線=AI-tell最頻禁止則を回避・大会カードと統一)
+ const idLabel = h("span", { className: "pdb-cat", style: { fontWeight: 800, fontVariantNumeric: "tabular-nums" } }, "選手ID " + (p.player_no || "未付与"));
+ const editButton = h("button", { type: "button", onClick: () => A.editPlayer(p), title: "編集" }, "編集");
  return h("div", { className: "pdb-card " + gClass,
  style: { borderTop: "3px solid " + _bAccent.fg },
  onClick: () => A.editPlayer(p) },
@@ -8400,7 +8442,7 @@ const A = {
  h("div", { className: "pdb-name" }, p.name || "(無名)"),
  p.furigana ? h("div", { className: "pdb-furi" }, p.furigana) : null,
  h("div", { className: "pdb-meta" },
- h("span", { className: "pdb-cat", style: { fontWeight: 800, fontVariantNumeric: "tabular-nums" } }, "選手ID " + (p.player_no || "未付与")),
+ idLabel,
  h("span", { className: "pdb-cat" }, TT.catLabel(p.category)),
  (p.gender === "female" || p.gender === "male")
    ? h("span", { className: "pdb-sex" }, p.gender === "female" ? "女" : "男") : null,
@@ -8410,13 +8452,21 @@ const A = {
  (A.state.pushPlayers && A.state.pushPlayers.has(p.id)) ? h("span", { className: "pdb-push",
    title: "この選手はマイ番号(プッシュ通知)を登録済み。呼出時に通知が届きます。" }, "通知ON") : null,
  ),
+ !p.player_no ? h("button", {
+   type: "button", className: "btn btn-sm btn-ghost pdb-issue-number",
+   "aria-label": (p.name || "この選手") + "の選手IDを発行",
+   onClick: (e) => {
+     e.stopPropagation();
+     A.issuePlayerNumber(p, e.currentTarget, idLabel, editButton);
+   },
+ }, "選手IDを発行") : null,
  (stats.length && !A.entryOnly) ? h("div", { className: "pdb-stats" }, ...stats) : null,
  (total > 0 && !A.entryOnly) ? h("div", { className: "pdb-winrate-bar", title: "勝率 " + winRate + "%" },
    h("span", { style: { width: winRate + "%" } })) : null,
  ),
  h("div", { className: "pdb-actions",
  onClick: (e) => e.stopPropagation() },
- h("button", { onClick: () => A.editPlayer(p), title: "編集" }, "編集"),
+ editButton,
  ),
  );
  };

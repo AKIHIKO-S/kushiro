@@ -1913,6 +1913,16 @@ app.get("/api/players/:id", requireAdmin, (req, res) => {
   if (!player) return res.status(404).json({ error: "選手が見つかりません" });
   res.json(player);
 });
+app.post("/api/players/:id/issue-number", requireAdmin, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const result = db.issuePlayerNumber(req.params.id);
+  if (result.error) return res.status(result.code === "not_found" ? 404 : 409).json(result);
+  if (result.issued) {
+    publicPlayers._reset();
+    auditOwner(req, "選手ID発行");
+  }
+  res.json(result);
+});
 // 選手本人ポータル用の確認コードは管理者だけが発行/再発行できる。
 // 平文はこのレスポンスで一度だけ返し、DBにはハッシュのみを残す。
 app.post("/api/players/:id/access-code", requireAdmin, (req, res) => {

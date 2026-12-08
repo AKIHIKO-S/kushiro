@@ -13364,6 +13364,22 @@ function _genPlayerNo() {
   }
   throw new Error("選手番号を発番できませんでした");
 }
+
+function issuePlayerNumber(id) {
+  // 現在の番号の確認、欠番の予約、割り当てを同じ書き込みロック内で行う。
+  const result = sqlite.transaction(() => {
+    const player = stmts.getPlayer.get(id);
+    if (!player) return { error: "選手が見つかりません", code: "not_found" };
+    if (player.merged_into) return { error: "統合済みの選手には発行できません", code: "merged" };
+    if (player.player_no) return { player_no: player.player_no, issued: false };
+    const number = _genPlayerNo();
+    sqlite.prepare("UPDATE players SET player_no=? WHERE id=?").run(number, id);
+    return { player_no: number, issued: true };
+  }).immediate();
+  if (result.issued) _suggestCache.at = 0;
+  return result;
+}
+
 // 要確認・新規候補の一覧(管理画面)。summary は状態ごとの件数。
 function getPlayerMatchReview(tournamentId) {
   const rows = sqlite.prepare(`SELECT id, event, name, team, partner_name, partner_team, region, partner_region,
@@ -16636,7 +16652,7 @@ module.exports = {
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
   getAllBest8,
-  getPlayers, getPlayer, createPlayer, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments,
+  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments,
   mergePlayers, unmergePlayers, listPlayerMerges, resolvePlayerId, findDuplicatePlayerCandidates,
   // 所属履歴 (#298)
   listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,
