@@ -1714,19 +1714,21 @@ const V = {
    }
  } catch (e) {}
  window.addEventListener("hashchange", () => V.handleHash());
- if (V.directoryPreview) document.addEventListener("visibilitychange", () => {
+ const refreshDirectory = () => {
    if (document.hidden) return;
    const [tab, pid] = location.hash.slice(1).split("/");
    if (tab === "player" && pid) V.openPlayer(pid, false);
    else if (!tab || tab === "search") V.doSearch();
- });
+ };
+ document.addEventListener("visibilitychange", refreshDirectory);
+ window.addEventListener("pageshow", e => { if (e.persisted) refreshDirectory(); });
 
  // 自動更新ポーラー(名鑑だけのモードでは、読み込む大会が無いので動かさない)
  if (!V.entryOnly) createPoller(() => V.reload()).start(() => {
  V.reload();
  // 詳細ページも再取得
  if (V.state.currentTournament) V.openTournament(V.state.currentTournament.id, false);
- if (V.state.currentPlayer) V.openPlayer(V.state.currentPlayer.pid, false);
+ if (location.hash.startsWith("#player/")) refreshDirectory();
  });
  },
 
@@ -2831,17 +2833,23 @@ const V = {
  async openPlayer(pid, updateHash = true) {
  // 選手ページ。データ元は /api/pub/players/:pid(氏名・所属・支部・区分・成績・勝敗履歴だけ。ふりがな・連絡先・内部IDは出さない)
  if (updateHash) location.hash = "player/" + pid;
+ const requestedHash = location.hash;
+ const requestId = V.playerRequestId = (V.playerRequestId || 0) + 1;
  TT.showLoading();
  try {
    const r = await V._pubGet("players/" + encodeURIComponent(pid));
+   if (location.hash !== requestedHash || V.playerRequestId !== requestId) return;
    if (!r.ok || !r.json || r.json.error) {
-     if (V.directoryPreview && r.status === 404) {
+     if (r.status === 404) {
        V.state.currentPlayer = null;
+       V.state.players = [];
+       if (V.pub) { V.pub.seq++; V.pub.loaded = false; }
        clear(document.getElementById("playerDetail"));
        V.showTab("search");
+       if (!V.directoryPreview) toast("選手が見つかりません", "err");
        return;
      }
-     toast(r.status === 429 ? "アクセスが多すぎます。少し待ってください" : r.status === 404 ? "選手が見つかりません" : "読み込めませんでした", "err");
+     toast(r.status === 429 ? "アクセスが多すぎます。少し待ってください" : "読み込めませんでした", "err");
      return;
    }
    V.state.currentPlayer = r.json;

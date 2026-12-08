@@ -427,6 +427,17 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
     assert.equal(JSON.parse((await get(q)).text).total,0);
     assert.equal(JSON.parse((await get(privatePath+"?preview=1",adm)).text).tournaments[0].rows[0].score,"3-1");
     assert.equal(db.getPlayer(privatePlayer.id).historical_roster_private,1);
+    // 取込や結果訂正と同じく別接続から更新する。公開の一覧・詳細が直前のキャッシュを使い続けないこと。
+    historySql.prepare(`INSERT INTO matches(id,tournament_id,event,round,status,result_source,winner_id,loser_id,
+      winner_name,loser_name,winner_sets,loser_sets)
+      VALUES('public-history-sync',?,?,'決勝','completed','historical_pdf',?,?,?, ?,3,0)`)
+      .run(T.id,EV,syncing.id,A.id,"連動 訂正",A.name);
+    const publicListPath="/api/pub/players?q="+encodeURIComponent("連動 訂正");
+    assert.equal(JSON.parse((await get(publicListPath)).text).items[0].wins,1);
+    assert.equal(JSON.parse((await get(publicPath)).text).tournaments[0].rows[0].score,"3-0");
+    historySql.prepare("UPDATE matches SET status='void' WHERE id='public-history-sync'").run();
+    assert.equal(JSON.parse((await get(publicListPath)).text).items[0].wins,0);
+    assert.deepEqual(JSON.parse((await get(publicPath)).text).tournaments,[]);
   } finally { historySql.close(); }
   assert.equal(db.deletePlayer(syncing.id).ok,true);
   assert.equal((await get(publicPath)).status,404);
