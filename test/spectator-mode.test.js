@@ -2,6 +2,12 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const mode = require("../app-mode");
 
+test("観戦の共有・詳細ダイアログを非表示の終了ボタンの中へ入れない", () => {
+  const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "../public/viewer/live/index.html"), "utf8");
+  const segment = html.slice(html.indexOf('<button class="lv-exit-big"'), html.indexOf('<div id="lvOverlay">'));
+  assert.match(segment, /<\/button>/);
+});
+
 test("観戦専用は環境設定でのみ有効。本番の既定と保存されたモードを変えない", () => {
   assert.equal(mode.resolveMode("spectator", "entry"), "spectator");
   assert.equal(mode.resolveMode(undefined, "spectator"), "entry");
