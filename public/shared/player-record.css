@@ -19,7 +19,6 @@
 .kt-record-mast {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
   min-height: 182px;
   display: flex;
   flex-direction: column;
@@ -30,11 +29,23 @@
   background: #e8eeeb;
   border-bottom: 1px solid var(--kr-line);
 }
+.kt-record-mast::before,
 .kt-record-art {
   position: absolute;
+  inset-inline-end: 2%;
+  width: min(42%, 400px);
+  pointer-events: none;
+}
+.kt-record-mast::before {
+  content: "";
+  z-index: -2;
+  inset-block: -30px 0;
+  background: url("/shared/assets/ktta-logo-256.png") 23% top / min(96%, 220px) auto no-repeat;
+  opacity: .12;
+}
+.kt-record-art {
   z-index: -1;
-  inset: 0 2% 0 auto;
-  width: min(38%, 370px);
+  inset-block: -14px -9px;
   background: url("/shared/assets/player-record-table.webp") center / contain no-repeat;
   opacity: .72;
 }
@@ -113,7 +124,10 @@
 .kt-record-mates a { display: inline-flex; min-height: 44px; align-items: center; }
 @media (max-width: 760px) {
   .kt-record-mast { min-height: 148px; padding: 18px 24% 18px 14px; }
-  .kt-record-art { opacity: .48; }
+  .kt-record-mast::before,
+  .kt-record-art { width: min(45%, 205px); }
+  .kt-record-mast::before { inset-block-start: -22px; opacity: .10; }
+  .kt-record-art { inset-block: -9px 0; background-position: center top; opacity: .48; }
   .kt-record-mast h1 { font-size: 37px; }
   .kt-record-grid { grid-template-columns: minmax(0, 1fr); }
   .kt-record-history, .kt-record-pair, .kt-record-notes { grid-area: auto; }
