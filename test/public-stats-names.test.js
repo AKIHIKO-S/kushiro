@@ -11,7 +11,7 @@ const { Duplex } = require("stream");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-stats-names-"));
 const ADMIN = "stats-names-admin-key-0123456789";
 Object.assign(process.env, {
-  DB_PATH: path.join(dir, "t.db"), SNAPSHOT_DIR: path.join(dir, "snap"),
+  DB_PATH: path.join(dir, "t.db"), SNAPSHOT_DIR: path.join(dir, "snap"), SEAL_DIR: path.join(dir, "fixture-images"),
   NODE_ENV: "test", ADMIN_KEY: ADMIN, KTTA_APP_MODE: "full", ALLOW_LEGACY_KEY_HEADERS: "1", PUBLIC_VIEW_DEFAULT: "0",
 });
 const db = require("../db.js");
@@ -84,9 +84,25 @@ test("公開スイッチを入れた後: 未ログインにも一覧が返る。
 
 test("非公開(選手DB・観戦とも)なら、どのGETも未ログインに名前・所属を返さない", async () => {
   db.kvSet("public_players_enabled", "0");
-  const routes = [];
-  for (const layer of app._router.stack) {
-    if (layer.route && (layer.route.methods.get || layer.route.methods._all)) routes.push(...[].concat(layer.route.path));
+  // Expressの正規表現はURL文字列に変換できない。分岐ごとの合成URLを登録し、追加漏れは失敗させる。
+  const regexPaths = new Map([
+    [String(/^\/(?:\.env(?:\..*)?|[^/]+\.env)$/i), ["/.env", "/.env.fixture", "/fixture.env"]],
+    [String(/^\/uploads\/(seal|logo)\.(png|jpg|jpeg)$/), ["seal", "logo"].flatMap(name =>
+      ["png", "jpg", "jpeg"].map(ext => "/uploads/" + name + "." + ext))],
+  ]);
+  const routes = app._router.stack
+    .filter(({ route }) => route && (route.methods.get || route.methods._all))
+    .flatMap(({ route }) => route.path)
+    .flatMap(pattern => {
+      if (typeof pattern === "string") return [pattern];
+      assert.ok(pattern instanceof RegExp, "未対応のGETルート型: " + String(pattern));
+      const paths = regexPaths.get(String(pattern));
+      assert.ok(paths, "GETルートの合成URLが未登録: " + pattern);
+      for (const url of paths) assert.ok(pattern.test(url), pattern + " と合成URLが不一致: " + url);
+      return paths;
+    });
+  for (const paths of regexPaths.values()) {
+    for (const url of paths) assert.ok(routes.includes(url), "列挙されていない合成URL: " + url);
   }
   assert.ok(routes.length > 100);
   const found = [];

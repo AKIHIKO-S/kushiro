@@ -6,7 +6,7 @@
 #   crontab -e に次の行を追加して毎日午前2時実行
 #     0 2 * * * /opt/ktta/deploy/backup.sh
 #
-# 保存先: $BACKUP_DIR (デフォルト ./backups)
+# 保存先: $BACKUP_DIR (既定はDBの隣の backups、所有者専用)
 # ローテーション: 30日分保持
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -27,16 +27,41 @@ BACKUP_DIR="${BACKUP_DIR:-$(dirname "$DB_FILE")/backups}"
 KEEP_DAYS="${KEEP_DAYS:-30}"
 LOG_FILE="${LOG_FILE:-$BACKUP_DIR/backup.log}"
 
-mkdir -p "$BACKUP_DIR"
+if [[ ! -f "$DB_FILE" ]]; then
+  echo "[ERROR] DB ファイルが見つかりません" >&2
+  exit 1
+fi
+
+# 旧世代もディレクトリの探索権限で保護する。任意の退避先やリンク先を chmod しない。
+db_parent=$(cd -P -- "$(dirname "$DB_FILE")" && pwd -P)
+while [[ "$BACKUP_DIR" != / && "$BACKUP_DIR" == */ ]]; do BACKUP_DIR=${BACKUP_DIR%/}; done
+if [[ -L "$BACKUP_DIR" ]]; then echo "[ERROR] 保存先にリンクは使えません" >&2; exit 1; fi
+mkdir -p -- "$BACKUP_DIR"
+(
+  cd -P -- "$BACKUP_DIR"
+  if [[ ! -O . ]]; then echo "[ERROR] 保存先は実行ユーザーの所有である必要があります" >&2; exit 1; fi
+  mode() { command -p stat -c '%a' "$1" 2>/dev/null || command -p stat -f '%Lp' "$1"; }
+  if [[ "$(pwd -P)" == "$db_parent/backups" && "$(mode .)" != 700 ]]; then
+    parent_mode=$(mode ..)
+    if (( 8#$parent_mode & 0022 )); then echo "[ERROR] 共有書込できる親の下では自動修正しません" >&2; exit 1; fi
+    shopt -s nullglob dotglob
+    for item in ./*; do
+      if [[ ! -f "$item" || -L "$item" || ! "${item#./}" =~ ^(backup\.log|ktta-[0-9]{8}-[0-9]{6}\.db\.gz|before-restore-[0-9]{8}-[0-9]{6}\.db)$ ]]; then
+        echo "[ERROR] バックアップ専用と確認できないため権限を変更しません" >&2
+        exit 1
+      fi
+    done
+    chmod 700 .
+  fi
+  if [[ "$(mode .)" != 700 ]]; then
+    echo "[ERROR] 保存先は権限0700の専用ディレクトリを指定してください" >&2
+    exit 1
+  fi
+)
 
 log() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
 }
-
-if [ ! -f "$DB_FILE" ]; then
-  log "[ERROR] DB ファイルが見つかりません: $DB_FILE"
-  exit 1
-fi
 
 # タイムスタンプ付きファイル名
 STAMP=$(date '+%Y%m%d-%H%M%S')

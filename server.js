@@ -9,6 +9,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
+const { contentSecurityPolicy, isProtectedShell, shellCsp } = require("./lib/shell-csp");
 const { isConfirmedEntry, savedEntryFee, summarizeEntries } = require("./lib/entry-summary");
 const { spawn } = require("child_process");
 // 子プロセス実行に上限を課す (#20): タイムアウトで SIGKILL し、stdout 肥大も打ち切る。
@@ -129,27 +130,21 @@ async function sendPushToPlayer(playerId, payload) {
 async function sendPushToCoachesForPlayer(playerId, payload) {
   if (!PUSH_ENABLED || !playerId) return;
   const subs = db.getCoachSubscriptionsForPlayer(playerId);
-  if (!subs.length) return;
-  const body = JSON.stringify(payload);
-  await Promise.all(subs.map(async ({ endpoint, sub }) => {
-    try { await webpush.sendNotification(sub, body); }
-    catch (err) {
-      if (err && (err.statusCode === 410 || err.statusCode === 404)) db.deleteCoachSubscription(endpoint);
-    }
-  }));
+  return deliverCoachPush(subs, payload);
 }
 
 // 有効な全監督端末へ一斉配信 (本部お知らせ #290)。送信できた件数を返す。
 async function sendPushToAllCoaches(payload) {
   if (!PUSH_ENABLED) return 0;
-  const subs = db.getAllCoachSubscriptions();
-  if (!subs.length) return 0;
+  return deliverCoachPush(db.getAllCoachSubscriptions(), payload);
+}
+async function deliverCoachPush(subs, payload) {
   const body = JSON.stringify(payload);
   let sent = 0;
-  await Promise.all(subs.map(async ({ endpoint, sub }) => {
+  await Promise.all(subs.map(async ({ endpoint, registrationId, sub }) => {
     try { await webpush.sendNotification(sub, body); sent++; }
     catch (err) {
-      if (err && (err.statusCode === 410 || err.statusCode === 404)) db.deleteCoachSubscription(endpoint);
+      if (err && (err.statusCode === 410 || err.statusCode === 404)) db.expireCoachSubscription(endpoint, registrationId);
     }
   }));
   return sent;
@@ -183,7 +178,10 @@ const upload = multer({
 // SQLite/gzip のみ許可・容量を大きめに。検証は db.restoreFromUpload が厳格に行う。
 const uploadDb = multer({
   storage: multer.diskStorage({
-    destination: uploadDir,
+    destination: (req, file, cb) => fs.mkdtemp(path.join(os.tmpdir(), "ktta-restore-"), (err, dir) => {
+      if (!err) req.restoreUploadDir = dir; // 復元中の全件DBを帳票用の一時置場に残さない。
+      cb(err, dir);
+    }),
     filename: (req, file, cb) => {
       const gz = /\.gz$/i.test(file.originalname || "");
       cb(null, "restore_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + (gz ? ".db.gz" : ".db"));
@@ -371,21 +369,8 @@ app.use((req, res, next) => {
   // 検索エンジン索引を全面禁止 (#271): 参加者(未成年含む)の氏名・所属が
   // 検索結果から「思わぬところ」で閲覧される事故を防ぐ。robots.txt と二重で抑止。
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  // 他のサイトへの iframe 埋込は、どのページも許さない(クリックジャッキング対策)。
-  // Content-Security-Policy: 既知の外部リソース(Googleフォント / QR生成画像)だけ許可し他を遮断。
-  // インラインscript/styleはアプリ構造上 'unsafe-inline' が必要だが、外部scriptの注入・
-  // connect でのデータ持ち出し・object/base は塞ぐ(XSS時の被害を限定)。
-  res.setHeader("Content-Security-Policy", [
-    "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self' data:",
-    "img-src 'self' data: blob:",
-    "connect-src 'self'",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "frame-ancestors 'self'",
-  ].join("; "));
+  // 配布HTMLと申込フォームは各配信処理で専用のポリシーに置き換える。
+  res.setHeader("Content-Security-Policy", contentSecurityPolicy());
   // 旧ブラウザ向けクリックジャッキング対策フォールバック
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -578,7 +563,9 @@ function isAdminAuthed(req) {
 // 全選手削除・DB全体の保存(.dbダウンロード)・バックアップ/復元・全データエクスポート・PII一括削除・大会削除など、
 // 取り返しのつかない/全件PIIを動かす操作を、普段使いの ADMIN_KEY から分離した別キー OWNER_KEY の背後に隔離する。
 // フェイルクローズ: OWNER_KEY 未設定なら上級機能は一切使えない(管理キーにフォールバックしない=既存環境を勝手に露出しない)。
-const OWNER_KEY = process.env.OWNER_KEY || "";
+const configuredOwnerKey = process.env.OWNER_KEY || "";
+// 同じ鍵では管理者を区別できない。ログイン・既存セッション・権限付与でも未設定として扱う。
+const OWNER_KEY = configuredOwnerKey.trim() && !safeEqualStr(configuredOwnerKey, ADMIN_KEY) ? configuredOwnerKey : "";
 // 未設定の期間にアクセスしなかった端末も、鍵の再設定後に古いセッションを使えないようにする。
 if (!OWNER_KEY) db.revokeOwnerKeySessions();
 // オーナー鍵は最重要(漏れると全PII持ち出し/全削除が可能)。per-IP の連続失敗で一時ブロック。
@@ -595,6 +582,11 @@ function requireOwnerStrict(req, res, next) {
   }
   return requireOwner(req, res, next);
 }
+// 全件ファイルは開発環境でも管理者へ委ねない。同じ鍵では権限を区別できない。
+function requireArchiveOwner(req, res, next) {
+  if (!OWNER_KEY) return res.status(503).json({ error: "重要ファイルを扱うには、管理キーとは別のオーナーキーの設定が必要です。" });
+  return requireOwner(req, res, next);
+}
 function requireOwner(req, res, next) {
   if (sessionHas(req, "owner")) return requireSameOrigin(req, res, next);
   const ip = clientIp(req);
@@ -603,7 +595,7 @@ function requireOwner(req, res, next) {
     // 分離が有効: オーナーキー必須(管理キーだけでは通らない)。
     const key = ALLOW_LEGACY_KEY_HEADERS ? (req.get("X-Owner-Key") || (req.body && req.body.owner_key) || "") : "";
     if (key && safeEqualStr(key, OWNER_KEY)) { ownerOk(ip); setPrincipal(req, "owner", "server-key"); return next(); }
-    ownerFailMark(ip);
+    if (key) ownerFailMark(ip); // 通常の権限不足は、オーナー鍵の入力失敗に数えない。
     return res.status(401).json({ error: "オーナーキーが必要です" });
   }
   // 本番はOWNER_KEY無しでの管理キー代替を禁止する。全件データや復元機能を通常管理者へ落とさない。
@@ -1207,16 +1199,22 @@ app.post("/api/auth/owner/session", rateLimit({ windowMs: 60000, max: 8, message
   createBrowserSession(req, res, "owner", actor, {}, 60 * 60);
   res.json({ ok: true, principal_type: "owner", principal_id: actor });
 });
-function loginCoach(req, res) {
+let pendingCoachChecks = 0;
+async function loginCoach(req, res, next) {
   const ip = _coachIp(req);
   if (coachBlocked(ip)) return res.status(429).json({ error: COACH_BLOCK_MSG });
-  const coach = db.coachByCode((req.body || {}).code);
-  if (!coach) { coachFail(ip); return res.status(401).json({ error: "コードが無効です。本部にご確認ください。" }); }
-  coachOk(ip);
-  createBrowserSession(req, res, "coach", coach.id, { team: coach.team || "", member_id: coach.member_id ?? null }, 60 * 60 * 8);
-  const count = db.getCoachRoster(coach.id).length;
-  res.json({ ok: true, coach: { id: coach.id, name: coach.name, team: coach.team || "", player_cap: coach.player_cap, player_count: count,
-    member_name: coach.member_name || "", member_role: coach.member_role || "" } });
+  if (pendingCoachChecks >= 2) return res.status(503).json({ error: "ただいま照合中です。少し待ってからお試しください。" });
+  try {
+    pendingCoachChecks++;
+    const coach = await db.coachByCodeAsync((req.body || {}).code);
+    if (!coach) { coachFail(ip); return res.status(401).json({ error: "コードが無効です。本部にご確認ください。" }); }
+    coachOk(ip);
+    createBrowserSession(req, res, "coach", coach.id, { team: coach.team || "", member_id: coach.member_id ?? null }, 60 * 60 * 8);
+    const count = db.getCoachRoster(coach.id).length;
+    res.json({ ok: true, coach: { id: coach.id, name: coach.name, team: coach.team || "", player_cap: coach.player_cap, player_count: count,
+      member_name: coach.member_name || "", member_role: coach.member_role || "" } });
+  } catch (error) { return next(error); }
+  finally { pendingCoachChecks--; }
 }
 app.post("/api/auth/coach/session", loginCoach);
 app.post("/api/auth/applicant/session", applicantLookupRateLimit, (req, res) => {
@@ -1843,9 +1841,13 @@ app.post("/api/mail/test", requireOwner, async (req, res) => {
 // 個人情報を含む書き出しの記録。氏名などは残さず、日時・種類・担当コードだけをオーナーの監査ログへ。
 // 担当コード: 管理キーは入力された操作担当コード、メールのアカウントは内部IDの先頭8文字(acct-xxxxxxxx)
 const EXPORT_LOG_KINDS = { players_csv: "書き出し:選手CSV", matches_csv: "書き出し:試合CSV", entrants_csv: "書き出し:出場者CSV" };
-app.post("/api/admin/export-log", requireAdmin, (req, res) => {
-  const action = EXPORT_LOG_KINDS[String((req.body || {}).kind || "")];
-  if (!action) return res.status(400).json({ error: "書き出しの種類が正しくありません" });
+app.post("/api/admin/export-log", (req, res, next) => {
+  const kind = req.body?.kind;
+  return (kind === "players_csv" || kind === "matches_csv" ? requireArchiveOwner : requireAdmin)(req, res, next);
+}, (req, res) => {
+  const kind = req.body?.kind;
+  if (typeof kind !== "string" || !Object.hasOwn(EXPORT_LOG_KINDS, kind)) return res.status(400).json({ error: "書き出しの種類が正しくありません" });
+  const action = EXPORT_LOG_KINDS[kind];
   const id = String((req.auth && req.auth.principal_id) || "");
   const code = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id) ? "acct-" + id.slice(0, 8) : id;
   db.logOwnerAction({ action, operator: code });
@@ -2156,8 +2158,7 @@ app.get("/api/coach/roster", requireCoach, (req, res) => {
   res.json({ players: db.getCoachRoster(req.coach.id), cap: req.coach.player_cap });
 });
 app.get("/api/coach/players/search", requireCoach, (req, res) => {
-  const rows = db.getPlayers({ search: req.query.q || "", sort: "furigana" }).slice(0, 30);
-  res.json(rows.map(p => ({ id: p.id, name: p.name, furigana: p.furigana, team: p.team, branch: p.branch, gender: p.gender })));
+  res.json(db.searchCoachPlayers(req.coach.id, req.query.q));
 });
 app.post("/api/coach/roster", requireCoach, (req, res) => {
   const r = db.addCoachPlayer(req.coach.id, (req.body || {}).player_id);
@@ -2203,24 +2204,31 @@ app.get("/api/coach/dashboard", requireCoach, (req, res) => {
   res.json(r);
 });
 // 監督端末のプッシュ購読 (#287)
+function coachPushMemberId(req) {
+  // セッションでは検証済みのスコープ、開発用コード認証ではDBの照合結果を使う。
+  return sessionOf(req)?.principal_type === "coach" ? req.auth.scope.member_id : (req.coach.member_id ?? null);
+}
 app.post("/api/coach/push/subscribe", requireCoach, (req, res) => {
   if (!PUSH_ENABLED) return res.status(503).json({ error: "プッシュ通知は無効です" });
   const sub = (req.body || {}).subscription;
   if (!sub) return res.status(400).json({ error: "subscription が必要です" });
   if (!isAllowedPushEndpoint(sub.endpoint))
     return res.status(400).json({ error: "購読エンドポイントが不正です" });   // #8 SSRF対策
-  const r = db.saveCoachSubscription(req.coach.id, sub);
+  const r = db.saveCoachSubscription(req.coach.id, coachPushMemberId(req), sub);
   if (r.error) return res.status(400).json(r);
   res.json({ ok: true });
 });
 app.post("/api/coach/push/unsubscribe", requireCoach, (req, res) => {
   const ep = (req.body || {}).endpoint;
-  if (ep) db.deleteCoachSubscription(ep);
+  if (typeof ep === "string" && ep) db.deleteCoachSubscription(req.coach.id, coachPushMemberId(req), ep);
   res.json({ ok: true });
 });
 // ── Admin: 監督アカウント発行・管理 ──
 app.get("/api/admin/coaches", requireAdmin, (req, res) => { res.json({ coaches: db.listCoachAccounts() }); });
-app.post("/api/admin/coaches", requireAdmin, (req, res) => { res.status(201).json(db.createCoachAccount(req.body || {})); });
+function issuedCoachCode(res, record, status = 200) {
+  return res.set("Cache-Control", "no-store").status(status).json(record);
+}
+app.post("/api/admin/coaches", requireAdmin, (req, res) => { issuedCoachCode(res, db.createCoachAccount(req.body || {}), 201); });
 app.put("/api/admin/coaches/:id", requireAdmin, (req, res) => {
   const c = db.updateCoachAccount(req.params.id, req.body || {});
   if (!c) return res.status(404).json({ error: "アカウントが見つかりません" });
@@ -2229,13 +2237,13 @@ app.put("/api/admin/coaches/:id", requireAdmin, (req, res) => {
 app.post("/api/admin/coaches/:id/regenerate", requireAdmin, (req, res) => {
   const c = db.regenerateCoachCode(req.params.id);
   if (!c) return res.status(404).json({ error: "アカウントが見つかりません" });
-  res.json(c);
+  issuedCoachCode(res, c);
 });
 // コードを任意の値に変更
 app.post("/api/admin/coaches/:id/set-code", requireAdmin, (req, res) => {
   const r = db.setCoachCode(req.params.id, (req.body || {}).code);
   if (r.error) return res.status(400).json(r);
-  res.json(r.coach);
+  issuedCoachCode(res, r.coach);
 });
 app.delete("/api/admin/coaches/:id", requireAdmin, (req, res) => { db.deleteCoachAccount(req.params.id); res.json({ ok: true }); });
 // ── 共同監督メンバー (複数顧問で共有 / 年度引き継ぎ) #292 ──
@@ -2245,7 +2253,7 @@ app.get("/api/admin/coaches/:id/members", requireAdmin, (req, res) => {
 app.post("/api/admin/coaches/:id/members", requireAdmin, (req, res) => {
   const r = db.addCoachMember(req.params.id, req.body || {});
   if (r.error) return res.status(400).json(r);
-  res.status(201).json(r.member);
+  issuedCoachCode(res, r.member, 201);
 });
 app.put("/api/admin/coach-members/:mid", requireAdmin, (req, res) => {
   const r = db.updateCoachMember(req.params.mid, req.body || {});
@@ -2255,12 +2263,12 @@ app.put("/api/admin/coach-members/:mid", requireAdmin, (req, res) => {
 app.post("/api/admin/coach-members/:mid/regenerate", requireAdmin, (req, res) => {
   const r = db.regenerateCoachMemberCode(req.params.mid);
   if (r.error) return res.status(400).json(r);
-  res.json(r.member);
+  issuedCoachCode(res, r.member);
 });
 app.post("/api/admin/coach-members/:mid/set-code", requireAdmin, (req, res) => {
   const r = db.setCoachMemberCode(req.params.mid, (req.body || {}).code);
   if (r.error) return res.status(400).json(r);
-  res.json(r.member);
+  issuedCoachCode(res, r.member);
 });
 app.delete("/api/admin/coach-members/:mid", requireAdmin, (req, res) => {
   res.json(db.deleteCoachMember(req.params.mid));
@@ -2815,7 +2823,7 @@ function buildRosterHTML(data) {
 
   // 種目タブ
   const eventTabs = data.events.map((ev, i) =>
-    `<button class="tab${_gxClass(ev.name)}" data-ev="${i}" onclick="pickEv('${i}',this)">${_escHtml(ev.name)} <b>${ev.count}</b></button>`).join("");
+    `<button class="tab${_gxClass(ev.name)}" data-ev="${i}" onclick="pickEv(this.dataset.ev,this)">${_escHtml(ev.name)} <b>${ev.count}</b></button>`).join("");
 
   // 種目別 名簿 (支部色分け・ふりがな・男女属性つき)
   const eventSections = data.events.map((ev, i) => {
@@ -2947,7 +2955,7 @@ ${_gxCss()}
   <div class="chips"><span class="chip">${data.events.length} 種目</span><span class="chip">${totalEntrants} 件</span>${data.duplicates.length ? `<span class="chip">重複 ${data.duplicates.length} 名</span>` : ""}</div>
 </header>
 <div class="controls">
-  <div class="ctl-row"><span class="ctl-label">種目</span><button class="tab on" data-ev="all" onclick="pickEv('all',this)">全種目</button>${eventTabs}</div>
+  <div class="ctl-row"><span class="ctl-label">種目</span><button class="tab on" data-ev="all" onclick="pickEv(this.dataset.ev,this)">全種目</button>${eventTabs}</div>
   <div class="ctl-row">
     <span class="ctl-label">性別</span>
     <button class="gtab on" onclick="pickGender('all',this)">全</button>
@@ -4144,7 +4152,14 @@ app.post("/api/settings/logo", requireOwner, imageUpload("logo"));
 
 // 永続ディスク用 印鑑/ロゴ画像 配信
 if (SEAL_DIR_PERSISTENT) {
-  app.use("/uploads", express.static(SEAL_DIR_PERSISTENT));
+  app.get(/^\/uploads\/(seal|logo)\.(png|jpg|jpeg)$/, (req, res) => {
+    const file = path.resolve(SEAL_DIR_PERSISTENT, req.params[0] + "." + req.params[1]);
+    fs.lstat(file, (err, stat) => {
+      if (err || !stat.isFile()) return res.sendStatus(404);
+      res.sendFile(file);
+    });
+  });
+  app.use("/uploads", (_req, res) => res.sendStatus(404));
 }
 
 // ─── 申込フォーム HTML 生成 ───
@@ -4354,14 +4369,14 @@ function sendDownload(res, name, type, buf) {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.end(buf);
 }
-app.get("/api/tournaments/:id/entry-backup.json", requireOwner, (req, res) => {
+app.get("/api/tournaments/:id/entry-backup.json", requireArchiveOwner, (req, res) => {
   const t = db.getTournamentMeta(req.params.id);
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   const b = db.exportEntryBackup(t.id);
   auditOwner(req, "entry_backup_export:" + String(t.id).slice(0, 8));
   sendDownload(res, entryBackupFilename(t, ".json"), "application/json; charset=utf-8", JSON.stringify(b));
 });
-app.get("/api/tournaments/:id/entry-backup.xlsx", requireOwner, (req, res) => {
+app.get("/api/tournaments/:id/entry-backup.xlsx", requireArchiveOwner, (req, res) => {
   try {
     const t = db.getTournament(req.params.id);
     if (!t) return res.status(404).json({ error: "大会が見つかりません" });
@@ -4379,12 +4394,12 @@ function readRestoreFile(req, res, next) {
   try { req.restoreData = JSON.parse(raw); } catch (e) { return res.status(400).json({ error: "ファイルを読めませんでした(申込バックアップのJSONではありません)" }); }
   next();
 }
-app.post("/api/tournaments/:id/entry-restore/preview", requireOwner, entryRestoreBody, readRestoreFile, (req, res) => {
+app.post("/api/tournaments/:id/entry-restore/preview", requireArchiveOwner, entryRestoreBody, readRestoreFile, (req, res) => {
   const r = db.previewEntryRestore(req.params.id, req.restoreData);
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.post("/api/tournaments/:id/entry-restore", requireOwner, entryRestoreBody, readRestoreFile, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/entry-restore", requireArchiveOwner, entryRestoreBody, readRestoreFile, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryRestore(req.params.id, req.restoreData, { allow_other: req.query.allow_other === "1", apply_settings: req.query.apply_settings === "1" });
   if (r.error) return res.status(r.code === "other_tournament" ? 409 : 400).json(withBackup(req, r));
   auditOwner(req, "entry_restore:" + String(req.params.id).slice(0, 8) + ":+" + r.inserted);
@@ -4530,12 +4545,12 @@ app.get("/api/tournaments/:id/best8", requireAdmin, (req, res) => {
 // バックアップ/復元/DB全体ダウンロードは「全件PIIを動かす/上書きする」最重要操作のため、
 // 普段使いの管理キーではなく上級の OWNER_KEY (requireOwner) の背後へ隔離した。
 // 一覧 (名前/サイズ/日時のみ・中身は返さない)
-app.get("/api/admin/snapshots", requireOwner, (req, res) => {
+app.get("/api/admin/snapshots", requireArchiveOwner, (req, res) => {
   res.json({ snapshots: db.listSnapshots(), auto_enabled: true,
     ongoing: db.hasOngoingTournament() });
 });
 // 今すぐ保存 (オーナー)
-app.post("/api/admin/snapshots", requireOwner, async (req, res) => {
+app.post("/api/admin/snapshots", requireArchiveOwner, async (req, res) => {
   try { const r = await db.createSnapshot("manual"); auditOwner(req, "backup_create", r && r.name); res.json(r); }
   catch (e) { res.status(500).json({ error: "保存に失敗しました: " + e.message }); }
 });
@@ -4547,7 +4562,7 @@ function sendDbFile(res, p, filename) {
   if (filename) res.download(p, filename); else res.download(p);
 }
 // ダウンロード (オーナー・POST で X-Owner-Key を送らせる。ファイルをそのまま返す=全PII)
-app.post("/api/admin/snapshots/download", requireOwner, (req, res) => {
+app.post("/api/admin/snapshots/download", requireArchiveOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   const p = db.snapshotPath(name);
   if (!p) return res.status(404).json({ error: "スナップショットが見つかりません" });
@@ -4568,7 +4583,7 @@ function _restartAfterResponse(res, label) {
   setTimeout(go, 3000).unref();   // 保険: finish が来なくても3秒で再起動
 }
 // 復元 (オーナー・破壊的)。安全網スナップを取ってから差し替え、プロセス再起動。
-app.post("/api/admin/snapshots/restore", requireOwner, (req, res) => {
+app.post("/api/admin/snapshots/restore", requireArchiveOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   // 復元はDB全体(=owner_audit表ごと)を差し替えるため、復元後DBには監査が載らない。
   // ① 名前を先に検証 → ② DBクローズ前に監査を書く(prerestore安全網に残る) →
@@ -4590,7 +4605,7 @@ app.post("/api/admin/snapshots/restore", requireOwner, (req, res) => {
 
 // ─── オーナー (上級管理者) 専用ルート ───────────────────────────
 // 鍵検証だけを行う(UIのロック解除に使用)。成功で操作可能を示す。
-app.get("/api/owner/verify", requireOwner, (req, res) => res.json({ ok: true }));
+app.get("/api/owner/verify", requireArchiveOwner, (req, res) => res.json({ ok: true }));
 // 運営アプリのモード切替。オーナー権限のアカウント(またはオーナーキー)だけができる。一般の運営アカウントは不可(2026-11-23 オーナー決定)。データは消えない。
 app.put("/api/app-mode", requireOwner, (req, res) => {
   const mode = String((req.body && req.body.mode) || "");
@@ -4605,10 +4620,10 @@ app.put("/api/app-mode", requireOwner, (req, res) => {
 // オーナー機能が構成されているか(鍵不要・真偽のみ)。UIが入口を出すかの判定用。鍵自体は漏らさない。
 app.get("/api/owner/configured", (req, res) => res.json({ configured: !!OWNER_KEY }));
 // オーナー監査ログ。
-app.get("/api/owner/audit", requireOwner, (req, res) => res.json({ log: db.getOwnerAudit(req.query.limit) }));
-app.get("/api/owner/access-audit", requireOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
+app.get("/api/owner/audit", requireArchiveOwner, (req, res) => res.json({ log: db.getOwnerAudit(req.query.limit) }));
+app.get("/api/owner/access-audit", requireArchiveOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
 // DB全体の保存(.dbダウンロード)。一貫スナップショットを生成してそのまま返す=全PIIを含む最重要操作。
-app.get("/api/owner/db-download", requireOwner, async (req, res) => {
+app.get("/api/owner/db-download", requireArchiveOwner, async (req, res) => {
   try {
     const snap = await db.createSnapshot("manual");   // WAL下でも一貫スナップショット(=バックアップも兼ねる)
     const p = db.snapshotPath(snap.name);
@@ -4675,8 +4690,17 @@ app.post("/api/owner/player-registry/sync", requireOwner, async (req, res) => {
 // アップロードした .db / .db.gz から復元 (DR用・オーナー)。オフサイト退避(お名前ドットコム等)から
 // 落としたバックアップを、ローカルスナップショットが無い新サーバでも取り込めるようにする。
 // multer のファイル種別エラーは下の (err,req,res,next) で 400 整形。
-app.post("/api/owner/restore-upload", requireOwner,
-  (req, res, next) => uploadDb.single("file")(req, res, (err) => err ? res.status(400).json({ error: err.message || "アップロードに失敗しました" }) : next()),
+function cleanupRestoreUpload(req) {
+  if (!req.restoreUploadDir) return;
+  try { fs.rmSync(req.restoreUploadDir, { recursive: true, force: true }); }
+  catch (_) { console.error("[restore] 専用の一時ディレクトリを削除できませんでした"); }
+}
+app.post("/api/owner/restore-upload", requireArchiveOwner,
+  (req, res, next) => uploadDb.single("file")(req, res, (err) => {
+    if (!err) return next();
+    cleanupRestoreUpload(req);
+    res.status(400).json({ error: err.message || "アップロードに失敗しました" });
+  }),
   (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルがありません（.db または .db.gz）" });
   const name = req.file.originalname || "upload";
@@ -4686,7 +4710,7 @@ app.post("/api/owner/restore-upload", requireOwner,
   let r;
   try { r = db.restoreFromUpload(req.file.path, name); }
   catch (e) { r = { error: "復元に失敗しました: " + e.message }; }
-  try { fs.rmSync(req.file.path, { force: true }); } catch (e) {}   // アップロード一時ファイルを掃除
+  cleanupRestoreUpload(req);
   if (r.error) {
     res.status(400).json(r);
     if (r.restart_required) _restartAfterResponse(res, "upload:" + name + " (差替失敗)");
@@ -5603,7 +5627,29 @@ app.put("/api/tournaments/:id/entry-settings", requireAdmin, (req, res) => {
 });
 
 // ═══ インポート/エクスポート ══════════════════════════
-app.get("/api/export/all", requireOwner, (req, res) => { auditOwner(req, "export_all", ""); res.json(db.exportAllData()); });
+app.get("/api/export/all", requireArchiveOwner, (req, res) => {
+  const report = req.query.report;
+  if (report === undefined) {
+    auditOwner(req, "export_all");
+    return res.json(db.exportAllData());
+  }
+  // CSVには帳票の列だけを返す。全DBや申込原本をブラウザに渡さない。
+  if (report === "players_csv") {
+    const rows = db.getPlayers().map(p => [p.name, p.furigana, p.team, p.gender === "female" ? "女子" : "男子",
+      p.appearances || 0, p.match_wins || 0, p.match_losses || 0]);
+    auditOwner(req, EXPORT_LOG_KINDS.players_csv);
+    return res.json({ rows });
+  }
+  if (report === "matches_csv") {
+    if (currentAppMode() === "entry") return res.sendStatus(404);
+    const rows = db.getTournaments().flatMap(t => db.getMatchesByTournament(t.id).map(m => [
+      t.name, t.date, m.event, m.round, m.winner_name, m.winner_team, m.loser_name, m.loser_team,
+      m.winner_sets, m.loser_sets, (m.sets || []).map(s => s[0] + "-" + s[1]).join(" | ")]));
+    auditOwner(req, EXPORT_LOG_KINDS.matches_csv);
+    return res.json({ rows });
+  }
+  res.status(400).json({ error: "書き出しの種類が正しくありません" });
+});
 app.post("/api/import/players", requireAdmin, (req, res) => {
   res.json(db.importPlayers(req.body.players || []));
 });
@@ -5643,7 +5689,7 @@ app.get("/api/lan-info", requireAdmin, async (req, res) => {
 // ═══ 診断 API (admin 専用) ═══
 // 直近のエラー・リクエスト・サーバー状態を返す
 // 動作状況(メモリ・ディスク・エラー履歴)は内部情報なのでオーナーだけが見る
-app.get("/api/diagnostics", requireOwner, (req, res) => {
+app.get("/api/diagnostics", requireArchiveOwner, (req, res) => {
   const mem = process.memoryUsage();
   let dbStats = null, dbSize = null;
   try { dbStats = db.getStats(); } catch (e) { dbStats = { error: String(e.message || e) }; }
@@ -5699,7 +5745,7 @@ app.get("/api/diagnostics", requireOwner, (req, res) => {
 });
 
 // 診断ログクリア (admin)
-app.post("/api/diagnostics/clear", requireOwner, (req, res) => {
+app.post("/api/diagnostics/clear", requireArchiveOwner, (req, res) => {
   DIAG.errors = [];
   DIAG.recentRequests = [];
   DIAG.errorCount = 0;
@@ -5709,16 +5755,45 @@ app.post("/api/diagnostics/clear", requireOwner, (req, res) => {
 
 // ═══ 静的ファイル ═══════════════════════════════════════
 const publicDir = path.join(__dirname, "public");
+// 運用ファイルには静的マウントも画面のフォールバックも設けない。
+app.use(["/data", "/snapshots", "/backups", "/etc"], (_req, res) => res.sendStatus(404));
+app.get(/^\/(?:\.env(?:\..*)?|[^/]+\.env)$/i, (_req, res) => res.sendStatus(404));
+const shellName = file => path.relative(publicDir, file).split(path.sep).join("/").toLowerCase();
 // 更新したJS/CSS/HTMLが必ず反映されるよう「都度再検証」(no-cache=ETagで304判定・キャッシュ自体は許可)。
 // これを付けないとブラウザのヒューリスティックキャッシュで古い common.js 等が使われ、
 // 進行管理の確定ボタンが無反応になる等の事故が起きるため。
 // 版付与(?v=)されたリクエストは内容が確定しているので長期 immutable キャッシュ可。版が無い直アクセスは
 // 従来どおり no-cache(毎回再検証)で安全側。これで「?v= 版busting × no-cache」の相殺を解消し、会場200台が
 // common.js/css/アイコンを毎回再検証する往復を消す(ASSET_VER はデプロイ毎に変わるので古コード固着なし)。
-function cacheMw(req, res, next) { res._ktVersioned = (req.query && req.query.v != null); next(); }
+function publicAssets(dir) {
+  const serve = express.static(path.join(publicDir, dir), staticOpts);
+  return (req, res, next) => {
+    let p;
+    try { p = decodeURIComponent(req.path); } catch (_) { return res.sendStatus(404); }
+    if (p.split("/").some(s => s.startsWith("."))) return res.sendStatus(404);
+    if (!path.extname(p)) return next(); // 画面URLは既存のHTMLルートへ渡す。
+    if (!/\.(?:js|css|html|svg|png|jpe?g|webp|woff2|webmanifest)$/i.test(p) &&
+        !(dir === "shared" && ["/fonts/LICENSE-roboto-condensed.txt", "/assets/README_通知アイコン.txt"].includes(p))) return res.sendStatus(404);
+    res._ktVersioned = req.query.v != null;
+    return serve(req, res, next);
+  };
+}
 const staticOpts = {
-  setHeaders: (res) => res.setHeader("Cache-Control",
-    res._ktVersioned ? "public, max-age=31536000, immutable" : "no-cache"),
+  index: false, dotfiles: "ignore",
+  setHeaders(res, file) {
+    const shell = shellName(file);
+    if (isProtectedShell(shell)) {
+      // 静的配信は版を注入しない。URLではなく実際に選ばれた配布ファイルで判定する。
+      // 配備中にファイルが入れ替わっても、読み取り失敗を共通の緩い許可に戻さない。
+      let policy = contentSecurityPolicy("script-src 'none'");
+      try { policy = shellCsp(shell, fs.readFileSync(file, "utf8")); }
+      catch (err) { console.error("[CSP] 配布HTMLの読み取りに失敗:", shell, err.code || err.name); }
+      res.setHeader("Content-Security-Policy", policy);
+      res.setHeader("Cache-Control", "no-cache");
+    } else {
+      res.setHeader("Cache-Control", res._ktVersioned ? "public, max-age=31536000, immutable" : "no-cache");
+    }
+  },
 };
 
 // ── アセットのキャッシュ破棄 ───────────────────────────────────────
@@ -5727,6 +5802,7 @@ const staticOpts = {
 // (例: TT.playerStatsSection is not a function)。
 const ASSET_VER = Date.now().toString(36);
 function _serveVersionedHtml(file, cacheControl = "no-cache") {
+  const shell = shellName(file);
   return (req, res) => {
     fs.readFile(file, "utf8", (err, html) => {
       if (err) return res.status(404).type("html").send("<h1>not found</h1>");
@@ -5734,6 +5810,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:entry-desk|entry-statistics)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);
       res.send(out);
     });
@@ -5753,10 +5830,7 @@ app.get("/sw.js", (req, res) => {
   res.sendFile(path.join(publicDir, "sw.js"));
 });
 
-app.use("/shared", cacheMw, express.static(path.join(publicDir, "shared"), staticOpts));
-app.use("/admin", cacheMw, express.static(path.join(publicDir, "admin"), staticOpts));
-app.use("/viewer", cacheMw, express.static(path.join(publicDir, "viewer"), staticOpts));
-app.use("/ref", cacheMw, express.static(path.join(publicDir, "ref"), staticOpts)); // 審判結果入力ページ
+for (const dir of ["shared", "admin", "viewer", "ref"]) app.use("/" + dir, publicAssets(dir));
 
 // 運用マニュアル (Markdown)
 for (const docName of ["OPERATIONS.md", "UPDATE_WORKFLOW.md",
@@ -5997,12 +6071,8 @@ app.get("/entry/:id", requireOpenEntryOrAdmin, (req, res) => {
   }
 });
 
-app.get(["/admin", "/admin/*"], (req, res) => {
-  res.sendFile(path.join(publicDir, "admin", "index.html"));
-});
-app.get(["/viewer", "/viewer/*"], (req, res) => {
-  res.sendFile(path.join(publicDir, "viewer", "index.html"));
-});
+app.get(["/admin", "/admin/*"], _serveVersionedHtml(path.join(publicDir, "admin", "index.html")));
+app.get(["/viewer", "/viewer/*"], _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));
 app.get("/", (req, res) => { res.redirect("/viewer"); });
 app.get("*", (req, res, next) => {   // 未知のURLは閲覧画面に落とす。申込集計モードでは閲覧画面が無いので申込案内へ
   if (currentAppMode() === "entry") return res.redirect(302, ENTRY_LANDING);

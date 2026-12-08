@@ -1,50 +1,112 @@
-// オーナー権限の「後方互換フォールバック」を検証する。
-// OWNER_KEY を設定しない状態でこのコードが入っても、既存の管理者フロー(バックアップ/復元/エクスポート/
-// 大会削除など)がロックアウトされないこと(=分離は opt-in、鍵を設定するまで従来どおり管理キーで動く)を保証。
-// 実行: node --test test/owner-fallback.test.js
-const { test, before, after } = require("node:test");
-const assert = require("node:assert");
-const { spawn } = require("child_process");
-const path = require("path");
-const fs = require("fs");
+// 実DB・既存スナップ・環境ファイルを使わず、重要ファイルのHTTP境界を検証する。
+const { test, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = fs.mkdtempSync(path.join(__dirname, ".private-files-"));
+Object.assign(process.env, {
+  DB_PATH: path.join(root, "fixture.db"), SNAPSHOT_DIR: path.join(root, "snapshots"),
+  SEAL_DIR: path.join(root, "images"), TMPDIR: root, KTTA_APP_MODE: "full",
+  ADMIN_KEY: "synthetic-admin", OWNER_KEY: "", ALLOW_LEGACY_KEY_HEADERS: "0",
+});
+const db = require("../db");
+after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const PORT = 3914;
-const KEY = "fallback-admin-key";
-const BASE = `http://127.0.0.1:${PORT}`;
-const DB = "/tmp/ktta_ownerfb_" + process.pid + ".db";
-let srv;
+const tid = db.createTournament({ name: "合成大会", date: "2099-01-01" }).id;
+const entry = "/api/tournaments/" + tid;
+const routes = [
+  ["GET", "/api/admin/snapshots"], ["POST", "/api/admin/snapshots"],
+  ["POST", "/api/admin/snapshots/download"], ["POST", "/api/admin/snapshots/restore"],
+  ["GET", "/api/owner/db-download"], ["HEAD", "/api/owner/db-download"], ["POST", "/api/owner/restore-upload"],
+  ["GET", "/api/owner/audit"], ["GET", "/api/owner/access-audit"], ["GET", "/api/export/all"],
+  ["GET", "/api/diagnostics"], ["POST", "/api/diagnostics/clear"],
+  ["GET", "/api/export/all?report=players_csv"], ["GET", "/api/export/all?report=matches_csv"],
+  ["GET", entry + "/entry-backup.json"], ["GET", entry + "/entry-backup.xlsx"],
+  ["POST", entry + "/entry-restore/preview"], ["POST", entry + "/entry-restore"],
+];
+async function serve(t, env, key) {
+  process.env.NODE_ENV = env;
+  process.env.OWNER_KEY = key;
+  delete require.cache[require.resolve("../server")];
+  const { app } = require("../server");
+  const s = await new Promise(resolve => {
+    const server = app.listen(0, "127.0.0.1", () => resolve(server));
+  });
+  t.after(() => new Promise(resolve => s.close(resolve)));
+  const origin = "http://127.0.0.1:" + s.address().port;
+  return (method, url, headers = {}, body) => fetch(origin + url, { method, headers: { Origin: origin, ...headers }, body });
+}
+function session(type) {
+  const s = db.createAuthSession({ principal_type: type, principal_id: "synthetic-" + type, scope: {}, ttl_seconds: 300 });
+  return { Cookie: "ktta_session=" + s.token };
+}
 
-before(async () => {
-  // OWNER_KEY は意図的に未設定(=分離未活性)。
-  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: KEY, DB_PATH: DB, NODE_ENV: "test" };
-  delete env.OWNER_KEY;
-  srv = spawn(process.execPath, ["server.js"], { cwd: path.join(__dirname, ".."), env, stdio: "ignore" });
-  for (let i = 0; i < 80; i++) {
-    try { if ((await fetch(BASE + "/api/health")).ok) return; } catch (e) {}
-    await new Promise(r => setTimeout(r, 150));
+for (const [label, env, key] of [["開発・鍵なし", "test", ""], ["本番設定・鍵なし", "production", ""],
+  ["管理鍵と同じ", "test", process.env.ADMIN_KEY]]) {
+  test(label + ": 重要ファイルは既存セッションでも停止する", async t => {
+    const call = await serve(t, env, key);
+    const admin = session("admin"), owner = session("owner");
+    assert.equal((await (await call("GET", "/api/owner/configured")).json()).configured, false);
+    for (const [method, url] of routes) {
+      for (const auth of [{}, admin, owner, { "X-Admin-Key": process.env.ADMIN_KEY }]) {
+        assert.equal((await call(method, url, auth)).status, 503, method + " " + url);
+      }
+    }
+    assert.equal(db.listSnapshots().length, 0);
+  });
+}
+test("認証済み管理者は大会帳票のみ、オーナーは重要ファイルを扱える", async t => {
+  const call = await serve(t, "production", "synthetic-owner");
+  const owner = session("owner"), admin = session("admin");
+  for (const [method, url] of routes) {
+    for (const auth of [{}, admin]) {
+      const r = await call(method, url, auth);
+      assert.ok([401, 403].includes(r.status), method + " " + url + ": " + r.status);
+      assert.match(r.headers.get("Cache-Control"), /no-store/);
+    }
   }
-  throw new Error("server が起動しませんでした");
-});
-after(() => {
-  if (srv) try { srv.kill("SIGKILL"); } catch (e) {}
-  for (const ext of ["", "-wal", "-shm"]) try { fs.rmSync(DB + ext, { force: true }); } catch (e) {}
-});
-
-test("OWNER_KEY 未設定: /api/owner/configured は false (UIはプロンプトを出さない)", async () => {
-  const c = await fetch(BASE + "/api/owner/configured").then(r => r.json());
-  assert.strictEqual(c.configured, false, "未設定なので configured=false");
-});
-
-test("OWNER_KEY 未設定: 上級操作は管理キーで通る(ロックアウトしない=後方互換)", async () => {
-  // export/all は OWNER_KEY 設定時のみオーナー必須。未設定なら管理キーで200。
-  const adminOk = await fetch(BASE + "/api/export/all", { headers: { "X-Admin-Key": KEY } });
-  assert.strictEqual(adminOk.status, 200, "未設定時は管理キーで export/all 200(従来どおり)");
-  // スナップショット一覧も管理キーで通る
-  const snaps = await fetch(BASE + "/api/admin/snapshots", { headers: { "X-Admin-Key": KEY } });
-  assert.strictEqual(snaps.status, 200, "未設定時は管理キーで snapshots 200");
-});
-
-test("OWNER_KEY 未設定でも、鍵も管理キーも無ければ拒否(無認証は通さない)", async () => {
-  const noAuth = await fetch(BASE + "/api/export/all");
-  assert.ok(noAuth.status === 401 || noAuth.status === 503, "無認証は拒否: " + noAuth.status);
+  assert.equal(db.listSnapshots().length, 0);
+  assert.equal((await call("GET", entry + "/desk/manual-template.xlsx", admin)).status, 200);
+  for (const url of ["/api/owner/verify", "/api/owner/audit", "/api/owner/access-audit", "/api/export/all",
+    "/api/admin/snapshots", entry + "/entry-backup.json"]) {
+    assert.equal((await call("GET", url, owner)).status, 200, url);
+  }
+  for (const report of ["players_csv", "matches_csv"]) {
+    const r = await call("GET", "/api/export/all?report=" + report, owner);
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray((await r.json()).rows));
+  }
+  const save = await call("POST", "/api/admin/snapshots", owner);
+  assert.equal(save.status, 200);
+  const { name } = await save.json();
+  const headers = { ...owner, "Content-Type": "application/json" };
+  const download = await call("POST", "/api/admin/snapshots/download", headers, JSON.stringify({ name }));
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get("Cache-Control"), /no-store/);
+  await download.body.cancel();
+  assert.equal((await call("HEAD", "/api/owner/db-download", owner)).status, 200);
+  // 復元ハンドラへの到達だけを検証し、DBの差し替え・再起動はしない。
+  const restore = t.mock.method(db, "restoreSnapshot", () => ({ ok: true }));
+  assert.equal((await call("POST", "/api/admin/snapshots/restore", headers, JSON.stringify({ name }))).status, 200);
+  assert.equal(restore.mock.callCount(), 1);
+  let uploadDir;
+  const upload = t.mock.method(db, "restoreFromUpload", file => {
+    uploadDir = path.dirname(file);
+    assert.equal(fs.statSync(uploadDir).mode & 0o777, 0o700);
+    return { ok: true };
+  });
+  const form = new FormData();
+  form.append("file", new Blob(["fixture"]), "fixture.db");
+  assert.equal((await call("POST", "/api/owner/restore-upload", owner, form)).status, 200);
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(fs.existsSync(uploadDir), false);
+  fs.mkdirSync(process.env.SEAL_DIR);
+  fs.writeFileSync(path.join(process.env.SEAL_DIR, "logo.png"), "fixture");
+  fs.writeFileSync(path.join(process.env.SEAL_DIR, "old.db.gz"), "fixture");
+  assert.equal((await call("HEAD", "/uploads/logo.png")).status, 200);
+  assert.equal((await call("HEAD", "/shared/common.css")).status, 200);
+  for (const url of ["/uploads/old.db.gz", "/shared/fixture.db", "/admin/fixture.env", "/backups/fixture.db.gz",
+    "/snapshots/fixture.db", "/data/fixture.db", "/etc/fixture.env", "/.env"]) {
+    assert.equal((await call("HEAD", url)).status, 404, url);
+  }
 });

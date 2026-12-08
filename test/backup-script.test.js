@@ -60,6 +60,44 @@ test("稼働中のWALを含む復元可能なバックアップを、所有者�
   } finally { restored.close(); }
 });
 
+test("既定の専用ディレクトリは既存世代を開かず0700に直す", needsSqlite, t => {
+  const f = fixture(t), dir = path.join(f.root, "backups");
+  fs.mkdirSync(dir);
+  const old = path.join(dir, "ktta-20000101-000000.db.gz");
+  fs.writeFileSync(old, "fixture");
+  fs.chmodSync(old, 0o644);
+  fs.chmodSync(dir, 0o755);
+  const r = f.run({ BACKUP_DIR: "" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(old).mode & 0o777, 0o644);
+});
+
+test("任意の共有保存先やリンク先は権限を変更せず、ログ・転送の前に停止", t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.backup);
+  fs.chmodSync(f.backup, 0o750);
+  const link = path.join(f.root, "backups");
+  fs.symlinkSync(f.backup, link, "dir");
+  for (const dest of [f.backup, link + "/"]) {
+    const r = f.run({ BACKUP_DIR: dest, OFFSITE_CMD: "aws s3 cp" });
+    assert.notEqual(r.status, 0);
+    assert.equal(fs.statSync(f.backup).mode & 0o777, 0o750);
+    assert.deepEqual(fs.readdirSync(f.backup), []);
+    assert.equal(fs.existsSync(f.trace), false);
+  }
+});
+
+test("既定の名前でも共有物が混在する既存ディレクトリは変更しない", t => {
+  const f = fixture(t), dir = path.join(f.root, "backups");
+  fs.mkdirSync(dir);
+  fs.chmodSync(dir, 0o755);
+  fs.writeFileSync(path.join(dir, "other-service.txt"), "fixture");
+  assert.equal(f.run({ BACKUP_DIR: "" }).status, 1);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o755);
+  assert.deepEqual(fs.readdirSync(dir), ["other-service.txt"]);
+});
+
 test("sqlite3 がない場合は圧縮・転送・世代削除の前に異常終了する", t => {
   const f = fixture(t);
   for (const name of ["dirname", "mkdir", "date", "tee"]) {

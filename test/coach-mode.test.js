@@ -38,6 +38,42 @@ test("チーム間分離: 監督は自チームのロスター/修正申請の�
   assert.strictEqual(db.getCoachRequests(B.id).length, 0, "BにはAの申請が見えない");
 });
 
+test("監督の検索・追加・名簿・申請は現在の担当所属に限り、管理列を返さない", () => {
+  const coach = db.createCoachAccount({ name: "検証監督", team: "所属甲" });
+  const player = db.createPlayer({ name: "検証 乙", team: "所属乙", note: "管理専用" });
+  const search = () => db.searchCoachPlayers(coach.id, "検証");
+  assert.deepEqual(search(), []);
+  assert.ok(db.addCoachPlayer(coach.id, player.id).error);
+  const link = db.addAffiliation(player.id, { team: "所属甲" });
+  assert.ok(db.addCoachPlayer(coach.id, player.id).ok);
+  for (const result of [search(), db.getCoachRoster(coach.id)]) {
+    assert.equal(result.length, 1);
+    assert.deepEqual(Object.keys(result[0]).sort(), ["furigana", "id", "name", "team"]);
+  }
+  db.endAffiliation(link.id, "2000-01-01");
+  assert.deepEqual(search(), []);
+  assert.deepEqual(db.getCoachRoster(coach.id), []);
+  assert.ok(db.createPlayerRequest(coach.id, { player_id: player.id }).error);
+});
+
+test("本人コード再発行で本人の既存端末だけが失効する", () => {
+  const a = db.createPlayer({ name: "検証 甲", team: "甲" });
+  const b = db.createPlayer({ name: "検証 丙", team: "乙" });
+  const previous = db.issuePlayerAccessCode(a.id);
+  const login = id => db.createAuthSession({ principal_type: "player", principal_id: id }).token;
+  const one = login(a.id), two = login(a.id), other = login(b.id);
+  const alias = db.createPlayer({ name: "検証 旧", team: "甲" });
+  const priorToMerge = login(alias.id);
+  assert.ok(db.mergePlayers(a.id, alias.id).ok);
+  const current = db.issuePlayerAccessCode(a.id);
+  assert.equal(db.getAuthSession(one), null);
+  assert.equal(db.getAuthSession(two), null);
+  assert.equal(db.getAuthSession(priorToMerge), null);
+  assert.ok(db.getAuthSession(other));
+  assert.equal(db.verifyPlayerAccessCode(a.id, previous.code), null);
+  assert.ok(db.verifyPlayerAccessCode(a.id, current.code));
+});
+
 test("共同監督メンバーコード(#292): 親アカに解決・メンバー情報付き / 親無効化で連鎖拒否", () => {
   const A = db.createCoachAccount({ name: "監A2", team: "A2" });
   const r = db.addCoachMember(A.id, { name: "顧問X", role: "顧問" });

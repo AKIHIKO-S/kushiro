@@ -1655,12 +1655,7 @@ html body .toast { z-index: 100001; }
 
  <div class="card">
  <div class="card-head"><div class="card-title">エクスポート</div></div>
- <p class="text-sm text-sub mb-3">名簿<span class="em-hide">・試合結果</span>をCSVで書き出せます。</p>
- <div class="flex gap-2 flex-wrap">
- <button class="btn btn-ghost" onclick="A.exportPlayersCSV()">選手 CSV</button>
- <button class="btn btn-ghost em-hide" onclick="A.exportMatchesCSV()">試合 CSV</button>
- </div>
- <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--border)">
+ <div>
  <label class="field-label">全データ書き出し・バックアップ・全削除（上級）</label>
  <p class="text-xs text-sub" style="margin:2px 0 8px">DB全体の保存・全選手削除など取り返しのつかない操作は、オーナー権限の「システム管理」に隔離しています。</p>
  <button class="btn btn-sm" style="background:#fef2f2;color:#7f1d1d;border-color:#fca5a5" onclick="A.openOwnerPanel()">システム管理（オーナー）を開く</button>
@@ -7966,13 +7961,13 @@ const A = {
  const name = nameI.value.trim(); if (!name) return toast("名前を入力してください", "err");
  const r = await api.post("/api/admin/coaches", { name, team: teamI.value.trim(), player_cap: parseInt(capI.value) || 50 });
  if (r && r.error) return toast(r.error, "err");
- toast("発行しました。コード: " + r.login_code, "ok");
+ A._showCoachCode(r);
  nameI.value = ""; teamI.value = ""; A.renderCoaches();
  } }, "+ 発行")));
  accCard.appendChild(h("div", { className: "text-sm", style: { fontWeight: 700, margin: "12px 0 6px", paddingTop: "10px", borderTop: "1px solid var(--border)", color: "#334155" } },
  "発行済みアカウント（" + coaches.length + "件）"));
  const accList = h("div", {});
- if (!coaches.length) accList.appendChild(h("div", { className: "empty-state", style: { padding: "16px" } }, "まだアカウントがありません。発行すると、氏名・所属チーム・コードがここに一覧表示されます。"));
+ if (!coaches.length) accList.appendChild(h("div", { className: "empty-state", style: { padding: "16px" } }, "発行済みのアカウントはありません。"));
  coaches.forEach(c => accList.appendChild(A._coachRow(c)));
  accCard.appendChild(accList);
  panel.appendChild(accCard);
@@ -8050,8 +8045,13 @@ const A = {
  toast(action === "approve" ? "承認しました" : "却下しました", "ok");
  A._loadRequests();
  },
+ _showCoachCode(result) {
+ if (!result?.login_code) return toast("コードを受け取れませんでした。必要なら再発行してください。", "err");
+ openModal("ログインコード", h("div", {},
+ h("p", {}, "この画面を閉じると再表示できません。担当者にお伝えください。"),
+ h("code", { style: { fontSize: "20px", userSelect: "all" } }, result.login_code)), null, { trapFocus: true });
+ },
  _coachRow(c) {
- const codeBox = h("code", { style: { background: "#f1f5f9", padding: "3px 8px", borderRadius: "6px", fontWeight: 800, letterSpacing: ".05em" } }, c.login_code);
  const mainRow = h("div", { className: "flex", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
  h("div", {},
  h("span", { style: { fontWeight: 800, fontSize: "15px" } }, c.name),
@@ -8059,20 +8059,19 @@ const A = {
  h("span", { className: "text-xs text-sub", style: { marginLeft: "8px" } }, "マイ選手 " + (c.player_count || 0) + " / " + c.player_cap + " 人"),
  c.active ? null : h("span", { className: "badge badge-sub", style: { marginLeft: "6px" } }, "無効")),
  h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap" } },
- h("span", { className: "text-xs text-sub" }, "主監督コード:"), codeBox,
- h("button", { className: "btn btn-sm btn-ghost", onClick: () => { navigator.clipboard && navigator.clipboard.writeText(c.login_code); toast("コードをコピーしました", "ok"); } }, "コピー"),
+ c.code_needs_reissue ? h("span", { className: "text-xs" }, "コードの再発行が必要です") : null,
  h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
  if (!confirm("新しいコードを再発行します。古いコードは使えなくなります。")) return;
  const r = await api.post("/api/admin/coaches/" + c.id + "/regenerate", {});
- if (r && r.error) return toast(r.error, "err"); toast("再発行: " + r.login_code, "ok"); A.renderCoaches();
+ if (r && r.error) return toast(r.error, "err"); A._showCoachCode(r); A.renderCoaches();
  } }, "コード再発行"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
- const next = prompt("新しいコードを入力してください (英小文字・数字 4〜12文字)", c.login_code);
+ const next = prompt("新しいコードを入力してください (英小文字・数字 8〜12文字)", "");
  if (next == null) return;
  const code = next.trim().toLowerCase();
  if (!code) return;
  const r = await api.post("/api/admin/coaches/" + c.id + "/set-code", { code });
- if (r && r.error) return toast(r.error, "err"); toast("コードを変更しました: " + r.login_code, "ok"); A.renderCoaches();
+ if (r && r.error) return toast(r.error, "err"); A._showCoachCode(r); A.renderCoaches();
  } }, "コード変更"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
  await api.put("/api/admin/coaches/" + c.id, { active: c.active ? 0 : 1 }); A.renderCoaches();
@@ -8097,7 +8096,7 @@ const A = {
  if (role == null) return;
  const r = await api.post("/api/admin/coaches/" + c.id + "/members", { name: name.trim(), role: role.trim() || "顧問" });
  if (r && r.error) return toast(r.error, "err");
- toast("メンバーを追加しました。コード: " + r.login_code, "ok"); A.renderCoaches();
+ A._showCoachCode(r); A.renderCoaches();
  } }, "+ メンバー追加")));
  if (!members.length) {
  wrap.appendChild(h("div", { className: "text-xs text-sub", style: { padding: "2px 0", lineHeight: "1.6" } },
@@ -8108,20 +8107,23 @@ const A = {
  return wrap;
  },
  _coachMemberRow(c, m) {
- const codeBox = h("code", { style: { background: "#eef2ff", padding: "2px 7px", borderRadius: "6px", fontWeight: 700, letterSpacing: ".05em" } }, m.login_code);
  return h("div", { className: "flex", style: { justifyContent: "space-between", gap: "6px", flexWrap: "wrap", alignItems: "center", padding: "5px 0", borderBottom: "1px solid #f1f5f9", opacity: m.active ? 1 : 0.5 } },
  h("div", {},
  h("span", { style: { fontWeight: 700 } }, m.name || "(名称未設定)"),
  h("span", { className: "badge badge-sub", style: { marginLeft: "6px" } }, m.role || "顧問"),
  m.active ? null : h("span", { className: "text-xs", style: { marginLeft: "6px", color: "#b91c1c", fontWeight: 700 } }, "無効")),
  h("div", { className: "flex gap-1", style: { alignItems: "center", flexWrap: "wrap" } },
- codeBox,
- h("button", { className: "btn btn-sm btn-ghost", onClick: () => { navigator.clipboard && navigator.clipboard.writeText(m.login_code); toast("コピーしました", "ok"); } }, "コピー"),
+ m.code_needs_reissue ? h("span", { className: "text-xs" }, "コードの再発行が必要です") : null,
  h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
- const next = prompt("新しいコード (英小文字・数字 4〜12文字)", m.login_code);
+ if (!confirm("このメンバーのコードを再発行します。古いコードは使えなくなります。")) return;
+ const r = await api.post("/api/admin/coach-members/" + m.id + "/regenerate", {});
+ if (r && r.error) return toast(r.error, "err"); A._showCoachCode(r); A.renderCoaches();
+ } }, "コード再発行"),
+ h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
+ const next = prompt("新しいコード (英小文字・数字 8〜12文字)", "");
  if (next == null) return; const code = next.trim().toLowerCase(); if (!code) return;
  const r = await api.post("/api/admin/coach-members/" + m.id + "/set-code", { code });
- if (r && r.error) return toast(r.error, "err"); toast("変更しました", "ok"); A.renderCoaches();
+ if (r && r.error) return toast(r.error, "err"); A._showCoachCode(r); A.renderCoaches();
  } }, "コード変更"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: async () => {
  const r = await api.put("/api/admin/coach-members/" + m.id, { active: m.active ? 0 : 1 });
@@ -9801,36 +9803,14 @@ const A = {
    });
  },
 
- async exportPlayersCSV() {
- if (!(await A.confirmPersonalExport("選手CSV"))) return;
- const players = await api.get("/api/players");
- if (!Array.isArray(players)) return toast("選手を読み込めませんでした。ログインし直してください。", "err");
- // 記録が残せないときは書き出さない(誰がいつ持ち出したか分からなくなるため)
- const logged = await api.post("/api/admin/export-log", { kind: "players_csv" }).catch(() => null);
- if (!logged || !logged.ok) return toast("書き出しの記録ができなかったため、中止しました。もう一度お試しください。", "err");
- const rows = [["名前", "ふりがな", "所属", "性別", "出場", "試合勝", "試合負"]];
- players.forEach(p => rows.push([
- p.name, p.furigana, p.team,
- p.gender === "female" ? "女子" : "男子",
- p.appearances || 0,
- p.match_wins || 0, p.match_losses || 0
- ]));
- downloadCSV("players.csv", rows);
- },
-
- async exportMatchesCSV() {
- const ts = await api.get("/api/tournaments");
- const rows = [["大会", "日付", "種目", "ラウンド", "勝者", "勝者所属", "敗者", "敗者所属", "勝セット", "敗セット", "セット詳細"]];
- for (const t of ts) {
- const ms = await api.get(`/api/tournaments/${t.id}/matches`);
- ms.forEach(m => rows.push([
- t.name, t.date, m.event, m.round,
- m.winner_name, m.winner_team, m.loser_name, m.loser_team,
- m.winner_sets, m.loser_sets,
- (m.sets || []).map(s => `${s[0]}-${s[1]}`).join(" | ")
- ]));
- }
- downloadCSV("matches.csv", rows);
+ async exportOwnerCSV(players) {
+   if (!(await A.confirmPersonalExport(players ? "全選手CSV" : "全試合CSV"))) return;
+   const name = players ? "players" : "matches";
+   const r = await A.ownerFetch("/api/export/all?report=" + name + "_csv").catch(() => null);
+   if (!r?.ok || !Array.isArray(r.json?.rows)) return toast("書き出せませんでした。オーナーでログインしているか確認してください。", "err");
+   const columns = players ? ["名前", "ふりがな", "所属", "性別", "出場", "試合勝", "試合負"]
+     : ["大会", "日付", "種目", "ラウンド", "勝者", "勝者所属", "敗者", "敗者所属", "勝セット", "敗セット", "セット詳細"];
+   downloadCSV(name + ".csv", [columns, ...r.json.rows]);
  },
 
  async resetAll() { return A.ownerDeleteAllPlayers(); },   // 全選手削除はオーナー権限の安全フローへ集約
@@ -10041,7 +10021,9 @@ const A = {
      card("データをまるごとPCに保存（バックアップ用）", "今のデータをまるごと1つのファイルにしてPCに保存します（連絡先などの個人情報も含む手元の控えです）。", [
        h("button", { className: "btn btn-sm btn-ok", onClick: () => A.ownerDownloadDB() }, "ダウンロード")]),
      card("全データ書き出し（データ用ファイル）", "全選手・大会・試合のデータをファイルに書き出します。", [
-       h("button", { className: "btn btn-sm", onClick: () => A.exportJSON() }, "データを書き出す")]),
+       h("button", { className: "btn btn-sm", onClick: () => A.exportJSON() }, "全データ JSON"),
+       h("button", { className: "btn btn-sm", onClick: () => A.exportOwnerCSV(true) }, "全選手 CSV"),
+       A.entryOnly ? null : h("button", { className: "btn btn-sm", onClick: () => A.exportOwnerCSV(false) }, "全試合 CSV")]),
      card("選手登録台帳と統合", "選手登録リスト(Excel)と今の選手DBを照らし合わせ、台帳の内容で更新・統合・新規登録します。選手は削除しません。まず件数だけ確かめ、実行時は自動でバックアップを取ります。", [
        h("button", { className: "btn btn-sm", onClick: () => A.ownerRegistrySync() }, "台帳を選んで照合する")]),
      card("全選手の削除", "全選手レコードを削除（実行前に自動バックアップ＋件数の打鍵確認）。", [

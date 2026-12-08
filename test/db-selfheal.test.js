@@ -22,8 +22,7 @@ let srv2;
 function spawnSrv(port) {
   return spawn(process.execPath, ["server.js"], {
     cwd: path.join(__dirname, ".."),
-    // OWNER_KEY は未設定 → requireOwner は requireAdmin にフォールバック(X-Admin-Key で通る)
-    env: { ...process.env, PORT: String(port), ADMIN_KEY: KEY, DB_PATH: DB, SNAPSHOT_DIR: SNAP, NODE_ENV: "test" },
+    env: { ...process.env, PORT: String(port), ADMIN_KEY: KEY, OWNER_KEY: KEY + "-owner", DB_PATH: DB, SNAPSHOT_DIR: SNAP, NODE_ENV: "test" },
     stdio: "ignore",
   });
 }
@@ -42,7 +41,7 @@ before(async () => {
   // 1) 正常起動して、健全なスナップショットをAPIで1つ作る
   const s1 = spawnSrv(PORT1);
   await waitHealth(PORT1, "srv1");
-  const mk = await fetch(`http://127.0.0.1:${PORT1}/api/admin/snapshots`, { method: "POST", headers: { "X-Admin-Key": KEY } });
+  const mk = await fetch(`http://127.0.0.1:${PORT1}/api/admin/snapshots`, { method: "POST", headers: { "X-Owner-Key": KEY + "-owner" } });
   assert.strictEqual(mk.status, 200, "健全なスナップショット作成は200: " + mk.status);
   s1.kill("SIGKILL");
   await waitExit(s1);

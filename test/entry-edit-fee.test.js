@@ -61,6 +61,22 @@ test("受付時の金額: 700 + 1000 + 1000円×3人 + 弁当800×2 = 6300", () 
   assert.strictEqual(total, 6300);
 });
 
+test("団体名簿の生年月日は修正画面に返さず、並べ替えでは本人に残し、交代では引き継がない", () => {
+  const { sid, byEv } = setup();
+  const id = byEv("団体戦").entry_id;
+  const names = ["甲 一", "乙 二", "丙 三"];
+  const members = names.map((name,i) => ({ name, birth_date: "2010-01-0" + (i+1) }));
+  db.updateEntrant(id, { extra_json: { members } });
+  const view = db.getSubmissionEditView(sid);
+  assert.doesNotMatch(JSON.stringify(view), /2010-01-0|birth_date":"/);
+  const shown = view.entries.find(e => e.entry_id === id);
+  assert.equal(shown.members_detail, undefined);
+  const next = [shown.extra_json.members[1], shown.extra_json.members[0], { name: "丁 四" }];
+  const edit = db.editSubmission(sid, { entries: [{ entrant_id: id, members: next.map(m=>m.name), extra: { members: next } }] });
+  assert.ok(!edit.error, edit.error);
+  assert.deepEqual(JSON.parse(db.getEntrant(id).extra_json).members.map(m => m.birth_date || ""), ["2010-01-02","2010-01-01",""]);
+});
+
 test("申込者は連絡先を直せる。電話・メールは伏せ字で見え、空欄は「変えない」", () => {
   const { sid } = setup();
   const v = db.getSubmissionEditView(sid);

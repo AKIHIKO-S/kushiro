@@ -61,7 +61,7 @@ test("findDuplicatePlayerCandidates: 完全一致と漢字一字違いを区別�
 });
 
 test("監督モード: 発行→ロスター→修正申請→本部承認でDB反映 (#285)", () => {
-  const c = db.createCoachAccount({ name: "顧問", player_cap: 5 });
+  const c = db.createCoachAccount({ name: "顧問", team: "T中", player_cap: 5 });
   assert.ok(db.coachByCode(c.login_code), "coachByCode で引ける");
   const p = db.createPlayer({ name: "選手 一", team: "T中", _allowAnyName: true });
   assert.ok(db.addCoachPlayer(c.id, p.id).ok, "マイ選手に追加");
@@ -70,10 +70,10 @@ test("監督モード: 発行→ロスター→修正申請→本部承認でDB�
   const res = db.resolvePlayerRequest(req.id, "approve");
   assert.ok(res.ok && res.applied, "承認 applied");
   assert.strictEqual(db.getPlayer(p.id).team, "新T中", "選手DBに反映");
-  // 却下はDB不変
+  // 主所属が変わり、旧担当しか履歴にない場合、再申請は拒否する。
   const req2 = db.createPlayerRequest(c.id, { player_id: p.id, type: "edit", payload: { team: "却下" }, reason: "x" });
-  db.resolvePlayerRequest(req2.id, "reject");
-  assert.strictEqual(db.getPlayer(p.id).team, "新T中", "却下ではDB不変");
+  assert.ok(req2.error);
+  assert.strictEqual(db.getPlayer(p.id).team, "新T中");
 });
 
 test("勝敗集計(MATCH_WL_SUBQ): BYE・不戦勝は勝敗に数えない", () => {

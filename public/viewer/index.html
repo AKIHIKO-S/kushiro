@@ -3706,8 +3706,10 @@ const CO = {
  const myCard = h("div", { className: "card" });
  myCard.appendChild(h("div", { className: "card-head" }, h("div", { className: "card-title" }, "マイ選手"),
  h("span", { className: "text-sm text-sub" }, players.length + " / " + cap)));
- if (players.length < cap) {
- const sInp = h("input", { className: "input", placeholder: "選手を検索して追加 (氏名・ふりがな・所属)" });
+ if (!CO.coach.team) {
+ myCard.appendChild(h("p", { className: "text-sm" }, "担当チームが未設定です。大会本部に所属の登録をご依頼ください。"));
+ } else if (players.length < cap) {
+ const sInp = h("input", { className: "input", "aria-label": "担当チームの選手を検索", placeholder: "担当チームの選手を検索（氏名・ふりがな）" });
  const sRes = h("div", { style: { marginTop: "6px", border: "1px solid var(--border)", borderRadius: "8px", overflow: "hidden", display: "none" } });
  let st = null;
  sInp.addEventListener("input", () => {
@@ -3726,7 +3728,7 @@ const CO = {
  } else {
  myCard.appendChild(h("div", { className: "text-xs text-sub", style: { marginBottom: "8px" } }, "登録上限に達しています。削除すると追加できます。"));
  }
- if (!players.length) myCard.appendChild(h("div", { className: "empty-state", style: { padding: "14px" } }, "まだ登録がありません。上の検索から追加してください。"));
+ if (CO.coach.team && !players.length) myCard.appendChild(h("div", { className: "empty-state", style: { padding: "14px" } }, "まだ登録がありません。上の検索から追加してください。"));
  players.forEach(p => myCard.appendChild(h("div", { className: "flex", style: { justifyContent: "space-between", alignItems: "center", padding: "8px", borderBottom: "1px solid var(--border)" } },
  h("div", {}, h("a", { href: "#player/" + p.id, style: { fontWeight: 700, color: "inherit" }, onClick: (e) => { e.preventDefault(); V.openPlayer(p.id); } }, p.name),
  p.team ? h("span", { className: "text-xs text-sub" }, " " + p.team) : "", p.furigana ? h("span", { className: "text-xs text-sub" }, " (" + p.furigana + ")") : ""),

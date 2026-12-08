@@ -8,12 +8,15 @@ const fs = require("fs");
 const path = require("path");
 const { IncomingMessage, ServerResponse } = require("http");
 const { Socket } = require("net");
-process.env.DB_PATH = path.join(process.env.TMPDIR || require("os").tmpdir(), "ktta_ebkh_" + process.pid + ".db");
+const fixture = fs.mkdtempSync(path.join(__dirname, ".ebkh-"));
+process.env.DB_PATH = path.join(fixture, "fixture.db");
+process.env.SNAPSHOT_DIR = path.join(fixture, "snapshots");
 process.env.KTTA_APP_MODE = "entry";
 process.env.ADMIN_KEY = "fixture-ebk";
+process.env.OWNER_KEY = "fixture-ebk-owner";
 const db = require("../db");
 const { app } = require("../server");
-after(() => { for (const ext of ["", "-wal", "-shm"]) { try { fs.rmSync(process.env.DB_PATH + ext, { force: true }); } catch (e) {} } });
+after(() => fs.rmSync(fixture, { recursive: true, force: true }));
 
 const call = (method, url, headers, body) => new Promise((resolve) => {
   const sock = new Socket(); Object.defineProperty(sock, "remoteAddress", { value: "127.0.0.1" });
@@ -25,8 +28,8 @@ const call = (method, url, headers, body) => new Promise((resolve) => {
   res.end = (c) => { if (c) ch.push(Buffer.from(c)); resolve({ status: res.statusCode, headers: res.getHeaders(), body: Buffer.concat(ch).toString("utf8") }); };
   app(req, res); if (body != null) req.push(body); req.push(null);
 });
-const ADM = { "X-Admin-Key": "fixture-ebk" };
-const post = (u, body, extra) => call("POST", u, { ...ADM, Origin: "http://localhost", "Content-Type": "text/plain", ...(extra || {}) }, body);
+const OWNER = { "X-Owner-Key": process.env.OWNER_KEY };
+const post = (u, body, extra) => call("POST", u, { ...OWNER, Origin: "http://localhost", "Content-Type": "text/plain", ...(extra || {}) }, body);
 
 let T, T2, FILE;
 test("下ごしらえ", () => {
@@ -42,7 +45,7 @@ test("下ごしらえ", () => {
 test("ダウンロード: 未ログインは弾く。オーナーだけが、ファイル名つきで保存できる(サーバーには残さない)", async () => {
   const anon = await call("GET", `/api/tournaments/${T.id}/entry-backup.json`);
   assert.ok([401, 403, 503].includes(anon.status), "未ログイン: " + anon.status);
-  const r = await call("GET", `/api/tournaments/${T.id}/entry-backup.json`, ADM);
+  const r = await call("GET", `/api/tournaments/${T.id}/entry-backup.json`, OWNER);
   assert.equal(r.status, 200);
   assert.match(r.headers["content-type"], /application\/json/);
   const cd = decodeURIComponent(r.headers["content-disposition"]);
@@ -50,13 +53,13 @@ test("ダウンロード: 未ログインは弾く。オーナーだけが、フ
   assert.equal(r.headers["cache-control"], "no-store");
   FILE = r.body;
   const j = JSON.parse(FILE); assert.equal(j.counts.entry_submissions, 1); assert.equal(j.format, "ktta-entry-backup-v1");
-  const x = await call("GET", `/api/tournaments/${T.id}/entry-backup.xlsx`, ADM);
+  const x = await call("GET", `/api/tournaments/${T.id}/entry-backup.xlsx`, OWNER);
   assert.equal(x.status, 200); assert.match(x.headers["content-type"], /spreadsheetml/); assert.match(decodeURIComponent(x.headers["content-disposition"]), /_申込バックアップ\(一覧\)\.xlsx/);
   const audit = db.getOwnerAudit(20).map(a => a.action); assert.ok(audit.some(a => a.startsWith("entry_backup_export:")), "書き出しも監査ログに残る");
 });
 
 test("復元: プレビュー(何も変えない)→復元→もう一度は新規0件。復元前の自動バックアップ名と監査ログ", async () => {
-  const anon = await post(`/api/tournaments/${T.id}/entry-restore/preview`, FILE, { "X-Admin-Key": "" });
+  const anon = await post(`/api/tournaments/${T.id}/entry-restore/preview`, FILE, { "X-Owner-Key": "" });
   assert.ok([401, 403, 503].includes(anon.status));
   const db2 = new (require("better-sqlite3"))(process.env.DB_PATH);
   db2.prepare("DELETE FROM entrants WHERE tournament_id=?").run(T.id); db2.prepare("DELETE FROM submission_tokens").run(); db2.prepare("DELETE FROM entry_submissions WHERE tournament_id=?").run(T.id); db2.close();

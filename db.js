@@ -513,6 +513,8 @@ sqlite.exec(`
   CREATE TABLE IF NOT EXISTS coach_subscriptions (
     endpoint TEXT PRIMARY KEY,
     coach_id TEXT NOT NULL,
+    member_id TEXT REFERENCES coach_members(id) ON DELETE CASCADE,
+    registration_id TEXT,
     subscription_json TEXT NOT NULL,
     created_at TEXT DEFAULT (datetime('now','localtime')),
     FOREIGN KEY (coach_id) REFERENCES coach_accounts(id) ON DELETE CASCADE
@@ -601,6 +603,25 @@ const AFFILIATIONS_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_affiliations_player ON affiliations(player_id);
 `;
 sqlite.exec(AFFILIATIONS_SCHEMA);
+
+// 旧購読には本人の識別がない。登録世代が空の行は推定せず、再登録まで配送しない。
+sqlite.transaction(() => {
+  const cols = sqlite.pragma("table_info(coach_subscriptions)").map(c => c.name);
+  if (!cols.includes("member_id")) sqlite.exec("ALTER TABLE coach_subscriptions ADD COLUMN member_id TEXT REFERENCES coach_members(id) ON DELETE CASCADE");
+  if (!cols.includes("registration_id")) sqlite.exec("ALTER TABLE coach_subscriptions ADD COLUMN registration_id TEXT");
+  sqlite.exec(`
+    CREATE TRIGGER IF NOT EXISTS coach_account_revoke_push AFTER UPDATE OF active, login_code ON coach_accounts
+    WHEN NEW.active=0 OR NEW.login_code<>OLD.login_code
+    BEGIN
+      DELETE FROM coach_subscriptions WHERE coach_id=NEW.id AND (NEW.active=0 OR (registration_id IS NOT NULL AND member_id IS NULL));
+    END;
+    CREATE TRIGGER IF NOT EXISTS coach_member_revoke_push AFTER UPDATE OF active, login_code ON coach_members
+    WHEN NEW.active=0 OR NEW.login_code<>OLD.login_code
+    BEGIN
+      DELETE FROM coach_subscriptions WHERE coach_id=NEW.coach_id AND member_id=NEW.id;
+    END;
+  `);
+})();
 
 // 割当表正本(案B 2026-07-17 / 実装計画v2=scratchpad/20260717_案B実装計画v2.md):
 //   組合せの正本を「種目ごとの 枠番号1..N × 出場(entrant) × 登場回戦」の一枚(bracket_sheets)にし、
@@ -2580,39 +2601,72 @@ function findDuplicatePlayerCandidates() {
 }
 
 // ═══ 監督・顧問アカウント (#285) ════════════════════════
-function _genCoachCode() {
-  const A = "abcdefghjkmnpqrstuvwxyz23456789"; // 31種: 小文字+数字、紛らわしい i/l/o/0/1 除外
-  // 暗号学的乱数 + 棄却サンプリング(248=31*8 でモジュロ偏りを排除)。8桁へ拡張。
-  let s = "";
-  while (s.length < 8) { const b = crypto.randomBytes(1)[0]; if (b < 248) s += A[b % 31]; }
-  return s; // 8桁・小文字 (Math.random ではなく crypto)
+// ソルトは秘密鍵ではない。DB内に保存し、別のホストへの復元でも同じコードを照合できる。
+const COACH_KDF = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+function coachNorm(value) {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  return /^[a-zA-Z0-9]{4,12}$/.test(text) ? text.toLowerCase() : "";
 }
-// コードが主監督(coach_accounts) か 追加メンバー(coach_members) で使用中か (#292)。
-// exceptAccountId / exceptMemberId は自分自身を除外するため。
-function _coachCodeInUse(code, exceptAccountId, exceptMemberId) {
-  const accSql = "SELECT 1 FROM coach_accounts WHERE login_code = ? COLLATE NOCASE" + (exceptAccountId ? " AND id <> ?" : "");
-  if ((exceptAccountId ? sqlite.prepare(accSql).get(code, exceptAccountId) : sqlite.prepare(accSql).get(code))) return true;
-  const memSql = "SELECT 1 FROM coach_members WHERE login_code = ? COLLATE NOCASE" + (exceptMemberId ? " AND id <> ?" : "");
-  return !!(exceptMemberId ? sqlite.prepare(memSql).get(code, exceptMemberId) : sqlite.prepare(memSql).get(code));
+function coachVerifier(norm, salt) {
+  return "s1:" + crypto.scryptSync(norm, salt, 32, COACH_KDF).toString("hex");
 }
-function _uniqCoachCode() {
-  let code, tries = 0;
-  do { code = _genCoachCode(); tries++; }
-  while (_coachCodeInUse(code) && tries < 50);
-  return code;
+const coachSalt = sqlite.transaction(() => {
+  const key = "coach_code_scrypt_salt_v1";
+  const stored = sqlite.prepare("SELECT v FROM app_kv WHERE k=?").get(key);
+  if (stored && !/^[0-9a-f]{32}$/.test(stored.v)) throw new Error("監督コードの照合設定が不正です");
+  const salt = stored ? Buffer.from(stored.v, "hex") : crypto.randomBytes(16);
+  // 新旧が混在する復元にも対応する。正常な照合値は再ハッシュ・再更新しない。
+  const tables = ["coach_accounts", "coach_members"];
+  const groups = tables.map(table => sqlite.prepare("SELECT id, login_code FROM " + table).all());
+  const counts = new Map();
+  for (const rows of groups) for (const row of rows) {
+    const raw = row.login_code;
+    if (stored && typeof raw === "string" && /^locked:[0-9a-f-]{36}$/.test(raw)) continue;
+    const norm = coachNorm(raw);
+    row.value = stored && typeof raw === "string" && /^s1:[0-9a-f]{64}$/.test(raw) ? raw
+      : norm ? coachVerifier(norm, salt) : null;
+    row.valid = row.value && (!norm || raw === raw.trim());
+    if (row.value) counts.set(row.value, (counts.get(row.value) || 0) + 1);
+  }
+  for (const [i, rows] of groups.entries()) {
+    const save = sqlite.prepare("UPDATE " + tables[i] + " SET login_code=? WHERE id=?");
+    for (const row of rows) {
+      if (row.value === undefined) continue;
+      const value = row.valid && counts.get(row.value) === 1 ? row.value : "locked:" + crypto.randomUUID();
+      if (value !== row.login_code) save.run(value, row.id);
+    }
+  }
+  if (!stored) sqlite.prepare("INSERT INTO app_kv(k,v) VALUES (?,?)").run(key, salt.toString("hex"));
+  return salt;
+}).immediate();
+
+const coachFields = "id, name, team, player_cap, active, note, created_at, login_code LIKE 'locked:%' AS code_needs_reissue";
+const memberFields = "id, coach_id, name, role, active, created_at, login_code LIKE 'locked:%' AS code_needs_reissue";
+const coachCodeOwners = sqlite.prepare("SELECT id, 'account' AS kind FROM coach_accounts WHERE login_code=@value " +
+  "UNION ALL SELECT id, 'member' AS kind FROM coach_members WHERE login_code=@value");
+function newCoachCredential() {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const code = Array.from({ length: 8 }, () => alphabet[crypto.randomInt(alphabet.length)]).join("");
+    const value = coachVerifier(code, coachSalt);
+    if (!coachCodeOwners.get({ value })) return { code, value };
+  }
+  throw new Error("監督コードを発行できませんでした");
 }
-function getCoachAccount(id) { return sqlite.prepare("SELECT * FROM coach_accounts WHERE id=?").get(id) || null; }
-function createCoachAccount(data) {
-  data = data || {};
+function getCoachAccount(id) {
+  return sqlite.prepare("SELECT " + coachFields + " FROM coach_accounts WHERE id=?").get(id) || null;
+}
+const createCoachAccount = sqlite.transaction((data = {}) => {
   const id = uid();
   let cap = parseInt(data.player_cap); if (!(cap > 0)) cap = 50; cap = Math.min(50, cap);
-  const code = _uniqCoachCode();
-  sqlite.prepare(`INSERT INTO coach_accounts (id,name,team,login_code,player_cap,active,note) VALUES (?,?,?,?,?,1,?)`)
-    .run(id, String(data.name || "").trim() || "監督", String(data.team || "").trim(), code, cap, String(data.note || ""));
-  return getCoachAccount(id);
-}
+  const { code, value } = newCoachCredential();
+  sqlite.prepare("INSERT INTO coach_accounts (id,name,team,login_code,player_cap,active,note) VALUES (?,?,?,?,?,1,?)")
+    .run(id, String(data.name || "").trim() || "監督", String(data.team || "").trim(), value, cap, String(data.note || ""));
+  return { ...getCoachAccount(id), login_code: code };
+}).immediate;
 function listCoachAccounts() {
-  return sqlite.prepare("SELECT * FROM coach_accounts ORDER BY created_at DESC").all().map(c => ({
+  return sqlite.prepare("SELECT " + coachFields + " FROM coach_accounts ORDER BY created_at DESC").all().map(c => ({
     ...c, player_count: sqlite.prepare("SELECT COUNT(*) n FROM coach_players WHERE coach_id=?").get(c.id).n,
     members: listCoachMembers(c.id) }));
 }
@@ -2627,51 +2681,64 @@ function updateCoachAccount(id, data) {
          data.note != null ? String(data.note) : c.note, id);
   return getCoachAccount(id);
 }
-function regenerateCoachCode(id) {
-  const c = getCoachAccount(id); if (!c) return null;
-  sqlite.prepare("UPDATE coach_accounts SET login_code=? WHERE id=?").run(_uniqCoachCode(), id);
-  return getCoachAccount(id);
-}
-// 管理者が任意のコードに変更 (英小文字・数字 4〜12文字、大文字小文字は区別しない)
-function setCoachCode(id, code) {
-  const c = getCoachAccount(id); if (!c) return { error: "アカウントが見つかりません" };
-  const norm = String(code || "").trim().toLowerCase();
-  if (!/^[a-z0-9]{8,12}$/.test(norm)) return { error: "コードは英小文字・数字 8〜12文字で入力してください" };
-  if (_coachCodeInUse(norm, id, null)) return { error: "そのコードは既に使われています" };
-  sqlite.prepare("UPDATE coach_accounts SET login_code=? WHERE id=?").run(norm, id);
-  return { ok: true, coach: getCoachAccount(id) };
-}
-function deleteCoachAccount(id) { sqlite.prepare("DELETE FROM coach_accounts WHERE id=?").run(id); }
-function coachByCode(code) {
-  if (!code) return null;
-  const key = String(code).trim();
-  // 主監督コード (既存の挙動・後方互換)
-  const c = sqlite.prepare("SELECT * FROM coach_accounts WHERE login_code = ? COLLATE NOCASE AND active = 1").get(key);
-  if (c) return c;
-  // 追加メンバー(共同監督・顧問)コード (#292)。有効なチームに紐づく有効メンバーのみ。
-  const m = sqlite.prepare(`SELECT cm.id AS member_id, cm.coach_id, cm.name AS member_name, cm.role AS member_role
-    FROM coach_members cm JOIN coach_accounts ca ON ca.id = cm.coach_id AND ca.active = 1
-    WHERE cm.login_code = ? COLLATE NOCASE AND cm.active = 1`).get(key);
-  if (m) {
-    const acc = getCoachAccount(m.coach_id);
-    if (acc) { acc.member_id = m.member_id; acc.member_name = m.member_name; acc.member_role = m.member_role; return acc; }
+// 発行応答にだけ平文を添える。曖昧な照合値は優先順位でどちらかに割り当てない。
+const changeCoachCredential = sqlite.transaction((kind, id, manual, input) => {
+  const main = kind === "account";
+  const read = main ? getCoachAccount : getCoachMember;
+  if (!read(id)) return { error: main ? "アカウントが見つかりません" : "メンバーが見つかりません" };
+  let code, value;
+  if (manual) {
+    code = coachNorm(input);
+    if (code.length < 8) return { error: "コードは英小文字・数字 8〜12文字で入力してください" };
+    value = coachVerifier(code, coachSalt);
+    if (coachCodeOwners.all({ value }).some(o => o.kind !== kind || o.id !== id)) return { error: "そのコードは既に使われています" };
+  } else {
+    ({ code, value } = newCoachCredential());
   }
-  return null;
+  const table = main ? "coach_accounts" : "coach_members";
+  sqlite.prepare("UPDATE " + table + " SET login_code=? WHERE id=?").run(value, id);
+  return { ok: true, [main ? "coach" : "member"]: { ...read(id), login_code: code } };
+}).immediate;
+function regenerateCoachCode(id) { return changeCoachCredential("account", id, false).coach || null; }
+function setCoachCode(id, code) { return changeCoachCredential("account", id, true, code); }
+function deleteCoachAccount(id) { sqlite.prepare("DELETE FROM coach_accounts WHERE id=?").run(id); }
+function coachForVerifier(value) {
+  const owners = coachCodeOwners.all({ value });
+  if (owners.length !== 1) return null;
+  const { id, kind } = owners[0];
+  if (kind === "account") {
+    const c = getCoachAccount(id);
+    return c?.active === 1 ? c : null;
+  }
+  const m = getCoachMember(id);
+  const c = m?.active === 1 && getCoachAccount(m.coach_id);
+  return c?.active === 1 ? { ...c, member_id: m.id, member_name: m.name, member_role: m.role } : null;
 }
-// ── 共同監督メンバー (#292) ──
+function coachByCode(code) {
+  const norm = coachNorm(code);
+  return norm ? coachForVerifier(coachVerifier(norm, coachSalt)) : null;
+}
+async function coachByCodeAsync(code) {
+  const norm = coachNorm(code);
+  if (!norm) return null;
+  const bytes = await new Promise((resolve, reject) => crypto.scrypt(norm, coachSalt, 32, COACH_KDF,
+    (err, result) => err ? reject(err) : resolve(result)));
+  return coachForVerifier("s1:" + bytes.toString("hex"));
+}
 function listCoachMembers(coachId) {
-  return sqlite.prepare("SELECT id, coach_id, name, login_code, role, active, created_at FROM coach_members WHERE coach_id=? ORDER BY created_at").all(coachId);
+  return sqlite.prepare("SELECT " + memberFields + " FROM coach_members WHERE coach_id=? ORDER BY created_at").all(coachId);
 }
-function getCoachMember(memberId) { return sqlite.prepare("SELECT * FROM coach_members WHERE id=?").get(memberId) || null; }
-function addCoachMember(coachId, data) {
-  const acc = getCoachAccount(coachId); if (!acc) return { error: "アカウントが見つかりません" };
-  data = data || {};
+function getCoachMember(memberId) {
+  return sqlite.prepare("SELECT " + memberFields + " FROM coach_members WHERE id=?").get(memberId) || null;
+}
+const addCoachMember = sqlite.transaction((coachId, data = {}) => {
+  if (!getCoachAccount(coachId)) return { error: "アカウントが見つかりません" };
   const id = uid();
-  const code = _uniqCoachCode();
+  const { code, value } = newCoachCredential();
   sqlite.prepare("INSERT INTO coach_members (id, coach_id, name, login_code, role, active) VALUES (?,?,?,?,?,1)")
-    .run(id, coachId, String(data.name || "").trim(), code, String(data.role || "顧問").trim() || "顧問");
-  return { ok: true, member: getCoachMember(id) };
-}
+    .run(id, coachId, String(data.name || "").trim(), value, String(data.role || "顧問").trim() || "顧問");
+  return { ok: true, member: { ...getCoachMember(id), login_code: code } };
+}).immediate;
 function updateCoachMember(memberId, data) {
   const m = getCoachMember(memberId); if (!m) return { error: "メンバーが見つかりません" };
   data = data || {};
@@ -2681,29 +2748,36 @@ function updateCoachMember(memberId, data) {
          data.active != null ? (data.active ? 1 : 0) : m.active, memberId);
   return { ok: true, member: getCoachMember(memberId) };
 }
-function regenerateCoachMemberCode(memberId) {
-  const m = getCoachMember(memberId); if (!m) return { error: "メンバーが見つかりません" };
-  sqlite.prepare("UPDATE coach_members SET login_code=? WHERE id=?").run(_uniqCoachCode(), memberId);
-  return { ok: true, member: getCoachMember(memberId) };
-}
-function setCoachMemberCode(memberId, code) {
-  const m = getCoachMember(memberId); if (!m) return { error: "メンバーが見つかりません" };
-  const norm = String(code || "").trim().toLowerCase();
-  if (!/^[a-z0-9]{8,12}$/.test(norm)) return { error: "コードは英小文字・数字 8〜12文字で入力してください" };
-  if (_coachCodeInUse(norm, null, memberId)) return { error: "そのコードは既に使われています" };
-  sqlite.prepare("UPDATE coach_members SET login_code=? WHERE id=?").run(norm, memberId);
-  return { ok: true, member: getCoachMember(memberId) };
-}
+function regenerateCoachMemberCode(id) { return changeCoachCredential("member", id, false); }
+function setCoachMemberCode(id, code) { return changeCoachCredential("member", id, true, code); }
 function deleteCoachMember(memberId) { sqlite.prepare("DELETE FROM coach_members WHERE id=?").run(memberId); return { ok: true }; }
+// 名簿の自己登録は授権ではない。所属履歴と主所属が矛盾するときも、整備まで開示しない。
+const coachPlayerScope = `c.active=1 AND c.team<>'' AND p.merged_into IS NULL AND p.historical_roster_private=0
+  AND EXISTS (SELECT 1 FROM affiliations a WHERE a.player_id=p.id AND a.team=c.team
+    AND COALESCE(a.start_date,'')<=date('now','+9 hours')
+    AND (COALESCE(a.end_date,'')='' OR a.end_date>date('now','+9 hours')))
+  AND (p.team=c.team OR EXISTS (SELECT 1 FROM affiliations a WHERE a.player_id=p.id AND a.team=p.team
+    AND COALESCE(a.start_date,'')<=date('now','+9 hours')
+    AND (COALESCE(a.end_date,'')='' OR a.end_date>date('now','+9 hours'))))`;
+const coachPlayerFields = "p.id, p.name, p.furigana, p.team";
 function getCoachRoster(coachId) {
-  return sqlite.prepare(`SELECT p.* FROM coach_players cp JOIN players p ON p.id=cp.player_id
-    WHERE cp.coach_id=? ORDER BY p.furigana, p.name`).all(coachId);
+  return sqlite.prepare(`SELECT ${coachPlayerFields} FROM coach_players cp JOIN players p ON p.id=cp.player_id
+    JOIN coach_accounts c ON c.id=cp.coach_id WHERE c.id=? AND ${coachPlayerScope}
+    ORDER BY p.furigana, p.name`).all(coachId);
+}
+function searchCoachPlayers(coachId, query) {
+  const q = _searchNorm(String(query || "").trim().slice(0, 100));
+  if (!q) return [];
+  return sqlite.prepare(`SELECT ${coachPlayerFields} FROM players p JOIN coach_accounts c ON c.id=?
+    WHERE ${coachPlayerScope} ORDER BY p.furigana,p.name`).all(coachId)
+    .filter(p => [p.name, p.furigana, p.team].some(x => _searchNorm(x).includes(q))).slice(0, 30);
 }
 function addCoachPlayer(coachId, playerId) {
   const c = getCoachAccount(coachId); if (!c) return { error: "アカウントが見つかりません" };
-  if (!sqlite.prepare("SELECT 1 FROM players WHERE id=?").get(playerId)) return { error: "選手が見つかりません" };
+  if (typeof playerId !== "string" || !sqlite.prepare(`SELECT 1 FROM players p JOIN coach_accounts c ON c.id=?
+    WHERE p.id=? AND ${coachPlayerScope}`).get(coachId, playerId)) return { error: "担当する選手が見つかりません" };
   if (sqlite.prepare("SELECT 1 FROM coach_players WHERE coach_id=? AND player_id=?").get(coachId, playerId)) return { ok: true, already: true };
-  const n = sqlite.prepare("SELECT COUNT(*) n FROM coach_players WHERE coach_id=?").get(coachId).n;
+  const n = getCoachRoster(coachId).length;
   if (n >= c.player_cap) return { error: `登録上限(${c.player_cap}人)に達しています` };
   sqlite.prepare("INSERT INTO coach_players (coach_id,player_id) VALUES (?,?)").run(coachId, playerId);
   return { ok: true };
@@ -2714,7 +2788,7 @@ function removeCoachPlayer(coachId, playerId) {
 }
 function createPlayerRequest(coachId, data) {
   data = data || {};
-  if (!sqlite.prepare("SELECT 1 FROM players WHERE id=?").get(data.player_id)) return { error: "選手が見つかりません" };
+  if (!getCoachRoster(coachId).some(p => p.id === data.player_id)) return { error: "担当する選手が見つかりません" };
   const type = data.type === "delete" ? "delete" : "edit";
   const id = uid();
   sqlite.prepare(`INSERT INTO player_requests (id,coach_id,player_id,type,payload_json,reason,status) VALUES (?,?,?,?,?,?,'pending')`)
@@ -2723,7 +2797,8 @@ function createPlayerRequest(coachId, data) {
 }
 function getCoachRequests(coachId) {
   return sqlite.prepare(`SELECT pr.*, p.name AS player_name, p.team AS player_team
-    FROM player_requests pr LEFT JOIN players p ON p.id=pr.player_id
+    FROM player_requests pr JOIN coach_accounts c ON c.id=pr.coach_id
+    LEFT JOIN players p ON p.id=pr.player_id AND ${coachPlayerScope}
     WHERE pr.coach_id=? ORDER BY pr.created_at DESC`).all(coachId)
     .map(r => ({ ...r, payload: JSON.parse(r.payload_json || "{}") }));
 }
@@ -2814,31 +2889,42 @@ function getCoachDashboard(coachId, tournamentId) {
 }
 
 // 監督端末プッシュ購読 #287
-function saveCoachSubscription(coachId, subscription) {
-  if (!coachId || !subscription || !subscription.endpoint) return { error: "subscription が不正です" };
-  sqlite.prepare(`INSERT INTO coach_subscriptions (endpoint, coach_id, subscription_json) VALUES (?,?,?)
-    ON CONFLICT(endpoint) DO UPDATE SET coach_id=excluded.coach_id, subscription_json=excluded.subscription_json`)
-    .run(subscription.endpoint, coachId, JSON.stringify(subscription));
-  return { ok: true };
+function saveCoachSubscription(coachId, memberId, subscription) {
+  if (!coachId || memberId === undefined || !subscription || typeof subscription.endpoint !== "string" || !subscription.endpoint)
+    return { error: "購読情報が不正です" };
+  const result = sqlite.prepare(`INSERT INTO coach_subscriptions (endpoint, coach_id, member_id, registration_id, subscription_json)
+    SELECT @endpoint, c.id, @memberId, @registrationId, @json FROM coach_accounts c
+    WHERE c.id=@coachId AND c.active=1 AND (@memberId IS NULL OR EXISTS (
+      SELECT 1 FROM coach_members m WHERE m.id=@memberId AND m.coach_id=c.id AND m.active=1))
+    ON CONFLICT(endpoint) DO UPDATE SET member_id=excluded.member_id, registration_id=excluded.registration_id,
+      subscription_json=excluded.subscription_json
+    WHERE coach_subscriptions.coach_id=excluded.coach_id
+      AND (coach_subscriptions.registration_id IS NULL OR coach_subscriptions.member_id IS excluded.member_id)`)
+    .run({ coachId, memberId, endpoint: subscription.endpoint, registrationId: uid(), json: JSON.stringify(subscription) });
+  return result.changes ? { ok: true } : { error: "この購読は登録できません" };
 }
-function deleteCoachSubscription(endpoint) { sqlite.prepare("DELETE FROM coach_subscriptions WHERE endpoint=?").run(endpoint); }
-// この選手を名簿に持つ監督の購読を返す (呼出時のまとめ通知用)
-function getCoachSubscriptionsForPlayer(playerId) {
-  if (!playerId) return [];
-  return sqlite.prepare(`SELECT cs.endpoint, cs.subscription_json FROM coach_subscriptions cs
-    JOIN coach_players cp ON cp.coach_id = cs.coach_id
-    JOIN coach_accounts ca ON ca.id = cs.coach_id AND ca.active = 1
-    WHERE cp.player_id = ?`).all(playerId)
-    .map(r => { try { return { endpoint: r.endpoint, sub: JSON.parse(r.subscription_json) }; } catch (e) { return null; } })
+function deleteCoachSubscription(coachId, memberId, endpoint) {
+  if (memberId === undefined) return;
+  sqlite.prepare(`DELETE FROM coach_subscriptions WHERE coach_id=? AND member_id IS ? AND endpoint=?
+    AND registration_id IS NOT NULL`).run(coachId, memberId, endpoint);
+}
+// 配送中に同じ端末が再登録されても、古い配送失敗で新しい購読を消さない。
+function expireCoachSubscription(endpoint, registrationId) {
+  sqlite.prepare("DELETE FROM coach_subscriptions WHERE endpoint=? AND registration_id=?").run(endpoint, registrationId);
+}
+function activeCoachSubscriptions(playerId) {
+  const roster = playerId === null ? "" : `AND EXISTS (SELECT 1 FROM coach_players cp
+    JOIN players p ON p.id=cp.player_id WHERE cp.coach_id=c.id AND p.id=? AND ${coachPlayerScope})`;
+  return sqlite.prepare(`SELECT cs.endpoint, cs.registration_id, cs.subscription_json FROM coach_subscriptions cs
+    JOIN coach_accounts c ON c.id=cs.coach_id AND c.active=1
+    WHERE cs.registration_id IS NOT NULL AND (cs.member_id IS NULL OR EXISTS (
+      SELECT 1 FROM coach_members m WHERE m.id=cs.member_id AND m.coach_id=c.id AND m.active=1)) ${roster}`)
+    .all(...(playerId === null ? [] : [playerId]))
+    .map(r => { try { return { endpoint: r.endpoint, registrationId: r.registration_id, sub: JSON.parse(r.subscription_json) }; } catch { return null; } })
     .filter(Boolean);
 }
-// 有効な監督アカウントの全プッシュ購読 (一斉お知らせ配信用 #290)
-function getAllCoachSubscriptions() {
-  return sqlite.prepare(`SELECT cs.endpoint, cs.subscription_json FROM coach_subscriptions cs
-    JOIN coach_accounts ca ON ca.id = cs.coach_id AND ca.active = 1`).all()
-    .map(r => { try { return { endpoint: r.endpoint, sub: JSON.parse(r.subscription_json) }; } catch (e) { return null; } })
-    .filter(Boolean);
-}
+function getCoachSubscriptionsForPlayer(playerId) { return playerId ? activeCoachSubscriptions(playerId) : []; }
+function getAllCoachSubscriptions() { return activeCoachSubscriptions(null); }
 
 // ═══ 本部→監督への一斉お知らせ (#290) ════════════════════
 function createCoachAnnouncement(data) {
@@ -10436,7 +10522,9 @@ function getSubmissionEditView(submissionId, opts) {
     delete ex.birth_date;
     if (Array.isArray(ex.players)) ex.players = ex.players.map(x => { const c = { ...(x || {}) }; delete c.birth_date; return c; });
     if (Array.isArray(ex.members)) ex.members = ex.members.map(x => { const c = { ...(x || {}) }; delete c.birth_date; return c; });
-    return { ...p, extra_json: ex, cancelled: cancelledNow,
+    // members_detail は書込み用の別表現。同じ名簿を未加工のまま応答に混ぜない。
+    const { members_detail, ...view } = p;
+    return { ...view, extra_json: ex, cancelled: cancelledNow,
       editable: !lock && (opts.admin || !cancelledNow), lock_reason: lock };
   });
   const money = _submissionMoney(t, sub, ents, null, cfgMap);
@@ -10542,6 +10630,18 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
       if (p[id] !== undefined) next[id] = p[id];
       else if (next[name] !== cur[name] || next[team] !== cur[team]) next[id] = null;
     }
+  }
+  // 空欄は未変更。同じ氏名が一意に一致する場合だけ復元し、交代選手へ転記しない。
+  if (kind === "team" && Array.isArray(next.members_detail) && Array.isArray(cur.members_detail)) {
+    const key = m => String(m?.name || "").normalize("NFC").replace(/\s/g, "");
+    next.members_detail = next.members_detail.map(m => {
+      if (!m || m.birth_date || !key(m)) return m;
+      const before = cur.members_detail.filter(old => key(old) === key(m));
+      if (before.length !== 1 || next.members_detail.filter(other => key(other) === key(m)).length !== 1) return m;
+      const old = before[0];
+      return old.birth_date && !(old.player_id && m.player_id && old.player_id !== m.player_id)
+        ? { ...m, birth_date: old.birth_date } : m;
+    });
   }
   const linked = _prepareEntryPlayerLinks(next, t);
   if (linked.error) return linked;
@@ -16093,10 +16193,15 @@ function issuePlayerAccessCode(playerId, ttlSeconds) {
   const code = crypto.randomBytes(9).toString("base64url");
   const ttl = Math.max(300, Math.min(60 * 60 * 24 * 365, parseInt(ttlSeconds) || 60 * 60 * 24 * 180));
   const expiresAt = new Date(Date.now() + ttl * 1000).toISOString();
-  sqlite.prepare(`INSERT INTO player_access_codes (player_id, code_hash, issued_at, expires_at)
+  sqlite.transaction(() => {
+    sqlite.prepare(`INSERT INTO player_access_codes (player_id, code_hash, issued_at, expires_at)
     VALUES (?, ?, datetime('now','localtime'), ?)
     ON CONFLICT(player_id) DO UPDATE SET code_hash=excluded.code_hash, issued_at=excluded.issued_at, expires_at=excluded.expires_at`)
-    .run(p.id, _hashAuthSecret(code), expiresAt);
+      .run(p.id, _hashAuthSecret(code), expiresAt);
+    // 台帳統合前のIDで作られた端末も、同一選手の再発行で失効させる。
+    sqlite.prepare(`WITH RECURSIVE ids(id) AS (SELECT ? UNION SELECT p.id FROM players p JOIN ids ON p.merged_into=ids.id)
+      DELETE FROM auth_sessions WHERE principal_type='player' AND principal_id IN (SELECT id FROM ids)`).run(p.id);
+  })();
   return { ok: true, player_id: p.id, code, expires_at: expiresAt };
 }
 function verifyPlayerAccessCode(playerId, code) {
@@ -16498,12 +16603,12 @@ module.exports = {
   listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,
   // 監督・顧問モード (#285)
   createCoachAccount, getCoachAccount, listCoachAccounts, updateCoachAccount,
-  regenerateCoachCode, setCoachCode, deleteCoachAccount, coachByCode,
+  regenerateCoachCode, setCoachCode, deleteCoachAccount, coachByCode, coachByCodeAsync,
   listCoachMembers, getCoachMember, addCoachMember, updateCoachMember,
   regenerateCoachMemberCode, setCoachMemberCode, deleteCoachMember,
-  getCoachRoster, addCoachPlayer, removeCoachPlayer,
+  getCoachRoster, searchCoachPlayers, addCoachPlayer, removeCoachPlayer,
   createPlayerRequest, getCoachRequests, listPlayerRequests, resolvePlayerRequest, cancelPlayerRequest, countPendingRequests,
-  getCoachDashboard, saveCoachSubscription, deleteCoachSubscription, getCoachSubscriptionsForPlayer,
+  getCoachDashboard, saveCoachSubscription, deleteCoachSubscription, expireCoachSubscription, getCoachSubscriptionsForPlayer,
   getAllCoachSubscriptions, createCoachAnnouncement, listCoachAnnouncements, deleteCoachAnnouncement,
   getGlobalMatchAverages, getPublicBreakdowns, detectSchoolCategory, normalizePlayerCategories, normalizePlayerBranches,
   inferPlayerBranches, inferPlayerFurigana, applyInferredFill, renameTeam,
