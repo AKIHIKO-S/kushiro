@@ -429,6 +429,10 @@ function createHistoricalReviewStore(dbPath, connection) {
       const input=data.sides || {};
       const flip=data.winner_side==="loser";
       if (data.winner_side!=="winner" && !flip) return error("原本で確認した勝者を選んでください");
+      if (data.kind!==undefined && !["played","walkover"].includes(data.kind)) return error("試合の種別を確認してください");
+      const wasWalkover=!!m.is_walkover;
+      const walkover=data.kind===undefined ? wasWalkover : data.kind==="walkover";
+      const walkoverChanged=walkover!==wasWalkover;
       const round=data.round===undefined ? m.round : data.round;
       const roundChanged=round!==m.round;
       if (roundChanged && !ROUNDS.has(round)) return error("原本で確認した回戦を選んでください");
@@ -452,7 +456,7 @@ function createHistoricalReviewStore(dbPath, connection) {
         if (slotNumber!==undefined) {
           const slot=Number.isInteger(slotNumber) && slots.find(s=>s.slot===slotNumber);
           if (!slot || !slotReady(slot,paired)) return error("同じ種目の照合済み出場枠を選んでください");
-          if (slot.disposition==="absent" && (!m.is_walkover || side===(flip?"loser":"winner"))) {
+          if (slot.disposition==="absent" && (!walkover || side===(flip?"loser":"winner"))) {
             return error("欠場・取消の枠は不戦敗の側にだけ指定できます");
           }
           if (input[side] && (!Array.isArray(input[side]) ||
@@ -534,21 +538,21 @@ function createHistoricalReviewStore(dbPath, connection) {
         for (const side of sides) {
           const p=next[side];
           if (chosen[side] || p.every((v,i)=>v.name===ownRole(m,side,i===1).name && v.team===ownRole(m,side,i===1).team)) continue;
-          if (!slots.some(s=>(s.disposition!=="absent" || (m.is_walkover && side===loserSide)) &&
+          if (!slots.some(s=>(s.disposition!=="absent" || (walkover && side===loserSide)) &&
             s.name===p[0].name && (p[0].team===s.team || p[0].team===pairTeam(s)) &&
             (!s.player_id || s.player_id===p[0].id) && (s.partner_name || "")===(p[1]?.name || "") &&
             (!s.partner_player_id || s.partner_player_id===p[1]?.id))) return error("訂正先の氏名・所属が出場枠台帳と一致しません");
         }
       }
       const finalScore=data.games;
-      let ws=flip ? 0 : m.winner_sets, ls=flip ? 0 : m.loser_sets;
+      let ws=flip || walkover ? 0 : m.winner_sets, ls=flip || walkover ? 0 : m.loser_sets;
       if (finalScore != null) {
-        if (m.is_walkover || !Array.isArray(finalScore) || finalScore.length!==2 ||
+        if (walkover || !Array.isArray(finalScore) || finalScore.length!==2 ||
           finalScore.some(n=>!Number.isInteger(n) || n<0 || n>9) || finalScore[0]<=finalScore[1]) return error("原本のゲーム数を確認してください");
         [ws,ls]=finalScore;
       }
       const scoreChanged=ws!==m.winner_sets || ls!==m.loser_sets;
-      if (!outcome && !linkChanged && !roundChanged && !scoreChanged) return error("変更する選手ID・回戦・ゲーム数を指定してください");
+      if (!outcome && !linkChanged && !roundChanged && !scoreChanged && !walkoverChanged) return error("変更する選手ID・回戦・種別・ゲーム数を指定してください");
       const confirmed=matchesFor.all(tid,event).filter(row=>row.id!==id && row.status==="completed");
       const same=(a,b) => (a.id && b.id ? a.id===b.id : !!a.team && a.team===b.team && a.name===b.name);
       const includes=(group,other)=>group.some(a=>other.some(b=>same(a,b)));
@@ -604,13 +608,13 @@ function createHistoricalReviewStore(dbPath, connection) {
       const winnerAt=positions===1 ? (flip?0:1) : (flip && positions===0 ? 1 : 0);
       const writePeople=replaced || flip || linkChanged;
       const knownPosition=positions===0 || positions===1;
-      const clearPoints=flip || (replaced && !knownPosition) ||
+      const clearPoints=(walkoverChanged && walkover) || flip || (replaced && !knownPosition) ||
         (scoreChanged && !(knownPosition && pointsAgree(m.sets_json,winnerAt,ws,ls)));
       const parent=confirmed.find(row=>row.id===m.historical_advancement_from);
       const detach=outcome || (roundChanged && parent && roundRank(parent)<=here);
       const makeSide=(slot,people)=>({slot:slot?.slot ?? null,players:people.map(withNumber)});
       const before={round:m.round,round_label:view.match(m).round,
-        games:gameScore(m.winner_sets,m.loser_sets),
+        games:gameScore(m.winner_sets,m.loser_sets),walkover:wasWalkover,
         winner:makeSide(beforeSlots.winner,rolesOf(m,"winner")),loser:makeSide(beforeSlots.loser,rolesOf(m,"loser"))};
       const afterSide=side=>{
         const people=next[side];
@@ -619,10 +623,16 @@ function createHistoricalReviewStore(dbPath, connection) {
         return makeSide(chosen[side] || originalSlot(slots,projected,side,people),people);
       };
       const after={round,round_label:stage?.round || (roundChanged ? view.roundLabel(event,round) : before.round_label),
-        games:gameScore(ws,ls),winner:afterSide(winnerSide),loser:afterSide(loserSide)};
+        games:gameScore(ws,ls),walkover,winner:afterSide(winnerSide),loser:afterSide(loserSide)};
+      if ((outcome || walkoverChanged) && slots.some(s=>s.disposition==="absent" &&
+        (s.slot===after.winner.slot || (!walkover && s.slot===after.loser.slot)))) {
+        return error("欠場・取消の枠は不戦敗の側にだけ指定できます");
+      }
       const planned={winner:viewSide(w),loser:viewSide(l),winner_players:after.winner.players,loser_players:after.loser.players,
-        before,after,outcome,was_public:!!m.public_player_history,games:after.games,walkover:!!m.is_walkover,
-        clears_points:clearPoints && !!m.sets_json && m.sets_json!=="[]",
+        before,after,outcome,was_public:!!m.public_player_history,games:after.games,walkover,
+        clears_games:walkoverChanged && walkover && !!before.games,
+        clears_points:(clearPoints && !!m.sets_json && m.sets_json!=="[]") ||
+          (walkoverChanged && walkover && !!m.live_sets_json && m.live_sets_json!=="[]"),
         detaches_advancement:!!m.historical_advancement_from && !!detach,
         holds:holds.map(r=>({round:r.round,winner:viewSide(sideOf(r,"winner")),loser:viewSide(sideOf(r,"loser"))}))};
       const token=crypto.createHash("sha256").update(JSON.stringify([m,holds,planned,roundOrder,stage,chosen,slotLinks])).digest("hex");
@@ -640,6 +650,10 @@ function createHistoricalReviewStore(dbPath, connection) {
         historical_event:stage?.event ?? null,historical_round:stage?.round ?? null,historical_round_order:stage?.round_order ?? null});
       if (scoreChanged) Object.assign(fields,{winner_sets:ws,loser_sets:ls});
       if (clearPoints) fields.sets_json="[]";
+      if (walkoverChanged) {
+        Object.assign(fields,{is_walkover:walkover ? 1 : 0,public_player_history:0});
+        if (walkover) fields.live_sets_json="";
+      }
       if (detach) fields.historical_advancement_from=null;
       if (outcome) Object.assign(fields,{status:"completed",review_state:"confirmed",public_player_history:0});
       if (writePeople) {
@@ -666,7 +680,7 @@ function createHistoricalReviewStore(dbPath, connection) {
       const hold=sql.prepare(`UPDATE matches SET status='void',review_state='recheck',public_player_history=0,
         review_by=?,review_at=datetime('now') WHERE id=?`);
       for (const row of holds) hold.run(actor,row.id);
-      const corrected=outcome || roundChanged || scoreChanged;
+      const corrected=outcome || roundChanged || scoreChanged || walkoverChanged;
       if (recordOp) recordOp(tid,corrected?"historical_match_correct":"historical_match_link",
         corrected?"過去試合を訂正":"過去試合の選手IDを照合",[id,...holds.map(r=>r.id)],[m,...holds]);
       return {ledger:getLedger(tid,event),hold_count:holds.length,created_players};

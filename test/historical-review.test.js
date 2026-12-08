@@ -301,6 +301,47 @@ test("ゲーム数だけを訂正すると古い各ゲームの得点だけを�
   assert.match(run({games:[3,2],preview:true}).error,/ゲーム数/);
 });
 
+test("登録済み試合の訂正で不戦勝と不戦敗を保存し、同じ勝者の勝ち上がりを保つ",()=>{
+  const tid=db.createTournament({name:"不戦訂正の検証大会",date:"2026-09-01"}).id;
+  const event="女子シングルス";
+  const players=["架空 甲","架空 乙","架空 丙"].map(name=>db.createPlayer({name,team:"架空クラブ"}));
+  assert.equal(store.seedRoster(tid,event,players.map((p,i)=>({slot:i+1,name:p.name,team:p.team,player_id:p.id}))).error,undefined);
+  const add=(round,winner_slot,loser_slot)=>store.addMatch(tid,event,
+    {round,winner_slot,loser_slot,kind:"played",winner_sets:3,loser_sets:0,evidence:"原本確認"},"owner");
+  const first=add("1回戦",1,2),next=add("2回戦",1,3);
+  assert.ok(first.id && next.id);
+  sql.prepare("UPDATE matches SET sets_json=?,live_sets_json=?,public_player_history=1 WHERE id=?")
+    .run("[[11,4],[11,5],[11,6]]","[[11,4],[11,5],[11,6]]",first.id);
+  const read=()=>sql.prepare("SELECT * FROM matches WHERE id=?").get(first.id);
+  const run=(data)=>store.saveMatchReview(tid,event,first.id,{winner_side:"winner",...data},"owner",db.recordOp);
+  assert.match(run({kind:"invalid",preview:true}).error,/種別/);
+  assert.match(run({kind:"walkover",games:[3,0],preview:true}).error,/ゲーム数/);
+  const preview=run({kind:"walkover",preview:true});
+  assert.equal(preview.before.walkover,false);
+  assert.equal(preview.after.walkover,true);
+  assert.equal(preview.clears_games,true);
+  assert.equal(preview.clears_points,true);
+  assert.deepEqual(preview.holds,[]);
+  assert.equal(read().is_walkover,0);
+  assert.equal(run({kind:"walkover",token:preview.token,attested:true}).hold_count,0);
+  const row=read();
+  assert.deepEqual([row.is_walkover,row.winner_id,row.loser_id,row.winner_sets,row.loser_sets,row.sets_json,row.live_sets_json,row.public_player_history],
+    [1,players[0].id,players[1].id,0,0,"[]","",0]);
+  assert.equal(store.getLedger(tid,event).matches.find(m=>m.id===next.id).status,"completed");
+  const played=run({kind:"played",games:[3,2],preview:true});
+  assert.deepEqual([played.before.walkover,played.after.walkover,played.after.games],[true,false,[3,2]]);
+  assert.equal(run({kind:"played",games:[3,2],token:played.token,attested:true}).hold_count,0);
+  assert.deepEqual([read().is_walkover,read().winner_sets,read().loser_sets],[0,3,2]);
+  const flip=run({kind:"walkover",winner_side:"loser",preview:true});
+  assert.equal(flip.after.winner.slot,2);
+  assert.equal(flip.after.loser.slot,1);
+  assert.equal(flip.holds.length,1);
+  assert.match(run({kind:"walkover",winner_side:"loser",token:flip.token,attested:true}).error,/確認/);
+  const saved=run({kind:"walkover",winner_side:"loser",token:flip.token,attested:true,accept_holds:true});
+  assert.equal(saved.hold_count,1);
+  assert.deepEqual([read().is_walkover,read().winner_id,read().loser_id],[1,players[1].id,players[0].id]);
+});
+
 test("両側の原本出場枠を明示してダブルスを訂正し、当時の氏名・所属と選手番号を確認できる",()=>{
   const event="検証ダブルス原本枠";
   const entries=roster.map((s,i)=>{

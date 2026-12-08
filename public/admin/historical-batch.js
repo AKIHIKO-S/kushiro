@@ -106,10 +106,11 @@
       b.disabled=disabled;b.dataset.hbFocus=key;
       if(identity){b.setAttribute("aria-haspopup","dialog");b.dataset.winner=String(winner);}
       else b.setAttribute("aria-pressed",String(winner));
-      b.setAttribute("aria-label",`${name}${slot?`、枠${slot}`:""}${team?`、${team}`:""}${identity?"、選手IDを照合":""}`);
+      const result=kind==="walkover" ? (winner?"不戦勝":"不戦敗") : winner?"勝":"";
+      b.setAttribute("aria-label",`${name}${slot?`、枠${slot}`:""}${team?`、${team}`:""}${kind==="walkover"?`、${result}`:""}${identity?"、選手IDを照合":""}`);
       const contents=make("span","hb-person");
       contents.append(make("strong","",name),make("small","",team));
-      b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",winner?(kind==="walkover"?"不戦":"勝"):""));
+      b.append(make("span","hb-number",slot==null?"":String(slot)),contents,make("span","hb-win",result));
       return b;
     }
     const incompleteMatch=m=>m.identity_pending===true;
