@@ -4358,28 +4358,61 @@ ${renderParticipantFees.toString()}
 
   // ── 申込後の選手変更(締切前・組合せ作成前のみ) ──────────────────
   var LAST=null;
+  var candidateTicket=null;
+  function applicantPlayerSearch(tournamentId) {
+    var url="/api/public/tournaments/"+encodeURIComponent(tournamentId);
+    return async function search(name,team,retried) {
+      if (!candidateTicket || candidateTicket.tournamentId!==tournamentId) {
+        var ticket=fetch(url+"/suggest-ticket",{method:"POST"}).then(function(r){
+          if(!r.ok)throw new Error("候補の確認に失敗");
+          return r.json();
+        });
+        candidateTicket={tournamentId:tournamentId,pending:ticket};
+      }
+      var session=candidateTicket, data;
+      try { data=await session.pending; }
+      catch (error) { if(candidateTicket===session)candidateTicket=null; throw error; }
+      if(!data.players)return null;
+      var params=new URLSearchParams({q:name,team:team||""});
+      async function request(ticket) {
+        return fetch(url+"/suggest/players?"+params,{headers:{"X-Suggest-Ticket":ticket}});
+      }
+      var response=await request(data.ticket);
+      if(response.status===401 && !retried) {
+        if(candidateTicket===session)candidateTicket=null;
+        return search(name,team,true);
+      }
+      if(!response.ok)throw new Error("候補の取得に失敗");
+      var result=await response.json();
+      return result.items.map(function(p){return {id:p.player_id,name:p.name,team:p.team,furigana:p.furigana};});
+    };
+  }
   function openEdit(idx,slot){
     var e=(LAST&&LAST.entries||[])[idx]; if(!e)return;
     var cur = slot===2 ? (e.name2||e.partner_name||"") : (e.name1||e.name||"");
     var curFuri = slot===2 ? (e.furigana2||"") : (e.furigana||"");
     var curTeam = slot===2 ? (e.team2||"") : (e.team||"");
-    modal("選手を変更",
+    var dialog=modal("選手を変更",
       '<div class="fld"><label>新しい選手の氏名</label>'+
-      '<input id="mName" type="text" value="'+esc(cur)+'" placeholder="例: 鈴木 三郎"></div>'+
+      '<input id="mName" data-k="modal.name" aria-label="新しい選手の氏名" type="text" value="'+esc(cur)+'" placeholder="例: 鈴木 三郎"></div>'+
       '<div class="fld"><label>ふりがな</label>'+
-      '<input id="mFuri" type="text" value="'+esc(curFuri)+'" placeholder="例: すずき さぶろう"></div>'+
+      '<input id="mFuri" data-k="modal.furigana" aria-label="ふりがな" type="text" value="'+esc(curFuri)+'" placeholder="例: すずき さぶろう"></div>'+
       '<div class="fld"><label>所属</label>'+
-      '<input id="mTeam" type="text" value="'+esc(curTeam)+'" placeholder="例: 釧路湖陵"></div>'+
+      '<input id="mTeam" data-k="modal.team" aria-label="所属" type="text" value="'+esc(curTeam)+'" placeholder="例: 釧路湖陵"></div>'+
       '<div class="fld"><label>変更の理由（任意）</label>'+
       '<input id="mReason" type="text" placeholder="例: ケガのため"></div>'+
       '<div class="note">変更前: '+esc(e.event)+' / '+esc(cur||"(未記入)")+'</div>',
       "この内容で変更する",
       function(){
         return send("/entrants/"+encodeURIComponent(e.entrant_id)+"/replace",{
-          slot:slot,
+          slot:slot, player_id:document.getElementById("mName").dataset.sePlayerId,
           name:val("mName"), furigana:val("mFuri"), team:val("mTeam"), reason:val("mReason"),
         });
       });
+    if(LAST.player_suggestions) {
+      window.KTTASubEditor.injectCss();
+      window.KTTASubEditor.wirePlayerSuggestions(dialog, applicantPlayerSearch(LAST.tournament.id));
+    }
   }
   function openCancel(idx){
     var e=(LAST&&LAST.entries||[])[idx]; if(!e)return;
@@ -4434,6 +4467,7 @@ ${renderParticipantFees.toString()}
       });
     });
     var first=bg.querySelector("input"); if(first)first.focus();
+    return bg;
   }
 
   function lookup(token){
@@ -4478,7 +4512,9 @@ ${renderParticipantFees.toString()}
       .then(function(x){
         if(!x.ok||x.j.error){ setMsg(esc(x.j.error||"修正画面を開けませんでした。")); return; }
         window.KTTASubEditor.injectCss();
-        window.KTTASubEditor.render(document.getElementById("editBody"), x.j, { admin:false, checkDuplicate:function(ev,name){
+        window.KTTASubEditor.render(document.getElementById("editBody"), x.j, { admin:false,
+          searchPlayers: LAST && LAST.player_suggestions ? applicantPlayerSearch(x.j.tournament.id) : null,
+          checkDuplicate:function(ev,name){
           return fetch("/api/applicant/check-duplicate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({event:ev,name:name})})
             .then(function(r){return r.ok?r.json():{};}).then(function(j){return !!j.duplicate;});
         } });

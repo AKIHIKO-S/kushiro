@@ -54,7 +54,10 @@
   function playerExtra(prefix, view, ex) {
     var f = view.form.fields || {};
     var out = "";
-    if (shown(f, "grade")) out += input(prefix + "grade", view.form.labels.grade || "学年", (ex && ex.grade) || "");
+    if (shown(f, "grade")) {
+      var grade = view.form.labels.grade;
+      out += input(prefix + "grade", !grade || grade === "学年" ? "学年・年齢" : grade, (ex && ex.grade) || "");
+    }
     // 全道大会に出場する意思(この大会が聞いているときだけ)。あり/なしの選択
     if (shown(f, "zendo_intent")) out += input(prefix + "zendo_intent", view.form.labels.zendo_intent || "全道大会に出場する意思", (ex && ex.zendo_intent) || "",
       { options: ["あり", "なし"], blank: true });
@@ -172,7 +175,7 @@
   function render(container, view, opts) {
     opts = opts || {};
     var admin = !!opts.admin;
-    container._seSuggestEnabled = admin;
+
     var s = view.submission || {};
     var f = view.form.fields || {};
     var L = view.form.labels || {};
@@ -187,9 +190,9 @@
     } else {
       // 電話・メールは伏せ字で見せる。空欄のまま保存すれば今の値のまま(申込番号が漏れても連絡先は読めない)
       html += input("c.contact_tel", L.contact_tel || "電話番号", "", { type: "tel", placeholder: s.contact_tel_masked || "",
-        hint: "変える場合だけ入力してください（空欄なら今の番号のまま）" });
+        hint: "変更する場合のみ入力" });
       html += input("c.contact_email", L.contact_email || "メールアドレス", "", { type: "email", placeholder: s.contact_email_masked || "",
-        hint: "変える場合だけ入力してください（空欄なら今のアドレスのまま）" });
+        hint: "変更する場合のみ入力" });
     }
     ["supervisor", "advisor", "coach"].forEach(function (k) {
       if (shown(f, k) || s[k]) html += input("c." + k, L[k] || k, s[k] || "");
@@ -229,71 +232,125 @@
     if (!opts.manual) html += '<section class="se-sec">' + input("reason", "修正の理由（任意）", "", { placeholder: admin ? "例: 電話で依頼あり" : "例: 記入ミスのため" }) + "</section>";
     mount(container, '<div class="se">' + html + "</div>");
     wireAdd(container, view);
-    if (admin) wirePlayerSuggestions(container);
+    var search = opts.searchPlayers;
+    if (admin) search = async function (name) {
+      var result = await root.TT.api.get("/api/players?search=" + encodeURIComponent(name));
+      if (!Array.isArray(result)) throw new Error("候補を取得できません");
+      return result.filter(function (p) { return p.id && !p.merged_into; }).slice(0, 12);
+    };
+    wirePlayerSuggestions(container, search, admin);
     if (!admin && typeof opts.checkDuplicate === "function") wireDup(container, opts.checkDuplicate);
     container._seView = view;
     container._seInitial = collectRaw(container);
   }
 
-  function wirePlayerSuggestions(container) {
-    if (container._sePlayerSuggestions) return;
+  function playerKey(name) { return String(name || "").replace(/\s+/g, ""); }
+
+  function memberLine(el) {
+    var start = el.selectionStart ? el.value.lastIndexOf("\n", el.selectionStart - 1) + 1 : 0;
+    var end = el.value.indexOf("\n", el.selectionStart);
+    if (end < 0) end = el.value.length;
+    return { start: start, end: end, name: el.value.slice(start, end).trim() };
+  }
+
+  function wirePlayerSuggestions(container, search, admin) {
+    container._seSearchPlayers = search;
+    if (!search || container._sePlayerSuggestions) return;
     container._sePlayerSuggestions = true;
-    var timers = {}, versions = {};
+    var requests = new WeakMap();
     var field = function (key) { return container.querySelector('[data-k="' + key + '"]'); };
-    function clearSelection(name) {
-      delete name.dataset.sePlayerId;
-      var box = name.parentNode.querySelector(".se-player-choice");
-      if (box) box.remove();
-    }
     container.addEventListener("input", function (e) {
-      if (!container._seSuggestEnabled) return;
+      if (e.isComposing || !container._seSearchPlayers) return;
       var el = e.target, key = el.getAttribute && el.getAttribute("data-k");
-      var match = key && /^(a\d+\.)(name|furigana|team)([12]?)$/.exec(key);
-      if (!match) return;
-      var prefix = match[1], slot = match[3], nameKey = prefix + "name" + slot;
-      var name = field(nameKey);
+      var match = key && /^([ae]\d+\.|modal\.)(name|furigana|team|members)([12]?)$/.exec(key);
+      if (!match || (admin && (!match[1].startsWith("a") || match[2] === "members"))) return;
+      var prefix = match[1], kind = match[2], slot = match[3], member = kind === "members";
+      var name = member ? el : field(prefix + "name" + slot);
       if (!name) return;
-      clearSelection(name);
-      var version = versions[nameKey] = (versions[nameKey] || 0) + 1;
-      clearTimeout(timers[nameKey]);
-      if (match[2] !== "name" || name.value.replace(/[\s　]+/g, "").length < 2) return;
-      timers[nameKey] = setTimeout(async function () {
-        if (!container._seSuggestEnabled || versions[nameKey] !== version || !container.contains(name)) return;
-        var box = container.ownerDocument.createElement("div");
+      var previous = requests.get(name);
+      if (previous) clearTimeout(previous.timer);
+      requests.delete(name);
+      var oldBox = name.parentNode.querySelector(".se-player-choice");
+      if (oldBox) oldBox.remove();
+      if (member && name._seMembers) {
+        var names = name.value.split("\n").map(playerKey);
+        for (var id of name._seMembers.keys()) {
+          if (names.filter(function (n) { return n === id; }).length !== 1) name._seMembers.delete(id);
+        }
+      } else {
+        delete name.dataset.sePlayerId;
+        delete name.dataset.sePlayerFurigana;
+      }
+      if (!member && kind !== "name") return;
+      var line = member ? memberLine(name) : null;
+      var query = line ? line.name : name.value.trim();
+      if ([...playerKey(query)].length < 2) return;
+
+      var request = {};
+      var lookup = container._seSearchPlayers;
+      var current = function () {
+        return requests.get(name) === request && container.isConnected && container.contains(name) && container._seSearchPlayers === lookup;
+      };
+      requests.set(name, request);
+      request.timer = setTimeout(async function () {
+        if (!current()) return;
+        var doc = container.ownerDocument;
+        var box = doc.createElement("div");
         box.className = "se-player-choice";
-        var status = container.ownerDocument.createElement("p");
-        status.className = "se-hint"; status.setAttribute("role", "status");
-        status.textContent = "選手DBの候補を確認しています。"; box.appendChild(status);
-        name.parentNode.appendChild(box);
-        var current = function () { return container._seSuggestEnabled && versions[nameKey] === version && container.contains(name) && container.contains(box); };
+        var status = doc.createElement("p");
+        status.className = "se-hint";
+        status.setAttribute("role", "status");
+        status.textContent = "選手DBの候補を確認しています。";
+        box.append(status);
+        name.parentNode.append(box);
         try {
-          var result = await root.TT.api.get("/api/players?search=" + encodeURIComponent(name.value.trim()));
+          var team = field(prefix + (member ? "team_name" : "team" + slot));
+          var players = await lookup(query, team && team.value);
           if (!current()) return;
-          if (!Array.isArray(result)) throw new Error("候補を取得できません");
-          var players = result.filter(function (p) { return p.id && !p.merged_into; }).slice(0, 12);
-          if (!players.length) { status.textContent = "選手DBに候補がありません。氏名などを直接入力できます。"; return; }
-          status.textContent = "所属と選手IDを確認して選択してください。";
-          var select = container.ownerDocument.createElement("select");
+          if (players === null) { box.remove(); return; }
+          if (!players.length) { status.textContent = "候補が見つかりません。直接入力できます。"; return; }
+          var hint = admin ? "所属と選手IDを確認して選択してください。" : "所属とふりがなを確認し、ご本人を選んでください。";
+          status.textContent = hint;
+          var select = doc.createElement("select");
           select.setAttribute("aria-label", slot ? "選手" + slot + "のDB候補" : "選手のDB候補");
           select.add(new Option("選手DBの候補から選ぶ", ""));
-          players.forEach(function (p, i) {
-            select.add(new Option(p.name + " ／ " + (p.team || "所属なし") + (p.furigana ? " ／ " + p.furigana : "") +
-              " ／ ID " + (p.player_no || "未付与"), String(i)));
+          var labels = players.map(function (p) {
+            return [p.name, p.team || "所属なし", p.furigana, admin && "ID " + (p.player_no || "未付与")].filter(Boolean).join(" ／ ");
           });
+          players.forEach(function (p, i) {
+            var duplicate = !admin && labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]);
+            var opt = new Option(labels[i] + (duplicate ? "（区別できない候補）" : ""), String(i));
+            opt.disabled = duplicate || (!admin && !p.team);
+            select.add(opt);
+          });
+          var selectedMember = "";
           select.addEventListener("change", function () {
+            if (!current()) return;
+            if (selectedMember) name._seMembers.delete(selectedMember);
             if (select.value === "") {
               delete name.dataset.sePlayerId;
-              status.textContent = "所属と選手IDを確認して選択してください。";
+              delete name.dataset.sePlayerFurigana;
+              status.textContent = hint;
               return;
             }
             var selected = players[Number(select.value)];
-            versions[nameKey]++;
-            [["name", selected.name], ["furigana", selected.furigana], ["team", selected.team]].forEach(function (item) {
-              var input = field(prefix + item[0] + slot);
-              if (input) input.value = item[1] || "";
-            });
-            name.dataset.sePlayerId = selected.id;
-            status.textContent = "選択済み：" + selected.name + " ／ ID " + (selected.player_no || "未付与");
+            if (!selected) return;
+            if (member) {
+              name.setRangeText(selected.name, line.start, line.end, "end");
+              line.end = line.start + selected.name.length;
+              name._seMembers = name._seMembers || new Map();
+              selectedMember = playerKey(selected.name);
+              name._seMembers.set(selectedMember, selected);
+            } else {
+              var nameValue = /\s/.test(selected.name) || playerKey(selected.name) !== playerKey(name.value) ? selected.name : name.value;
+              [["name", nameValue], ["furigana", selected.furigana], ["team", selected.team]].forEach(function (item) {
+                var input = field(prefix + item[0] + slot);
+                if (input) input.value = item[1] || "";
+              });
+              name.dataset.sePlayerId = selected.id;
+              if (selected.furigana && !field(prefix + "furigana" + slot)) name.dataset.sePlayerFurigana = selected.furigana;
+            }
+            status.textContent = "選択済み：" + selected.name + (admin ? " ／ ID " + (selected.player_no || "未付与") : "");
           });
           box.insertBefore(select, status);
         } catch (_) {
@@ -301,6 +358,37 @@
         }
       }, 300);
     });
+  }
+
+  function linkedPlayers(container, prefix) {
+    var ids = {};
+    ["", "1", "2"].forEach(function (slot) {
+      var name = container.querySelector('[data-k="' + prefix + "name" + slot + '"]');
+      if (name && name.dataset.sePlayerId) {
+        ids["player_id" + slot] = name.dataset.sePlayerId;
+        if (name.dataset.sePlayerFurigana) ids["furigana" + slot] = name.dataset.sePlayerFurigana;
+      }
+    });
+    return ids;
+  }
+
+  function linkedMembers(container, prefix, names, existing) {
+    var input = container.querySelector('[data-k="' + prefix + 'members"]');
+    if (!input || !input._seMembers || !input._seMembers.size) return null;
+    var keys = names.map(playerKey);
+    var changed = false;
+    var details = names.map(function (name, i) {
+      var matches = (existing || []).filter(function (p) { return p && playerKey(p.name) === keys[i]; });
+      var old = matches.length === 1 && keys.indexOf(keys[i]) === keys.lastIndexOf(keys[i]) ? matches[0] : null;
+      var player = input._seMembers.get(keys[i]);
+      if (player && keys.indexOf(keys[i]) === keys.lastIndexOf(keys[i])) {
+        changed = true;
+        var fields = old && old.player_id === player.id ? old : {};
+        return Object.assign({}, fields, { name: name, player_id: player.id, team: player.team, furigana: player.furigana });
+      }
+      return Object.assign({}, old, { name: name });
+    });
+    return changed ? details : null;
   }
 
   // 氏名を直したとき、同じ種目に同じ名前の選手が既に申込まれていそうなら、その欄の下に注意を出す(警告だけ)。
@@ -411,10 +499,14 @@
     (view.entries || []).forEach(function (e, i) {
       var p = "e" + i + ".";
       var keys = Object.keys(now).filter(function (k) { return k.indexOf(p) === 0; });
-      if (!keys.some(changed)) return;
+      var ids = linkedPlayers(container, p);
+      var selectedMembers = now[p + "members"] ? linkedMembers(container, p,
+        now[p + "members"].split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean),
+        e.extra_json && e.extra_json.members) : null;
+      if (!keys.some(changed) && !Object.keys(ids).length && !selectedMembers) return;
       if (now[p + "cancel"]) { entries.push({ entrant_id: e.entry_id, cancel: true }); return; }
       if (now[p + "restore"]) { entries.push({ entrant_id: e.entry_id, restore: true }); return; }
-      var r = { entrant_id: e.entry_id };
+      var r = Object.assign({ entrant_id: e.entry_id }, ids);
       keys.forEach(function (k) {
         if (!changed(k)) return;
         var sub = k.slice(p.length);
@@ -444,6 +536,7 @@
         }
       });
       if (r.extra && r.extra.players) for (var j = 0; j < 2; j++) if (!r.extra.players[j]) r.extra.players[j] = {};
+      if (selectedMembers) r.members_detail = selectedMembers;
       entries.push(r);
     });
     if (entries.length) { payload.entries = entries; any = true; }
@@ -469,10 +562,11 @@
         } else a[sub] = v;
       }
       if (Object.keys(ex).length) a.extra_json = ex;
-      [["name", "player_id"], ["name1", "player_id1"], ["name2", "player_id2"]].forEach(function (pair) {
-        var name = blk.querySelector('[data-k="' + ap + pair[0] + '"]');
-        if (name && name.dataset.sePlayerId) a[pair[1]] = name.dataset.sePlayerId;
-      });
+      Object.assign(a, linkedPlayers(blk, ap));
+      if (a.members) {
+        var details = linkedMembers(blk, ap, a.members);
+        if (details) a.members_detail = details;
+      }
       adds.push(a);
     }
     if (adds.length) { payload.add = adds; any = true; }
@@ -489,7 +583,7 @@
     ".se-ehead{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px}.se-fee{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}" +
     ".se-new{border-color:var(--ink-2,#6c6153)}.se-tag{display:inline-block;margin-left:8px;font-size:11px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--line,#e4dccb)}" +
     ".se-rm{margin-top:4px;min-height:44px;padding:0 12px;border:1px solid var(--line,#e4dccb);border-radius:8px;background:#fff;font:inherit;font-size:13px;cursor:pointer;color:inherit}" +
-    ".se-addpick select{border-style:dashed}" +
+    ".se-addpick select{border-style:dashed}.se-player-choice select{width:100%;min-height:44px;font:inherit;margin-top:4px}" +
     ".se-dup{font-size:12.5px;line-height:1.6;color:#7a4300;background:#fff4e0;border:1px solid #e8c48a;border-radius:6px;padding:7px 9px;margin-top:6px}.se-dup[hidden]{display:none}" +
     ".se-slot{border-top:1px dashed var(--line,#e4dccb);padding-top:8px;margin-top:6px}.se-slot-h{font-size:12px;font-weight:800;margin-bottom:6px}";
   function injectCss(doc) {
@@ -499,5 +593,5 @@
     doc.head.appendChild(st);
   }
 
-  root.KTTASubEditor = { render: render, collect: collect, injectCss: injectCss, yen: yen, esc: esc };
+  root.KTTASubEditor = { render: render, collect: collect, wirePlayerSuggestions: wirePlayerSuggestions, injectCss: injectCss, yen: yen, esc: esc };
 })(typeof window !== "undefined" ? window : this);

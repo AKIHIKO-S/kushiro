@@ -9956,6 +9956,7 @@ function _submissionView(sub) {
     contact_name: sub.contact_name || "",
     total_amount: amount,
     participant_fees: feeView,
+    player_suggestions: !!t?.entry_suggest_players,
     created_at: sub.created_at,
     entries,
     options: optionItems,   // 申込者の確認ページに出す(何をいくつ頼んだか)
@@ -10274,19 +10275,19 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
     team: isPair ? (slot === 2 ? ent.partner_team : ent.team) : ent.team,
   };
 
-  // 差し替え後の値を組む。選手DBへのリンクは別人になるので必ず外す。
+  // 候補の選択があれば検証済みIDを使い、手入力で交代したときは以前のリンクを外す。
   // 姓・名(surname/given_name)は undefined を明示して既存値を消す。残すと buildEntrantNames が
   // 「姓名があればそちらを優先」して古い氏名に復元してしまい、新しい氏名が反映されない。
   const patch = {};
   if (isPair && slot === 2) {
-    patch.partner_name = name;
+    patch.partner_name = link.entry.name || name;
     patch.partner_surname = undefined;
     patch.partner_given_name = undefined;
     if (args.furigana !== undefined) patch.partner_furigana = String(args.furigana || "").trim();
     if (args.team !== undefined) patch.partner_team = String(args.team || "").trim();
     patch.partner_player_id = link.entry.player_id;
   } else {
-    patch.name = name;
+    patch.name = link.entry.name || name;
     patch.surname = undefined;
     patch.given_name = undefined;
     if (args.furigana !== undefined) patch.furigana = String(args.furigana || "").trim();
