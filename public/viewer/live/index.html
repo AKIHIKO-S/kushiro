@@ -1092,6 +1092,8 @@ const LV = {
   tournaments: [],
 
   async init() {
+    const mode = await api.get("/api/app-mode").catch(() => ({}));
+    if (mode.mode === "spectator") document.querySelector(".lv-btn-back")?.remove();
     const params = new URLSearchParams(location.search);
     const fromUrl = params.get("t") || params.get("tournament") || "";
     const hashParts = location.hash.replace(/^#/, "").split("/");
@@ -1099,8 +1101,8 @@ const LV = {
     const initialId = fromUrl || fromHash;
 
     await LV.loadTournaments();
-    if (initialId) {
-      LV.selectTournament(initialId);
+    if (initialId || (mode.mode === "spectator" && LV.tournaments.length === 1)) {
+      LV.selectTournament(initialId || LV.tournaments[0].id);
     } else {
       LV.renderEmptyState();
     }

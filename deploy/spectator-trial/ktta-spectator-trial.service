@@ -1,0 +1,33 @@
+[Unit]
+Description=KTTA spectator presentation trial
+After=network.target
+
+[Service]
+Type=simple
+User=ktta-trial
+Group=ktta-trial
+WorkingDirectory=/opt/ktta
+EnvironmentFile=/etc/ktta-spectator-trial.env
+ExecStartPre=/usr/bin/node /opt/ktta/tools/seed-spectator-trial.js
+ExecStart=/usr/bin/node /opt/ktta/server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/ktta-spectator-trial
+InaccessiblePaths=-/var/data -/etc/ktta.env
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=512M
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -1347,6 +1347,13 @@ html[data-app-mode="entry"] .em-hide { display: none !important; }
 /* 大会運営モード(ベータ版): 申込・名簿・組合せの作成は申込集計モード/JSON取り込みへ。進行・選手・監督だけ既存の画面を使う */
 html[data-app-mode="full"] .tab[data-tab="tournaments"], html[data-app-mode="full"] .tab[data-tab="entries"],
 html[data-app-mode="full"] .tab[data-tab="bracket-mgmt"], html[data-app-mode="full"] .tab[data-tab="import"] { display: none !important; }
+html[data-app-mode="spectator"] .tab:not([data-tab="operations"]),
+html[data-app-mode="spectator"] #navMore,
+html[data-app-mode="spectator"] .admin-actions > a:not([href="/viewer/live/"]),
+html[data-app-mode="spectator"] .admin-setbtn,
+html[data-app-mode="spectator"] #adminBell,
+html[data-app-mode="spectator"] #adminMode,
+html[data-app-mode="spectator"] .op-phase { display: none !important; }
 /* 未ログインのときは画面の中身を組み立てない。ログイン確認が終わるまでも同じ(一瞬でも中身を見せないため) */
 html.auth-pending .tabs, html.auth-pending .container, html.auth-pending #entryDesk, html.auth-pending .ed-backbar,
 html.auth-pending .admin-actions, html.auth-pending #connBadge,
@@ -1741,6 +1748,7 @@ const initialOperatorInvite = takeOperatorInvite();
 const A = {
  activeTab: "tournaments",
  entryOnly: false,   // 申込集計モード。サーバの /api/app-mode が正本
+ spectatorOnly: false,
  appModeLocked: false,
  state: { tournaments: [], players: [], currentTournament: null },
 
@@ -1803,8 +1811,13 @@ const A = {
  try {
    const m = await fetch("/api/app-mode", { credentials: "same-origin" }).then(r => r.json());
    A.entryOnly = m.mode === "entry";
+   A.spectatorOnly = m.mode === "spectator";
    A.appModeLocked = !!m.locked;
    document.documentElement.dataset.appMode = m.mode;
+   if (A.spectatorOnly) {
+     document.querySelector(".admin-title .ktta-logo-tag").textContent = "観戦運営（トライアル）";
+     document.querySelector('.tab[data-tab="operations"]').textContent = "観戦の運営";
+   }
    A.renderModeSwitch();
    if (A.entryOnly) {   // 進行管理のうち台の割り当てだけを出す
      const opTab = document.querySelector('.tab[data-tab="operations"]');
@@ -1842,7 +1855,7 @@ const A = {
  }
  document.documentElement.classList.remove("auth-pending");
  A.renderWho(session);
- A.startBell();
+ if (!A.spectatorOnly) A.startBell();
  if (initialOperatorInvite) A.openLogin(initialOperatorInvite);
  else window.LoginSecurity?.prompt(session);
 
@@ -2017,6 +2030,7 @@ const A = {
  buildModeSwitch() {
    const box = h("span", { className: "admin-mode", role: "group", "aria-label": "運営アプリのモード" });
    // モードの切替はオーナー権限のアカウントだけ。一般の運営アカウントには出さない(サーバー側でも拒否する)
+   if (A.spectatorOnly) { box.hidden = true; return box; }
    if (!(A.session && A.session.owner)) { box.hidden = true; return box; }
    const mk = (mode, label, beta) => {
      const on = (A.entryOnly ? "entry" : "full") === mode;
@@ -2076,6 +2090,7 @@ const A = {
 
  // URLハッシュから画面を復元 (ブラウザ戻る/進む対応)
  handleHash() {
+ if (A.spectatorOnly) { A.showTab("operations", true); return; }
  // 申込集計モードは受付台帳(entry-desk.js)が画面を持つ。既存のタブへ移るときだけ下へ進む
  if (window.EntryDesk && window.EntryDesk.route(location.hash)) return;
  const hash = location.hash.slice(1);
@@ -2099,6 +2114,7 @@ const A = {
  },
 
  showTab(name, skipHash) {
+ if (A.spectatorOnly) name = "operations";
  // 申込集計モードで閉じた画面へURL直打ち・履歴で来たら、エラーにせず申込一覧へ案内する
  if (A.entryOnly && ["entrants", "bracket-mgmt", "coaches"].includes(name)) {
    toast("この画面は申込集計モードの間はお休みです。申込一覧を表示しました", "ok");
@@ -2146,12 +2162,12 @@ const A = {
  try {
  const [tournaments, players] = await Promise.all([
  api.get("/api/tournaments"),
- api.get("/api/players"),
+ A.spectatorOnly ? Promise.resolve([]) : api.get("/api/players"),
  ]);
  // 401 等でエラーの形が返っても配列として扱えるようにする(「not iterable」で画面が止まるのを防ぐ)
  A.state.tournaments = Array.isArray(tournaments) ? tournaments : [];
  A.state.players = Array.isArray(players) ? players : [];
- if (!A.entryOnly) A.loadPushPlayers();   // マイ番号(プッシュ)登録選手 (#288) — 失敗してもUIは継続
+ if (!A.entryOnly && !A.spectatorOnly) A.loadPushPlayers();   // マイ番号(プッシュ)登録選手 (#288) — 失敗してもUIは継続
  if (A.activeTab === "tournaments") A.renderTournaments();
  if (A.activeTab === "players") A.renderPlayers();
  if (A.entryOnly && window.EntryDesk) window.EntryDesk.refresh();
@@ -10888,7 +10904,7 @@ const O = {
            onClick: () => O.closeTournament() }, "大会を終了する")
        : null),
  // 審判結果入力 (本部に来ず審判が報告。テスト→本番の段階運用 #211)
- h("button", {
+ A.spectatorOnly ? null : h("button", {
    className: "btn btn-sm",
    style: { background: O.state.tournament.referee_input_enabled ? "var(--accent)" : "var(--surface)",
             color: O.state.tournament.referee_input_enabled ? "#fff" : "var(--sub)",
@@ -10897,7 +10913,7 @@ const O = {
    onClick: () => O.openRefereeInput() },
    (O.state.tournament.referee_input_enabled ? "● " : "○ ") + "審判入力"),
  // ツール (折りたたみ)
- h("details", { className: "op-tools" },
+ A.spectatorOnly ? h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openLayoutSettings() }, "コートの表示設定") : h("details", { className: "op-tools" },
  h("summary", { className: "btn btn-sm btn-ghost", style: { display: "inline-block" } }, "ツール・設定 ▾"),
  h("div", { className: "op-tools-body" },
  // 見出しでグルーピングし、散らばりを解消(#12)。
@@ -11214,7 +11230,7 @@ const O = {
  card.open = (O._bracketOpen !== false); // デフォルト開 (常時表示)。ユーザーの開閉は記憶
  card.appendChild(h("summary", { className: "op-bracket-summary" },
    h("span", { className: "card-title" }, "トーナメント表"),
-   h("span", { className: "text-xs text-sub" }, "対戦の確認・追加・削除 (タップで開閉)")));
+   h("span", { className: "text-xs text-sub" }, A.spectatorOnly ? "対戦の確認 (タップで開閉)" : "対戦の確認・追加・削除 (タップで開閉)")));
 
  if (!events.length) {
    // 表がまだ無い=「名簿を取り込む→表を作る」の手順ガイドを出す(行き止まりの旧メッセージを置換)。
@@ -11283,7 +11299,7 @@ const O = {
      }
      area.innerHTML = "";
      if (bdata && bdata.event) { O._bracketRev = O._bracketRev || {}; O._bracketRev[bdata.event] = bdata.bracket_rev; }   // 同時作業ガード用に組合せの版を種目別に保持
-     area.appendChild(O.renderPaperBracket(bdata));   // 紙面ミラー(承認案1): タップ2回で組換
+     area.appendChild(O.renderPaperBracket(bdata, { readOnly: A.spectatorOnly }));   // 紙面ミラー(承認案1): タップ2回で組換
      applyZoom();
      lastSig = sigOf();
    } catch (e) {
@@ -11366,7 +11382,7 @@ const O = {
        h("button", { className: "btn btn-sm btn-ghost", title: "横スクロール無しで全体が入るよう倍率を自動調整",
          onClick: fitWidth }, "画面に合わせる")),
    ),
-   h("div", { className: "text-xs text-sub", style: { marginTop: "6px" } },
+   A.spectatorOnly ? null : h("div", { className: "text-xs text-sub", style: { marginTop: "6px" } },
      "選手を2人タップすると入れ替え ・ 1人選んで「この枠を変更」で置換/BYE/シード"),
  );
 
@@ -11825,7 +11841,7 @@ const O = {
  h("div", { className: "flex gap-1" },
  h("button", { className: "btn btn-sm btn-ok", onClick: () => O.openResultInput(m) },
  "結果入力"),
- h("button", { className: "btn btn-sm btn-ghost",
+ A.spectatorOnly ? null : h("button", { className: "btn btn-sm btn-ghost",
  onClick: () => A.openEditMatch(m), title: "試合を手動編集" }, "編集"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.uncallMatch(m.id) },
  "戻す"),
@@ -13713,13 +13729,14 @@ const O = {
      mkRecall(1, m.player1_name), mkRecall(2, m.player2_name)),
    clearRow,
    row("コートから戻す", () => { closeSheet(); O.uncallMatch(m.id); }),
-   row("試合を編集…", () => { closeSheet(); A.openEditMatch(m); }),
+   A.spectatorOnly ? null : row("試合を編集…", () => { closeSheet(); A.openEditMatch(m); }),
    O._playerDbLinks(m));
  openModal("コート" + (m.table_no || "?") + " の操作", body, null);
  },
 
  // 試合の選手を個人DB(編集/戦績)へリンク。シングルス/ダブルス両対応 (#255)
  _playerDbLinks(m) {
+ if (A.spectatorOnly) return null;
  const first = (c) => String(c || "").split(" / ")[0].trim();
  const members = [
    { id: m.player1_id, name: m.player1_main_name || first(m.player1_name) || m.player1_name },
@@ -14402,6 +14419,7 @@ const O = {
  _pbRelinkSel: null,   // 罫線編集で選択中の1人目(送り元試合) {event, matchId, round, label}
  _pbRelinkSel2: null,  // 罫線編集の2人目(入替相手試合) {event, matchId, round, label}
  renderPaperBracket(bdata, opts) {
+ if (A.spectatorOnly) opts = { ...opts, readOnly: true };
  opts = opts || {};
  const matches = bdata.matches || [];
  if (!matches.length) return h("div", { className: "empty-state" }, "試合データなし");

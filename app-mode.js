@@ -8,6 +8,8 @@ const DEFAULT_MODE = "entry";
 const KV_KEY = "app_mode";
 
 function resolveMode(envValue, storedValue) {
+  // プレゼン専用の別環境でだけ有効化する。本番のモード切替には追加しない。
+  if (envValue === "spectator") return "spectator";
   if (MODES.includes(envValue)) return envValue;
   if (MODES.includes(storedValue)) return storedValue;
   return DEFAULT_MODE;
@@ -105,6 +107,30 @@ function isApiAllowedInEntryMode(method, apiPath) {
   return ENTRY_MODE_API.some(([re, methods]) => re.test(p) && (!methods || methods.includes(m)));
 }
 
+const SPECTATOR_MODE_API = [
+  [/^\/api\/qr\.svg$/, ["GET", "HEAD"]],
+  [/^\/api\/(app-mode|health)$/, ["GET", "HEAD"]],
+  [/^\/api\/auth\/session$/, ["GET", "HEAD", "DELETE"]],
+  [/^\/api\/auth\/admin\/session$/, ["POST"]],
+  [/^\/api\/tournaments$/, ["GET", "HEAD"]],
+  [new RegExp(`^${T}$`), ["GET", "HEAD", "PUT"]],
+  [new RegExp(`^${T}/(operations|team-rosters|best8|bracket/export|op-log)$`), ["GET", "HEAD"]],
+  [new RegExp(`^${T}/(court-layout|op-settings)$`), ["PUT"]],
+  [new RegExp(`^${T}/undo$`), ["POST"]],
+  [/^\/api\/admin\/tournaments\/[^/]+\/compare$/, ["PUT"]],
+  [/^\/api\/players$/, ["GET", "HEAD"]],
+  [/^\/api\/matches\/[^/]+$/, ["GET", "HEAD"]],
+  [/^\/api\/matches\/[^/]+\/(call|uncall|recall|referee|finish|correct|confirm-result)$/, ["POST"]],
+  [/^\/api\/matches\/[^/]+\/(referee-required|call-count)$/, ["PUT"]],
+  [/^\/api\/public\/tournaments(\/[^/]+)?$/, ["GET", "HEAD"]],
+  [/^\/api\/public\/tournaments\/[^/]+\/(live|ops-version|ops-stream|match-list|matches|standings|bracket\/export)$/, ["GET", "HEAD"]],
+];
+function isApiAllowedInSpectatorMode(method, apiPath) {
+  const m = String(method || "GET").toUpperCase();
+  const p = String(apiPath || "").toLowerCase().replace(/\/+$/, "");
+  return SPECTATOR_MODE_API.some(([re, methods]) => re.test(p) && methods.includes(m));
+}
+
 // 申込集計モードで閉じる公開画面。画面の部品(sw.js・manifest・画像)は古い端末の Service Worker 更新に要るので通す。
 function isHiddenPageInEntryMode(pagePath) {
   const p = String(pagePath || "").toLowerCase();
@@ -130,4 +156,4 @@ function isApiClosedInFullMode(method, path) {
   return FULL_MODE_CLOSED.some(re => re.test(p));
 }
 
-module.exports = { MODES, DEFAULT_MODE, KV_KEY, resolveMode, isApiAllowedInEntryMode, isHiddenPageInEntryMode, isApiClosedInFullMode };
+module.exports = { MODES, DEFAULT_MODE, KV_KEY, resolveMode, isApiAllowedInEntryMode, isHiddenPageInEntryMode, isApiClosedInFullMode, isApiAllowedInSpectatorMode };

@@ -350,6 +350,25 @@ const CORS_ALLOW_ORIGINS = new Set(
   (process.env.CORS_ALLOW_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean)
 );
 app.use((req, res, next) => {
+  if (currentAppMode() === "spectator") {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    if (/^\/api\//i.test(req.path)) {
+      if (!appMode.isApiAllowedInSpectatorMode(req.method, req.path)) {
+        return res.status(404).json({ error: "観戦のトライアルではこの機能は使えません", app_mode: "spectator" });
+      }
+      if (req.method === "PUT" && /^\/api\/tournaments\/[^/]+\/?$/i.test(req.path) &&
+        (Object.keys(req.body || {}).some(k => k !== "status") || !["ongoing", "completed"].includes(req.body?.status))) {
+        return res.status(400).json({ error: "観戦のトライアルでは大会の終了・再開だけを変更できます" });
+      }
+      return next();
+    }
+    if (/^\/(viewer\/?(index\.html)?)?$/i.test(req.path)) return res.redirect(302, "/viewer/live/");
+    if (!/^\/admin\/?(index\.html)?$/i.test(req.path) && !/^\/viewer\/live\/?(index\.html)?$/i.test(req.path) &&
+      !/\.(js|css|webmanifest|json|svg|png|jpe?g|webp|ico|woff2?)$/i.test(req.path)) {
+      return res.status(404).send("このトライアルでは観戦画面と観戦の運営画面だけを利用できます。");
+    }
+    return next();
+  }
   const origin = req.get("Origin") || "";
   if (origin && CORS_ALLOW_ORIGINS.has(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -831,7 +850,7 @@ app.use((req, res, next) => {
 });
 
 app.get("/api/app-mode", (req, res) => {
-  res.json({ mode: currentAppMode(), locked: appMode.MODES.includes(process.env.KTTA_APP_MODE) });
+  res.json({ mode: currentAppMode(), locked: process.env.KTTA_APP_MODE === "spectator" || appMode.MODES.includes(process.env.KTTA_APP_MODE) });
 });
 
 app.get("/api/auth/session", (req, res) => {
@@ -1415,7 +1434,7 @@ app.get("/api/public/tournaments/:id/matches", requirePublicTournament, (req, re
   // fingerprint は live_score_rev を含むため、速報の更新でもポーラーが新データを取れる。
   const fp = db.getOpsFingerprint(req.params.id);
   const tag = (fp && fp.v != null ? fp.v : "0") + "|" + (fp && fp.status || "") + "|pm";
-  if (conditional(req, res, tag, "public, max-age=2")) return;
+  if (conditional(req, res, tag, currentAppMode() === "spectator" ? "no-store" : "public, max-age=2")) return;
   // セットカウント速報は進行中(on_table)の試合にだけパース済み `live`({s1,s2}) を添付する。
   // 生JSON(live_sets_json)と改訂カウンタは PUBLIC_MATCH_OMIT で引き続き落とす
   // (観戦フロントは m.live だけを見る規約=観戦ボード・カード面が「● 台N 2-1」を出す)。
@@ -4579,7 +4598,7 @@ function getCachedLiveJSON(tid) {
   const cached = _liveCache.get(tid);
   const now = Date.now();
   // 直近 TTL 内に検証済みなら、DBを引かずそのまま返す (バースト時のDB読取を集約)
-  if (cached && cached.fpAt && (now - cached.fpAt) < LIVE_FP_TTL_MS) return cached;
+  if (currentAppMode() !== "spectator" && cached && cached.fpAt && (now - cached.fpAt) < LIVE_FP_TTL_MS) return cached;
   const fp = db.getOpsFingerprint(tid);
   if (!fp || fp.error) {
     const st = db.getOperationState(tid);
@@ -4804,7 +4823,7 @@ app.get("/api/public/tournaments/:id/live", requirePublicTournament, (req, res) 
   if (!entry) return res.status(404).json({ error: "大会が見つかりません" });
   // 進行fingerprint(entry.key)を ETag 化。未変化のポーリングは 304(本体なし)で返し帯域/再シリアライズを節約。
   // 直列化済み文字列をそのまま返す (再シリアライズなし)。短期ブラウザ/CDNキャッシュも許可。
-  if (conditional(req, res, entry.key, "public, max-age=2")) return;
+  if (conditional(req, res, entry.key, currentAppMode() === "spectator" ? "no-store" : "public, max-age=2")) return;
   return res.type("application/json").send(entry.json);
 });
 
@@ -4813,7 +4832,7 @@ app.get("/api/public/tournaments/:id/ops-version", requirePublicTournament, (req
   const fp = db.getOpsFingerprint(req.params.id);
   // fp 自体を ETag 化。未変化のポーリング(大半)は 304 で返し、Cloudflare/ブラウザが安価に再検証できる。
   const tag = (fp && fp.v != null ? fp.v : "0") + "|" + (fp && fp.status || "");
-  if (conditional(req, res, tag, "public, max-age=2")) return;
+  if (conditional(req, res, tag, currentAppMode() === "spectator" ? "no-store" : "public, max-age=2")) return;
   res.json(fp);
 });
 

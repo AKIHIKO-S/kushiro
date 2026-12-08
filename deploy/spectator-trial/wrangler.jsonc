@@ -1,0 +1,9 @@
+{
+  "name": "ktta-platform-trial",
+  "main": "proxy.mjs",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "vars": { "TRIAL_HOST": "ktta-platform-trial.sakusaku-pate.workers.dev" }
+}
