@@ -1297,7 +1297,7 @@ app.get("/robots.txt", (req, res) => {
 // 検索エンジンには出さない(X-Robots-Tag・メタタグ・robots.txt)。回数制限つき・1回の要求で全員は返さない(1ページ固定人数)。
 const playerDirectory = require("./lib/public-players");
 const publicPlayers = playerDirectory.create(db, { isPublicTournament });
-const pubRateLimit = rateLimit({ windowMs: 60000, max: parseInt(process.env.PUBLIC_PLAYERS_MAX) || 90,
+const pubRateLimit = rateLimit({ windowMs: 60000, max: parseInt(process.env.PUBLIC_PLAYERS_MAX) || 180,
   message: "アクセスが多すぎます。少し待ってからもう一度お試しください。" });
 // 一般公開の入り切り(2026-11-24 オーナー指示)。既定は非公開。非公開の間は、ログイン中の運営だけが見られる。
 // 押した人と日時は app_kv に残す(直近20件)。戻せる(「非公開にもどす」)。
