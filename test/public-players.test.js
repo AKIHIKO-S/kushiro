@@ -396,8 +396,38 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
   assert.equal(detail.status,200);
   assert.equal(JSON.parse(detail.text).name,"連動 訂正");
   assert.ok(!detail.text.includes(SECRET_NOTE) && !detail.text.includes(SECRET_KANA));
-  const privatePlayer = db.createPlayer({name:"連動 非公開",team:"検証クラブ"},{historicalRosterPrivate:true});
-  assert.equal((await get("/api/pub/players/"+pp.pidOf(privatePlayer.id))).status,404);
+  const privatePlayer = db.createPlayer({name:"連動 非公開",team:"旧検証クラブ",note:SECRET_NOTE},{historicalRosterPrivate:true});
+  const privatePath = "/api/pub/players/"+pp.pidOf(privatePlayer.id);
+  const historyCup = db.createTournament({name:"合成の非公開大会",date:"2026-10-01",public_view_enabled:false});
+  const historySql = new (require("better-sqlite3"))(process.env.DB_PATH);
+  try {
+    historySql.prepare(`INSERT INTO matches(id,tournament_id,event,round,status,result_source,winner_id,loser_id,
+      winner_name,loser_name,winner_sets,loser_sets,public_player_history)
+      VALUES('preview-history',?,?,'決勝','completed','historical_pdf',?,?,?, ?,3,2,0)`)
+      .run(historyCup.id,EV,privatePlayer.id,A.id,privatePlayer.name,A.name);
+    assert.equal((await get(privatePath)).status,404);
+    assert.equal((await get(privatePath,adm)).status,404, "ログインしていても通常の名鑑は公開範囲で返る");
+    assert.equal((await get(privatePath+"?preview=1")).status,404, "公開中も運営プレビューには認証が必要");
+    const profile = await get(privatePath+"?preview=1",adm);
+    assert.equal(profile.status,200);
+    assert.equal(profile.headers["cache-control"],"private, no-store");
+    assert.equal(profile.headers["x-pub-preview"],"1");
+    assert.ok(!profile.text.includes(SECRET_NOTE) && !profile.text.includes(privatePlayer.id));
+    assert.equal(JSON.parse(profile.text).tournaments[0].rows[0].score,"3-2");
+    assert.equal(JSON.parse(profile.text).tournaments[0].rows[0].preview_private,true);
+    const corrected = await call(app,"PUT","/api/players/"+privatePlayer.id,{...adm,"Content-Type":"application/json"},
+      JSON.stringify({name:"連動 確認専用",team:"新検証クラブ"}));
+    assert.equal(corrected.status,200);
+    historySql.prepare("UPDATE matches SET loser_sets=1 WHERE id='preview-history'").run();
+    const q = "/api/pub/players?q="+encodeURIComponent("連動 確認専用");
+    const previewList = JSON.parse((await get(q+"&preview=1",adm)).text);
+    assert.equal(previewList.total,1);
+    assert.equal(previewList.items[0].team,"新検証クラブ");
+    assert.equal(previewList.items[0].preview_private,true);
+    assert.equal(JSON.parse((await get(q)).text).total,0);
+    assert.equal(JSON.parse((await get(privatePath+"?preview=1",adm)).text).tournaments[0].rows[0].score,"3-1");
+    assert.equal(db.getPlayer(privatePlayer.id).historical_roster_private,1);
+  } finally { historySql.close(); }
   assert.equal(db.deletePlayer(syncing.id).ok,true);
   assert.equal((await get(publicPath)).status,404);
   const vw = await get("/viewer");
