@@ -10146,11 +10146,11 @@ const A = {
        h("p", { className: "text-xs text-sub", style: { lineHeight: 1.7 } },
          "公開すると、/players のページが、URLを知っていればだれでも見られます。出るのは氏名・所属・支部・区分・年度別の成績と勝敗履歴だけです(ふりがな・連絡先・備考は出ません)。検索エンジンには出ません。いつでも非公開にもどせます。"),
        h("div", { className: "flex gap-2 flex-wrap", style: { margin: "10px 0" } },
-         h("button", { className: "btn btn-sm", style: { minHeight: "44px" }, onClick: () => window.open("/viewer#search", "_blank", "noopener") }, "公開ページを開いて確かめる"),
+         h("button", { className: "btn btn-sm", style: { minHeight: "44px" }, onClick: () => window.open("/viewer?preview=1#search", "_blank", "noopener") }, "一般公開プレビューを開く"),
          h("button", { className: "btn btn-sm " + (st.enabled ? "btn-danger" : "btn-ok"), style: { minHeight: "44px" }, onClick: async (ev) => {
            const to = !st.enabled;
            const msg = to
-             ? "選手DBを一般公開しますか？\n\nURLを知っている人はだれでも、選手の氏名・所属・成績を見られるようになります。いつでも非公開にもどせます。"
+             ? "選手DBを一般公開しますか？\n\nURLを知っている人はだれでも、選手の氏名・所属・戦績を見られるようになります。照合済みの過去戦績も含みます。いつでも非公開にもどせます。"
              : "選手DBの一般公開をやめて、非公開にもどしますか？\n\nログインしていない人には、ページが見えなくなります。";
            if (!window.confirm(msg)) return;
            ev.target.disabled = true;

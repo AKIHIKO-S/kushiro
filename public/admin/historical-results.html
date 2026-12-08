@@ -894,7 +894,6 @@
           savedReviewComparison("変更後",result.after,result.walkover));
         const cleared=[result.clears_games && "ゲーム数",result.clears_points && "各ゲームの得点"].filter(Boolean).join("と");
         $("savedReviewSummary").textContent=[
-          (result.outcome || result.before.walkover!==result.after.walkover) && result.was_public ? "訂正した対戦は、再確認まで非公開になります。" : "",
           cleared ? `登録済みの${cleared}を取り消します。` : "",
           result.detaches_advancement ? "勝ち上がりからの自動登録との紐づけを解除します。" : "",
         ].filter(Boolean).join(" ");

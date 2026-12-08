@@ -1420,7 +1420,6 @@ body.menu-lite .v-bnav { grid-template-columns:repeat(3,1fr); }
 /* メニューのシートで、選択中の行が薄い地に白文字になって読めなかったのを直す */
 body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important; }
 .pdb-preview p { margin:0; }
-.pdb-preview a { display:inline-block; padding:4px 0; text-decoration:underline; }
 .pdb-preview { grid-column:1/-1; margin:0 0 12px; padding:10px 14px; background:#fff4d6; color:#5b3a00; border:1px solid #e6c36a; font-size:15px; text-align:center; }
 .pdb-more { display:block; width:100%; min-height:56px; margin:14px 0 24px; border:1.5px solid var(--tc-ink, #1d1d1f); background:#fff; color:var(--tc-ink, #1d1d1f); font:700 17px/1.2 inherit; font-family:inherit; border-radius:10px; cursor:pointer; }
 .pdb-more:disabled { opacity:.5; }
@@ -2675,17 +2674,8 @@ const V = {
  },
 
  directoryPreviewNotice() {
- const url = new URL(location.href);
- url.hash = "search";
- if (V.directoryPreview) url.searchParams.delete("preview");
- else url.searchParams.set("preview", "1");
- const q = document.getElementById("searchInput").value.trim();
- if (q) url.searchParams.set("q", q);
  return h("div", {className:"pdb-preview"},
-   h("p", {}, V.directoryPreview
-     ? "運営プレビューです。公開対象外の選手と戦績も表示しています。"
-     : "一般公開のプレビューです。公開対象の選手と戦績を表示しています。"),
-   h("a", {href:url.pathname + url.search + url.hash}, V.directoryPreview ? "公開対象だけを見る" : "運営プレビューに切り替える"));
+   h("p", {}, "一般公開プレビューです。公開時と同じ選手情報と戦績を表示しています。"));
  },
 
  renderPlayerList() {
@@ -2702,7 +2692,7 @@ const V = {
  if (pub.error && !players.length) {
    // 公開前(404)は「準備中」。選手の情報は一切出さない
    if (pub.error === "closed") return note(V.directoryPreview
-     ? "運営プレビューを見るには、管理画面にログインしてください。"
+     ? "一般公開プレビューを見るには、管理画面にログインしてください。"
      : "選手データベースは準備中です。公開までしばらくお待ちください。");
    if (pub.error === "busy") return note("アクセスが多すぎます。少し待ってから、もう一度お試しください。");
    return note("読み込めませんでした。電波の良い場所で、もう一度お試しください。");
@@ -2749,8 +2739,7 @@ const V = {
  h("div", { className: "vp-mono" }, V._initials(p.name)),
  h("div", { className: "vp-id" },
  h("div", { className: "vp-name" }, p.name || "(無名)"),
- h("div", { className: "vp-team" }, p.team || ""),
- p.preview_private ? h("small", {}, "公開対象外") : null),
+ h("div", { className: "vp-team" }, p.team || "")),
  h("div", { className: "vp-tag" }, tag)),
  h("div", { className: "vp-rule" }),
  statsEl,
@@ -2878,7 +2867,7 @@ const V = {
  const name = h("h1", {}, p.name);
  root.append(h("header", {className:"kt-record-mast"}, picture,
    h("p", {className:"kt-record-kicker", lang:"en"}, "PLAYER RECORD"), name,
-   h("p", {className:"kt-record-team"}, [p.team || "所属なし", p.category_label, p.branch, p.preview_private ? "公開対象外" : ""].filter(Boolean).join(" ／ ")),
+   h("p", {className:"kt-record-team"}, [p.team || "所属なし", p.category_label, p.branch].filter(Boolean).join(" ／ ")),
    h("p", {className:"kt-record-team"}, "通算の大会出場　", h("strong", {className:"num"}, String(p.appearances || 0)), " 回")));
  if (p.tournament_appearances?.length) {
    root.append(h("details", {className:"kt-record-appearances"},
@@ -2896,7 +2885,7 @@ const V = {
    return h("li", {}, h("details", {className:"kt-record-match"},
      h("summary", {},
        h("span", {},
-         r.round || r.preview_private ? h("span", {className:"kt-record-context"}, [r.round, r.preview_private ? "非公開" : ""].filter(Boolean).join(" ／ ")) : null,
+         r.round ? h("span", {className:"kt-record-context"}, r.round) : null,
          h("strong", {}, r.opp_name || "対戦相手不明")),
        h("span", {className:"kt-record-result"},
          h("span", {className:"kt-record-flag" + (played ? " " + r.result : "")}, state),

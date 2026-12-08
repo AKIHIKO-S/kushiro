@@ -369,6 +369,8 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
   const pv = await get("/api/pub/players", adm);
   assert.equal(pv.status, 200); assert.equal(pv.headers["cache-control"], "private, no-store");
   assert.equal(pv.headers["x-pub-preview"], "1", "確認用の帯を出す目印");
+  assert.equal((await get("/api/pub/players?preview=1",adm)).text,pv.text,
+    "公開前の運営に開く名鑑と一般公開プレビューの内容が一致する");
   assert.match(pv.headers["x-robots-tag"] || "", /noindex/);
   // 切り替えは管理者以外には出来ない
   const post = (body, headers) => call(app, "POST", "/api/owner/public-players", { "Content-Type": "application/json", Origin: "http://localhost", ...(headers || {}) }, JSON.stringify(body));
@@ -396,25 +398,28 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
   assert.equal(detail.status,200);
   assert.equal(JSON.parse(detail.text).name,"連動 訂正");
   assert.ok(!detail.text.includes(SECRET_NOTE) && !detail.text.includes(SECRET_KANA));
-  const privatePlayer = db.createPlayer({name:"連動 非公開",team:"旧検証クラブ",note:SECRET_NOTE},{historicalRosterPrivate:true});
+  const privatePlayer = db.createPlayer({name:"連動 非公開",team:"旧検証クラブ",gender:"male",note:SECRET_NOTE},{historicalRosterPrivate:true});
   const privatePath = "/api/pub/players/"+pp.pidOf(privatePlayer.id);
-  const historyCup = db.createTournament({name:"合成の非公開大会",date:"2026-10-01",public_view_enabled:false});
+  const historyCup = db.createTournament({name:"合成の非公開大会",date:"2026-10-01",status:"archived",public_view_enabled:false});
   const historySql = new (require("better-sqlite3"))(process.env.DB_PATH);
   try {
     historySql.prepare(`INSERT INTO matches(id,tournament_id,event,round,status,result_source,winner_id,loser_id,
       winner_name,loser_name,winner_sets,loser_sets,public_player_history)
       VALUES('preview-history',?,?,'決勝','completed','historical_pdf',?,?,?, ?,3,2,0)`)
       .run(historyCup.id,EV,privatePlayer.id,A.id,privatePlayer.name,A.name);
-    assert.equal((await get(privatePath)).status,404);
-    assert.equal((await get(privatePath,adm)).status,404, "ログインしていても通常の名鑑は公開範囲で返る");
-    assert.equal((await get(privatePath+"?preview=1")).status,404, "公開中も運営プレビューには認証が必要");
+    assert.equal((await get(privatePath+"?preview=1")).status,404, "公開中も一般公開プレビューには認証が必要");
     const profile = await get(privatePath+"?preview=1",adm);
+    assert.equal(profile.text,(await get(privatePath)).text,"公開ページとプレビューは同じ項目・戦績を返す");
     assert.equal(profile.status,200);
     assert.equal(profile.headers["cache-control"],"private, no-store");
     assert.equal(profile.headers["x-pub-preview"],"1");
     assert.ok(!profile.text.includes(SECRET_NOTE) && !profile.text.includes(privatePlayer.id));
     assert.equal(JSON.parse(profile.text).tournaments[0].rows[0].score,"3-2");
-    assert.equal(JSON.parse(profile.text).tournaments[0].rows[0].preview_private,true);
+    assert.deepEqual(Object.keys(JSON.parse(profile.text)).sort(),PP.DETAIL_KEYS.slice().sort());
+    assert.deepEqual(Object.keys(JSON.parse(profile.text).tournaments[0].rows[0]).sort(),PP.ROW_KEYS.slice().sort());
+    const byTournament = pp.listPlayers({tournament:"合成の非公開大会"});
+    assert.ok(byTournament.items.some(p=>p.pid===pp.pidOf(privatePlayer.id)));
+    assert.ok(!pp.listTournaments().items.some(t=>t.label.includes("合成の非公開大会")));
     const corrected = await call(app,"PUT","/api/players/"+privatePlayer.id,{...adm,"Content-Type":"application/json"},
       JSON.stringify({name:"連動 確認専用",team:"新検証クラブ"}));
     assert.equal(corrected.status,200);
@@ -423,10 +428,17 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
     const previewList = JSON.parse((await get(q+"&preview=1",adm)).text);
     assert.equal(previewList.total,1);
     assert.equal(previewList.items[0].team,"新検証クラブ");
-    assert.equal(previewList.items[0].preview_private,true);
-    assert.equal(JSON.parse((await get(q)).text).total,0);
-    assert.equal(JSON.parse((await get(privatePath+"?preview=1",adm)).text).tournaments[0].rows[0].score,"3-1");
+    assert.deepEqual(previewList,JSON.parse((await get(q)).text));
+    assert.equal(JSON.parse((await get(privatePath)).text).tournaments[0].rows[0].score,"3-1");
     assert.equal(db.getPlayer(privatePlayer.id).historical_roster_private,1);
+    historySql.prepare("UPDATE matches SET review_state='recheck' WHERE id='preview-history'").run();
+    assert.equal((await get(privatePath)).status,404);
+    assert.equal((await get(privatePath+"?preview=1",adm)).status,404);
+    assert.equal(pp.listPlayers({tournament:"合成の非公開大会"}).total,0);
+    historySql.prepare("UPDATE matches SET result_source='historical_manual', review_state='confirmed', is_walkover=1 WHERE id='preview-history'").run();
+    const walkover = pp.playerPage(pp.pidOf(privatePlayer.id)).tournaments[0].rows[0];
+    assert.equal(walkover.result,"walkover_win");
+    assert.equal(walkover.score,null);
     // 取込や結果訂正と同じく別接続から更新する。公開の一覧・詳細が直前のキャッシュを使い続けないこと。
     historySql.prepare(`INSERT INTO matches(id,tournament_id,event,round,status,result_source,winner_id,loser_id,
       winner_name,loser_name,winner_sets,loser_sets)

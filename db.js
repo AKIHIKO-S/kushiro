@@ -1440,8 +1440,28 @@ function completedPlayerIdsForTournaments(ids) {
     LEFT JOIN entrants a ON a.id=m.player1_entrant_id
     LEFT JOIN entrants b ON b.id=m.player2_entrant_id
     WHERE m.tournament_id IN (SELECT value FROM json_each(?)) AND m.result_source IS NOT 'historical_manual'
-      AND m.status='completed' AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')`).all(JSON.stringify(ids));
+      AND m.status='completed' AND COALESCE(m.review_state,'') NOT IN ('pending','recheck','void')
+      AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')`).all(JSON.stringify(ids));
   return new Set(rows.flatMap(r => [r.winner_id, r.loser_id, r.partner1, r.partner2]).filter(Boolean));
+}
+
+// 公開用名鑑には、終了した大会の原本取込・手修正のうち、両者を照合済みの結果を載せる。
+function getDirectoryHistoricalMatches() {
+  return sqlite.prepare(`
+    SELECT m.id, m.tournament_id, m.winner_id, m.loser_id,
+      wp.id AS winner_partner_id, lp.id AS loser_partner_id
+    FROM matches m
+    JOIN tournaments t ON t.id=m.tournament_id
+    JOIN players w ON w.id=m.winner_id AND w.merged_into IS NULL
+    JOIN players l ON l.id=m.loser_id AND l.merged_into IS NULL
+    LEFT JOIN players wp ON wp.id=m.historical_winner_partner_id AND wp.merged_into IS NULL
+    LEFT JOIN players lp ON lp.id=m.historical_loser_partner_id AND lp.merged_into IS NULL
+    WHERE t.status IN ('completed','archived') AND t.id<>?
+      AND COALESCE(t.level,'district') NOT IN ('hokkaido','national')
+      AND m.status='completed' AND m.result_source IN ('historical_pdf','historical_manual')
+      AND COALESCE(m.review_state,'') IN ('','confirmed','resolved')
+      AND m.winner_id<>m.loser_id AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')
+  `).all(MANUAL_TID);
 }
 
 // 実選手同士の確定結果がある開催回を数える。不戦勝・棄権は含み、BYEと個別記録は除く。
@@ -16752,7 +16772,7 @@ module.exports = {
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
   getAllBest8,
-  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments,
+  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments, getDirectoryHistoricalMatches,
   mergePlayers, unmergePlayers, listPlayerMerges, resolvePlayerId, findDuplicatePlayerCandidates,
   // 所属履歴 (#298)
   listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,

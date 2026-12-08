@@ -1297,7 +1297,6 @@ app.get("/robots.txt", (req, res) => {
 // 検索エンジンには出さない(X-Robots-Tag・メタタグ・robots.txt)。回数制限つき・1回の要求で全員は返さない(1ページ固定人数)。
 const playerDirectory = require("./lib/public-players");
 const publicPlayers = playerDirectory.create(db, { isPublicTournament });
-const adminPlayerPreview = playerDirectory.create(db, { isPublicTournament, includePrivate: true });
 const pubRateLimit = rateLimit({ windowMs: 60000, max: parseInt(process.env.PUBLIC_PLAYERS_MAX) || 90,
   message: "アクセスが多すぎます。少し待ってからもう一度お試しください。" });
 // 一般公開の入り切り(2026-11-24 オーナー指示)。既定は非公開。非公開の間は、ログイン中の運営だけが見られる。
@@ -1316,7 +1315,6 @@ function pubGate(req, res, next) {
   if (!adminPreview && pubPlayersEnabled()) return next();
   if (isAdminAuthed(req)) {
     req.pubPreview = true;
-    req.pubPreviewAll = adminPreview;
     return next();
   }
   res.setHeader("Cache-Control", "no-store");
@@ -1342,12 +1340,11 @@ app.post("/api/owner/public-players", requireSameOrigin, requireOwner, (req, res
   auditOwner(req, want ? "選手DBを一般公開" : "選手DBの一般公開をやめる");
   res.json(pubPlayersStatus());
 });
-const directoryFor = req => req.pubPreviewAll ? adminPlayerPreview : publicPlayers;
-app.get("/api/pub/players", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(directoryFor(req).listPlayers(req.query)));
-app.get("/api/pub/schools", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(directoryFor(req).listSchools(req.query)));
-app.get("/api/pub/tournaments", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(directoryFor(req).listTournaments()));
+app.get("/api/pub/players", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(publicPlayers.listPlayers(req.query)));
+app.get("/api/pub/schools", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(publicPlayers.listSchools(req.query)));
+app.get("/api/pub/tournaments", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(publicPlayers.listTournaments()));
 app.get("/api/pub/players/:pid", pubGate, pubRateLimit, pubHeaders, (req, res) => {
-  const r = directoryFor(req).playerPage(req.params.pid);
+  const r = publicPlayers.playerPage(req.params.pid);
   if (!r) return res.status(404).json({ error: "選手が見つかりません" });
   res.json(r);
 });
