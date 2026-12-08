@@ -2631,7 +2631,7 @@ const V = {
  async _pubGet(path, params) {
  const qs = params ? "?" + new URLSearchParams(params).toString() : "";
  try {
-   const r = await fetch("/api/pub/" + path + qs, { credentials: "same-origin", headers: { Accept: "application/json" } });
+   const r = await fetch("/api/pub/" + path + qs, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
    let j = null; try { j = await r.json(); } catch (e) {}
    return { ok: r.ok, status: r.status, json: j, preview: r.headers.get("X-Pub-Preview") === "1" };
  } catch (e) { return { ok: false, status: 0, json: null, preview: false }; }

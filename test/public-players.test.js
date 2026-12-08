@@ -260,17 +260,21 @@ test("⑩ 非公開大会でも確認済みの履歴試合だけを選手戦績�
   const sqlite = new (require("better-sqlite3"))(process.env.DB_PATH);
   const pid = pp.pidOf(A.id);
   const rows = () => pp.playerPage(pid).tournaments.filter(x => x.label.includes("履歴照合戦")).flatMap(x => x.rows);
+  const winsInList = () => pp.listPlayers({q:"本人 太郎"}).items.find(p=>p.pid===pid).wins;
   try {
     assert.equal(rows().length, 0, "既定では非公開");
+    const before = winsInList();
     sqlite.prepare("UPDATE matches SET public_player_history=1 WHERE id=?").run(match.id);
     assert.equal(rows().length, 0, "原本確認の印がなければ公開しない");
     sqlite.prepare("UPDATE matches SET result_source='historical_pdf' WHERE id=?").run(match.id);
     assert.equal(rows().length, 1, "確認済みの1試合だけ表示");
     assert.equal(rows()[0].opp_name, "相手 一郎");
     assert.equal(pp.playerPage(pid).years[0].wins, 2, "年度集計にも反映");
+    assert.equal(winsInList(), before+1, "同じ公開大会の設定でも別接続からの結果更新を一覧へ反映");
     assert.equal(pp.listTournaments(t => Number(t.public_view_enabled) === 1).items.some(x => x.label.includes("履歴照合戦")), false, "大会一覧は非公開のまま");
     sqlite.prepare("UPDATE matches SET public_player_history=0 WHERE id=?").run(match.id);
     assert.equal(rows().length, 0, "個別公開の取り消しは即時反映");
+    assert.equal(winsInList(), before, "一覧の集計も即時反映");
   } finally {
     sqlite.close();
   }
@@ -378,7 +382,24 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
   const st = JSON.parse(on.text);
   assert.equal(st.enabled, true); assert.ok(st.changed_at); assert.equal(st.changed_by, "own01"); assert.equal(st.history.length, 1);
   const pub = await get("/api/pub/players");
-  assert.equal(pub.status, 200); assert.match(pub.headers["x-robots-tag"] || "", /noindex/); assert.equal(pub.headers["cache-control"], "public, max-age=30"); assert.equal(pub.headers["x-pub-preview"], undefined);
+  assert.equal(pub.status, 200); assert.match(pub.headers["x-robots-tag"] || "", /noindex/); assert.equal(pub.headers["cache-control"], "no-store"); assert.equal(pub.headers["x-pub-preview"], undefined);
+  const syncing = db.createPlayer({name:"連動 検証",team:"旧検証クラブ"});
+  const publicPath = "/api/pub/players/" + pp.pidOf(syncing.id);
+  assert.equal(JSON.parse((await get(publicPath)).text).team, "旧検証クラブ");
+  const edited = await call(app,"PUT","/api/players/"+syncing.id,{...adm,"Content-Type":"application/json"},
+    JSON.stringify({name:"連動 訂正",team:"新検証クラブ",branch:"検証支部",note:SECRET_NOTE,furigana:SECRET_KANA}));
+  assert.equal(edited.status, 200);
+  const live = JSON.parse((await get("/api/pub/players?q="+encodeURIComponent("連動 訂正"))).text);
+  assert.equal(live.total,1);
+  assert.equal(live.items[0].team,"新検証クラブ");
+  const detail = await get(publicPath);
+  assert.equal(detail.status,200);
+  assert.equal(JSON.parse(detail.text).name,"連動 訂正");
+  assert.ok(!detail.text.includes(SECRET_NOTE) && !detail.text.includes(SECRET_KANA));
+  const privatePlayer = db.createPlayer({name:"連動 非公開",team:"検証クラブ"},{historicalRosterPrivate:true});
+  assert.equal((await get("/api/pub/players/"+pp.pidOf(privatePlayer.id))).status,404);
+  assert.equal(db.deletePlayer(syncing.id).ok,true);
+  assert.equal((await get(publicPath)).status,404);
   const vw = await get("/viewer");
   assert.equal(vw.status, 200, "公開中は、申込集計モードでも名鑑の画面が開く");
   assert.ok(vw.text.includes("選手名鑑") && vw.text.includes("entry-only"), "名鑑の画面(申込集計モードでは選手データベースだけを出す)");

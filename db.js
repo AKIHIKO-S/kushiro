@@ -15642,6 +15642,19 @@ const kvStmts = {
 function kvGet(k) { const r = kvStmts.get.get(k); return r ? r.v : null; }
 function kvSet(k, v) { kvStmts.set.run(k, String(v == null ? "" : v)); }
 
+// 一括更新や別接続からの訂正も、元データの保存と同じトランザクションで名鑑へ知らせる。
+const PUBLIC_PLAYER_DATA_REVISION = "public_player_data_revision";
+for (const table of ["players", "matches", "entrants", "tournaments"]) {
+  for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+    sqlite.exec(`CREATE TRIGGER IF NOT EXISTS pub_player_revision_${table}_${action.toLowerCase()}
+      AFTER ${action} ON ${table}
+      BEGIN
+        INSERT INTO app_kv (k,v) VALUES ('${PUBLIC_PLAYER_DATA_REVISION}', lower(hex(randomblob(16))))
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v;
+      END;`);
+  }
+}
+
 // ─── DB スナップショット (試合中の自動バックアップ + 手動保存/復元) ───────────
 const SNAP_KEEP = parseInt(process.env.SNAPSHOT_KEEP) || 40;
 

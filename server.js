@@ -1318,8 +1318,8 @@ function pubGate(req, res, next) {
 }
 function pubHeaders(req, res, next) {
   res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
-  // 運営の確認用に見せている間(未公開)は、共有キャッシュに残さない
-  res.setHeader("Cache-Control", req.pubPreview ? "private, no-store" : "public, max-age=30");
+  // 名鑑の最新情報と公開状態を毎回サーバーで確認する。
+  res.setHeader("Cache-Control", req.pubPreview ? "private, no-store" : "no-store");
   if (req.pubPreview) res.setHeader("X-Pub-Preview", "1");   // ページ側で「非公開(確認用)」の帯を出す
   next();
 }
