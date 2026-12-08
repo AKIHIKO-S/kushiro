@@ -414,7 +414,7 @@
       $("evidence").value=c.source;
       $("entrySection").scrollIntoView({block:"start"});$("candidateWinner").focus({preventScroll:true});
     }
-    function render() {
+    function render(identityFeedback = "") {
       $("tournamentTitle").textContent = `${ledger.tournament.name} / ${ledger.event_label || ledger.event}`;
       batchView.setLedger(ledger);
       for (const option of $("round").options) if(option.value) option.textContent=roundLabel(option.value);
@@ -486,7 +486,7 @@
       fillSelect($("winner"),ledger.slots.filter(s=>s.result!=="欠場・取消"),"勝者を選択");
       fillSelect($("identitySlot"),ledger.slots.filter(s=>s.identity_pending),"未照合の枠を選択");
       refreshEntry();
-      updateIdentityFields();
+      updateIdentityFields("",identityFeedback);
       renderHistory();
     }
     function renderHistory() {
@@ -527,6 +527,8 @@
         return;
       }
       data.bulk_identity.number=number;
+      const anchor=trigger.closest("#identityForm") ? $("identitySlot") : null;
+      const position={anchor,top:anchor?.getBoundingClientRect().top,x:window.scrollX,y:window.scrollY};
       const version=++bulkVersion, dialog=$("bulkIdentityDialog");
       bulkPreview=null;
       $("bulkIdentityCommit").disabled=true;
@@ -548,7 +550,7 @@
           $("bulkIdentityEvents").append(li);
         }
         $("bulkIdentityHold").hidden=!result.events.some(r=>r.skipped);
-        bulkPreview={url,data,result};
+        bulkPreview={url,data,result,position};
         $("bulkIdentityCommit").disabled=!result.matches && !result.slots;
       } catch(err){if(version===bulkVersion && dialog.open)$("bulkIdentityStatus").textContent=err.message;}
     }
@@ -563,9 +565,18 @@
         ledger=result.ledger;notifyHistoryChanged();
         if(dialog.open)dialog.close();
         if($("savedReview").open)$("savedReview").close();
-        render();
-        $("batchFilter").focus();
-        message(`${result.person.name}のIDを試合 ${result.matches}件・出場枠 ${result.slots}件に反映しました。`,"ok");
+        const feedback=`${result.person.name}のIDを試合 ${result.matches}件・出場枠 ${result.slots}件に反映しました。`;
+        const {anchor,top,x,y}=preview.position;
+        if(anchor) {
+          // 末尾で候補欄が消えても、次の出場枠を選ぶまではスクロール範囲を縮めない。
+          const section=$("identitySection");
+          section.style.minHeight=`${Math.ceil(section.getBoundingClientRect().height)}px`;
+        }
+        render(anchor ? feedback : "");
+        if(!anchor)message(feedback,"ok");
+        (anchor || $("batchFilter")).focus({preventScroll:true});
+        // 再描画で上の一覧が縮んでも、出場枠の欄を画面内の同じ位置に保つ。
+        window.scrollTo({left:x,top:anchor ? window.scrollY+anchor.getBoundingClientRect().top-top : y,behavior:"instant"});
       } catch(err){
         if(dialog.open && bulkPreview===preview)$("bulkIdentityStatus").textContent=err.message;
       }
@@ -789,23 +800,29 @@
       $("partnerNumber").required=pair && !$("createPartner").checked;
       $("partnerNumber").disabled=!pair || $("createPartner").checked;
     }
-    async function updateIdentityFields(retryRole="") {
+    async function updateIdentityFields(retryRole="",feedback="") {
+      if(!feedback)$("identitySection").style.removeProperty("min-height");
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       const pair=!!slot?.partner_name;
+      const keepDraft=!!feedback && !!slot;
       $("partnerField").classList.toggle("hidden",!pair);
       $("bulkSlotActions").classList.toggle("hidden",!slot);
       $("bulkPartner").hidden=!pair;
       for(const id of ["createFirst","createPartner"]) {
-        if(!retryRole || id===(retryRole==="partner"?"createPartner":"createFirst")) $(id).checked=false;
-        if(!retryRole)$(id+"Field").classList.add("hidden");
+        if(!keepDraft && (!retryRole || id===(retryRole==="partner"?"createPartner":"createFirst"))) $(id).checked=false;
+        if(!keepDraft && !retryRole)$(id+"Field").classList.add("hidden");
       }
       syncIdentityNumbers();
-      if(!retryRole)for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
+      if(!keepDraft && !retryRole)for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
       const turn=++lookupVersion;
       $("identitySubmit").disabled=true;
-      for(const id of ["firstNumber","partnerNumber"]) $(id).readOnly=false;
+      if(!keepDraft)for(const id of ["firstNumber","partnerNumber"]) $(id).readOnly=false;
+      if(feedback) {
+        if(!slot)clearIdentityFields();
+        message(feedback,"ok","identityMessage");
+      }
       if(!slot)return;
-      message("候補を確認中です","","identityMessage");
+      if(!feedback)message("候補を確認中です","","identityMessage");
       try {
         const query=new URLSearchParams({event,slot:slot.slot});
         const out=await request(`${base}/identity-candidates?${query}`);
@@ -815,7 +832,7 @@
           input.readOnly=!!number;
           if(number)input.value=number;
           fillIdentityChoices(select,rows,caption);
-          if(retryRole && retryRole!==role && rows.some(r=>r.number===input.value))select.value=input.value;
+          if((keepDraft || (retryRole && retryRole!==role)) && rows.some(r=>r.number===input.value))select.value=input.value;
           $(role+"ChoicesField").classList.toggle("hidden",!!number || !rows.length);
         };
         fill("first",out.first,out.first_number,"候補を選択");
@@ -826,10 +843,10 @@
           if(hide)$(create).checked=false;
         }
         syncIdentityNumbers();
-        message(retryRole ? "既存の選手候補が見つかりました。表示された候補から選んで照合してください。" :
+        if(!feedback)message(retryRole ? "既存の選手候補が見つかりました。表示された候補から選んで照合してください。" :
           out.first.length || out.partner.length ? "" : "候補がいない場合は、選手IDを指定するか新規登録を選択してください。","","identityMessage");
         if(retryRole)($(retryRole+"ChoicesField").classList.contains("hidden")?$(retryRole+"Number"):$(retryRole+"Choices")).focus();
-      } catch(err) {if(turn===lookupVersion)message(err.message,"error","identityMessage");}
+      } catch(err) {if(turn===lookupVersion)message(feedback ? feedback+" 候補を更新できませんでした。"+err.message : err.message,"error","identityMessage");}
       finally {if(turn===lookupVersion)$("identitySubmit").disabled=false;}
     }
     $("createFirst").onchange=$("createPartner").onchange=syncIdentityNumbers;
