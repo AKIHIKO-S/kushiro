@@ -688,8 +688,16 @@
             fillIdentityChoices(choose,p.candidates,"候補から選ぶ");
             const change=Object.assign(node("input"),{type:"checkbox"});
             const create=Object.assign(node("input"),{type:"checkbox"});
-            const createField=node("label","");createField.className="create-player";createField.hidden=!p.can_create;
-            createField.append(create,"原本の氏名で新規登録（非公開）");
+            const createField=node("label","");createField.className="create-player";
+            const createLabel=node("span","");
+            createField.append(create,createLabel);
+            const registration={review:"", update(person){
+              this.review=person.candidate_review || "";
+              createField.hidden=!person.can_create;
+              createLabel.textContent=this.review
+                ? "候補を確認し、別人として新規登録（非公開）" : "原本の氏名・所属で新規登録（非公開）";
+            }};
+            registration.update(p);
             const registerTeam=node("select"), sourceTeams=[...new Set(p.team.split(" / ").map(v=>v.trim()).filter(Boolean))];
             const teamPick=field("登録する選手の当時の所属",registerTeam);teamPick.hidden=true;
             registerTeam.append(new Option("所属を選ぶ",""));
@@ -717,7 +725,7 @@
               bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
               controls.append(bulk);
             }
-            return {number,originalNumber:p.number,change,team,create,registerTeam,createField,choose,allow};
+            return {number,originalNumber:p.number,change,team,create,registerTeam,registration,choose,allow};
           });
           slotChoice.onchange=()=>{
             const selected=info.slots.find(s=>String(s.slot)===slotChoice.value);
@@ -766,10 +774,11 @@
         try {
           const info=await request(review.url+"?"+new URLSearchParams({event}));
           if(savedReviewRequest!==review || !$("savedReview").open)return;
-          const f=review.fields[err.side]?.[err.index], candidates=info.sides[err.side]?.[err.index]?.candidates;
-          if(f && candidates?.length) {
-            f.create.checked=false;f.createField.hidden=true;
-            fillIdentityChoices(f.choose,candidates,"候補から選ぶ");f.allow();f.choose.focus();
+          const f=review.fields[err.side]?.[err.index], person=info.sides[err.side]?.[err.index];
+          if(f && person) {
+            f.create.checked=false;f.registration.update(person);
+            fillIdentityChoices(f.choose,person.candidates,"候補から選ぶ");f.allow();
+            (person.candidates.length ? f.choose : f.number).focus();
           }
         } catch (e) { err=e; }
       }
@@ -796,7 +805,8 @@
         if(slot) data.slots[side]=Number(slot);
         else data.sides[side]=review.fields[side].map(f=>({
           number:f.change.checked || f.number.value!==f.originalNumber ? f.number.value.trim() : "",
-          replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value
+          replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value,
+          candidate_review:f.create.checked ? f.registration.review : ""
         }));
       }
       const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;

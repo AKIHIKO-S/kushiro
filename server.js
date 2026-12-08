@@ -2462,16 +2462,18 @@ app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, require
 });
 app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner,(req,res)=>{
   res.set("Cache-Control","no-store");
-  const result=historicalReviewStore().getMatchReview(req.params.id,String(req.query.event || ""),req.params.matchId);
+  const event=String(req.query.event || "");
+  const result=historicalReviewStore().getMatchReview(req.params.id,event,req.params.matchId);
   if (!result.error) {
     const registration=db.historicalPlayerRegistration();
-    for (const [p,partner] of Object.values(result.sides)) if (p) {
+    for (const [side,[p,partner]] of Object.entries(result.sides)) if (p) {
       const candidates=db.historicalIdentityCandidates({name:p.name,partner_name:partner?.name});
       p.candidates=candidates.first;
       if (partner) partner.candidates=candidates.partner;
-      for(const person of [p,partner].filter(Boolean)) {
-        person.can_create=!result.bulk_only && !person.id && !person.candidates.length && result.review_state!=="recheck" &&
-          !registration.validate(person.name,"").error;
+      for(const [index,person] of [p,partner].entries()) if (person) {
+        const option=registration.matchOption(req.params.id,event,req.params.matchId,side,index,person,person.candidates);
+        person.can_create=!result.bulk_only && result.review_state!=="recheck" && option.allowed;
+        person.candidate_review=person.can_create ? option.review : "";
       }
     }
   }

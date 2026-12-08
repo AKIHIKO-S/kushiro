@@ -226,6 +226,57 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
     assert.strictEqual((await fetch(url)).status,401);
     assert.strictEqual((await fetch(url,{method:"POST",headers:adm,body:"{}"})).status,404);
   }
+  const reviewEvent="登録済み試合の新規発番検証";
+  const reviewMatch="synthetic-match-review";
+  const sql=new (require("better-sqlite3"))(env.DB_PATH);
+  try {
+    sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,
+      winner_id,winner_name,winner_team,loser_name,loser_team,winner_sets,loser_sets)
+      VALUES(?,?,?,'1回戦',1,'completed','historical_pdf',?,?,? ,?,?,3,1)`)
+      .run(reviewMatch,c.id,reviewEvent,all[0].id,all[0].name,"架空西",all[1].name,"架空東");
+    const reviewURL=ledgerURL+"/matches/"+reviewMatch+"/review";
+    const reviewQuery=reviewURL+"?"+new URLSearchParams({event:reviewEvent});
+    assert.ok([401,403].includes((await fetch(reviewQuery,{headers:adm})).status));
+    const getReview=()=>fetch(reviewQuery,{headers:own}).then(r=>r.json());
+    const postReview=(data)=>fetch(reviewURL,{method:"POST",headers:historyHeaders,body:JSON.stringify(data)}).then(r=>r.json());
+    const review=await getReview();
+    assert.equal(review.sides.winner[0].can_create,false);
+    const loser=review.sides.loser[0];
+    assert.equal(loser.can_create,true);
+    assert.ok(loser.candidates.some(p=>p.number===all[1].player_no));
+    assert.match(loser.candidate_review,/^[a-f0-9]{64}$/);
+    const input={event:reviewEvent,winner_side:"winner"};
+    const existing=await postReview({...input,sides:{loser:[{number:all[1].player_no}]},preview:true});
+    assert.equal(existing.loser_players[0].id,all[1].id);
+    const create=(candidate_review,extra)=>postReview({...input,sides:{loser:[{create:true,candidate_review}]},...extra});
+    assert.equal((await create("",{preview:true})).code,"historical_identity_candidate");
+    const first=await create(loser.candidate_review,{preview:true});
+    assert.equal(first.loser_players[0].new_profile.team,"架空東");
+    assert.equal(sql.prepare("SELECT loser_id FROM matches WHERE id=?").get(reviewMatch).loser_id,null);
+    const additional=await fetch(BASE+"/api/players",{
+      method:"POST",headers:adm,body:JSON.stringify({name:all[1].name,team:"別の架空所属"})
+    }).then(r=>r.json());
+    assert.ok(additional.id);
+    const stale=await create(loser.candidate_review,{token:first.token,attested:true});
+    assert.equal(stale.code,"historical_identity_candidate");
+    assert.equal(stale.side,"loser");
+    assert.equal(stale.index,0);
+    const refresh=(await getReview()).sides.loser[0].candidate_review;
+    assert.notEqual(refresh,loser.candidate_review);
+    const latest=await create(refresh,{preview:true});
+    const linked=await create(refresh,{token:latest.token,attested:true});
+    const created=linked.created_players[0];
+    const player=sql.prepare("SELECT id,player_no,team,historical_roster_private FROM players WHERE player_no=?").get(created.number);
+    assert.match(player.player_no,/^\d{6}$/);
+    assert.notEqual(player.id,all[1].id);
+    assert.equal(player.team,"架空東");
+    assert.equal(player.historical_roster_private,1);
+    const result=sql.prepare("SELECT winner_id,loser_id,winner_sets,loser_sets,public_player_history FROM matches WHERE id=?").get(reviewMatch);
+    assert.deepStrictEqual(result,{winner_id:all[0].id,loser_id:player.id,winner_sets:3,loser_sets:1,public_player_history:0});
+    assert.ok((await create(refresh,{token:latest.token,attested:true})).error,"同じ内容を再送しても新規登録しない");
+  } finally {
+    sql.close();
+  }
   const batchEvent = "まとめ入力の権限検証";
   assert.equal((await fetch(ledgerURL+"/roster",{method:"POST",headers:historyHeaders,body:JSON.stringify({
     event:batchEvent,roster:all.map((p,i)=>({slot:i+1,name:p.name,team:"",player_id:p.id})),

@@ -437,7 +437,12 @@ function createHistoricalReviewStore(dbPath, connection) {
             const teams=[...new Set(old.team.split(" / ").map(s=>s.trim()).filter(Boolean))];
             const team=teams.length>1 ? String(field.new_team || "") : teams[0] || "";
             if (teams.length>1 && !teams.includes(team)) return error("候補から当時の所属を選んでください");
-            const check=newPlayer.validate(old.name,team);
+            const review=field.candidate_review;
+            if (review && review!==newPlayer.matchOption(tid,event,id,side,index,old).review) {
+              return {error:"原本の対戦者または選手候補が変わりました。候補をもう一度確認してください",
+                code:"historical_identity_candidate",side,index};
+            }
+            const check=newPlayer.validate(old.name,team,{candidatesReviewed:!!review});
             if (check.error) return {...check,side,index};
             if (additions.some(p=>p.new_profile.key===check.key)) return error("同じ氏名を複数の位置に新規登録できません");
             const plannedPerson={...old,id:`new:${side}:${index}`,new_profile:check};

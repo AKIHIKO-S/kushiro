@@ -12970,17 +12970,22 @@ function historicalRegistrationProfile(rawName, team) {
   return {name,key,team};
 }
 
+function historicalRegistrationOption(context,name,team,id,candidates) {
+  const allowed = !id && !historicalRegistrationProfile(name,team).error;
+  const rows = [...candidates].sort((a,b)=>a.number.localeCompare(b.number));
+  // 候補や原本が変わったら、別人として登録する前に確認をやり直す。
+  const review = allowed && rows.length ? crypto.createHash("sha256").update(JSON.stringify(
+    [...context,name,team,rows])).digest("hex") : "";
+  return {allowed,review};
+}
+
 function historicalSlotRegistrationOptions(slot) {
   const candidates = historicalIdentityCandidates(slot);
   const registration = {};
   for (const [role,name,team,id] of [["first",slot.name,slot.team,slot.player_id],
     ["partner",slot.partner_name,slot.partner_team,slot.partner_player_id]]) {
-    const allowed = !id && !historicalRegistrationProfile(name,team).error;
-    const rows = [...candidates[role]].sort((a,b)=>a.number.localeCompare(b.number));
-    // 候補や原本が確認後に変わった場合は、別人として登録する前にもう一度確認する。
-    const review = allowed && rows.length ? crypto.createHash("sha256").update(JSON.stringify(
-      [slot.tournament_id,slot.event,slot.slot,role,name,team,rows])).digest("hex") : "";
-    registration[role] = {allowed,review};
+    registration[role] = historicalRegistrationOption([slot.tournament_id,slot.event,slot.slot,role],
+      name,team,id,candidates[role]);
   }
   return {...candidates,registration};
 }
@@ -12988,6 +12993,10 @@ function historicalSlotRegistrationOptions(slot) {
 function historicalPlayerRegistration() {
   let pool, merged;
   return {
+    matchOption(tid,event,matchId,side,index,person,candidates=historicalIdentityCandidates({name:person.name}).first) {
+      return historicalRegistrationOption(["match",tid,event,matchId,side,index],
+        person.name,person.team,person.id,candidates);
+    },
     validate(rawName,team,{candidatesReviewed=false}={}) {
       const profile=historicalRegistrationProfile(rawName,team);
       if (profile.error || candidatesReviewed) return profile;
