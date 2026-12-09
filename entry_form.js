@@ -856,6 +856,7 @@ function buildEntryFormHTML(tournament, events, opts) {
     font-family: var(--mincho);
     font-size: 21px; color: var(--green); margin-bottom: 12px; text-align: center;
   }
+  #ttPendingSummary pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }
   .success-card .summary-text {
     background: #fff; padding: 16px;
     border-radius: 9px; font-size: 12.5px; line-height: 1.8;

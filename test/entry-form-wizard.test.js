@@ -37,6 +37,8 @@ test("③④⑤ 送信前の確認画面は従来どおり出す。送信成功�
     "通常送信は確認画面を通り、送信済み内容の受付確認・同内容再送は確認済みの内容を使う");
   assert.match(open, /classList\.add\("wz-done"\)/);
   assert.match(open, /body\.one\.wz-done \{ padding-bottom: 0; \}/);
+  assert.match(open, /#ttPendingSummary pre \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/,
+    "設定変更で残す元の回答も、長文が横にはみ出さない");
 });
 
 test("⑥ 文字・入力欄・ボタンの大きさ", () => {
