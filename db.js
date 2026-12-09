@@ -1090,6 +1090,26 @@ sqlite.transaction(() => {
   }));
 }).immediate();
 
+// 旧版の送信時刻なし記録は「未使用」と扱わない。送信日時は捏造せず、移行時点から
+// 24時間だけ不明分を予約する。同じ履歴IDは再起動しても予約し直さない。
+sqlite.transaction(() => {
+  const now = Date.now();
+  const unknown = sqlite.prepare(`SELECT 'entry:'||submission_id||':'||recipient AS id
+    FROM entry_mail_jobs WHERE state='sent' AND (COALESCE(sent_at,0)<=0 OR sent_at>?)
+    UNION ALL SELECT 'change:'||id||':applicant' FROM entry_change_mail_jobs
+      WHERE applicant_sent=1 AND (COALESCE(applicant_sent_at,0)<=0 OR applicant_sent_at>?)
+    UNION ALL SELECT 'change:'||id||':admin' FROM entry_change_mail_jobs
+      WHERE admin_sent=1 AND (COALESCE(admin_sent_at,0)<=0 OR admin_sent_at>?)`).all(now,now,now);
+  const insert = sqlite.prepare("INSERT OR IGNORE INTO bulk_mail_quota(id,consumed_at,state) VALUES (?,?,'reserved')");
+  let reserved = 0;
+  for (const row of unknown) reserved += insert.run(row.id,now).changes;
+  const marker = "bulk_mail_quota_unknown_reserve_v1";
+  if (reserved || !sqlite.prepare("SELECT 1 FROM app_kv WHERE k=?").get(marker)) {
+    sqlite.prepare("INSERT INTO app_kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+      .run(marker,JSON.stringify({at:now,reserved,unknown:unknown.length}));
+  }
+}).immediate();
+
 // ── 追加インデックス (#23) ──────────────────────────────
 // matches には tournament_id/winner_id/loser_id の索引は既にあるが、status の索引が無く、
 // 公開試合検索(searchMatches: WHERE status='completed' + 任意で tournament_id) が status で

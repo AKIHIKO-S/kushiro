@@ -341,7 +341,7 @@ test("保存直後終了しても受付・変更outboxを再起動回収し、qu
   assert.equal(recovered.quota.ok, false);
 });
 
-test("初回migrationだけ既知24h送信をseedし、既存quotaと重複せず時刻不明を記録する", t => {
+test("既知24h送信をseedし、時刻不明も予約するが、再起動で重複・期限延長しない", t => {
   const run = disk(t), now = Date.now();
   run(`const db=require('./db');const Database=require('better-sqlite3'),raw=new Database(process.env.DB_PATH);
     const t=db.createTournament({name:'合成移行',date:'2099-05-01'});
@@ -354,15 +354,48 @@ test("初回migrationだけ既知24h送信をseedし、既存quotaと重複せ�
     raw.exec("DELETE FROM app_kv WHERE k='bulk_mail_quota_seed_v1'");console.log('{}');`);
   const inspect = `const db=require('./db'),raw=new(require('better-sqlite3'))(process.env.DB_PATH);
     console.log(JSON.stringify({n:raw.prepare("SELECT COUNT(*) AS n FROM bulk_mail_quota").get().n,
-      marker:JSON.parse(db.kvGet('bulk_mail_quota_seed_v1')),hold:db.kvGet('mail_bulk_restore_hold_until'),quota:db.reserveBulkMailQuota(3,${now})}));`;
+      marker:JSON.parse(db.kvGet('bulk_mail_quota_seed_v1')),
+      unknown:JSON.parse(db.kvGet('bulk_mail_quota_unknown_reserve_v1')),
+      reserved:raw.prepare("SELECT id,consumed_at,state FROM bulk_mail_quota WHERE id LIKE 'entry:%:admin'").all(),
+      hold:db.kvGet('mail_bulk_restore_hold_until'),quota:db.reserveBulkMailQuota(3,${now})}));`;
   const seeded = run(inspect);
-  assert.equal(seeded.n, 3);
+  assert.equal(seeded.n, 4);
   assert.equal(seeded.marker.seeded, 1);
   assert.equal(seeded.marker.already_counted, 1);
   assert.equal(seeded.marker.unknown, 1);
+  assert.equal(seeded.unknown.reserved, 1);
+  assert.equal(seeded.reserved[0].state, "reserved");
+  assert.ok(seeded.reserved[0].consumed_at >= now);
   assert.equal(seeded.quota.ok, false);
   assert.equal(seeded.hold, null);
   const restarted = run(inspect);
-  assert.equal(restarted.n, 3);
+  assert.equal(restarted.n, 4);
   assert.deepEqual(restarted.marker, seeded.marker);
+  assert.deepEqual(restarted.unknown, seeded.unknown);
+  assert.deepEqual(restarted.reserved, seeded.reserved);
+  const expired = run(`const db=require('./db'),raw=new(require('better-sqlite3'))(process.env.DB_PATH);
+    const last=raw.prepare('SELECT MAX(consumed_at) AS at FROM bulk_mail_quota').get().at;
+    console.log(JSON.stringify(db.reserveBulkMailQuota(3,last+86400000)));`);
+  assert.equal(expired.ok, true);
+});
+
+test("既に既知分を移行済みのDBでも、時刻不明分だけを追加予約して原履歴を変えない", t => {
+  const run = disk(t);
+  const original = run(`const db=require('./db'),raw=new(require('better-sqlite3'))(process.env.DB_PATH);
+    const t=db.createTournament({name:'合成追加移行',date:'2099-05-01'});
+    db.createTeamEntry(t.id,${JSON.stringify(form())},'unknown-existing',{allow_closed:true,queue_mail:true});
+    raw.exec("UPDATE entry_mail_jobs SET state='sent',sent_at=0 WHERE recipient='admin'");
+    raw.exec("DELETE FROM app_kv WHERE k='bulk_mail_quota_unknown_reserve_v1'");
+    console.log(JSON.stringify({marker:db.kvGet('bulk_mail_quota_seed_v1')}));`);
+  const inspect = `const db=require('./db'),raw=new(require('better-sqlite3'))(process.env.DB_PATH);
+    console.log(JSON.stringify({marker:db.kvGet('bulk_mail_quota_seed_v1'),
+      reserved:raw.prepare("SELECT * FROM bulk_mail_quota WHERE state='reserved'").all(),
+      source:raw.prepare("SELECT sent_at FROM entry_mail_jobs WHERE recipient='admin'").get(),
+      quota:db.reserveBulkMailQuota(1)}));`;
+  const corrected = run(inspect);
+  assert.equal(corrected.marker, original.marker);
+  assert.equal(corrected.reserved.length, 1);
+  assert.equal(corrected.source.sent_at, 0);
+  assert.equal(corrected.quota.ok, false);
+  assert.deepEqual(run(inspect).reserved, corrected.reserved);
 });
