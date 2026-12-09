@@ -11403,6 +11403,25 @@ function _deskLabel(e) {
   if (e.is_doubles && e.partner_name) return `${normalizeName(e.name)}・${normalizeName(e.partner_name)}`;
   return e.display_name || normalizeName(e.name || "");
 }
+function _deskPeople(e, members, teamEntry) {
+  if (teamEntry) {
+    const saved = _parseObj(e.extra_json).members;
+    const details = Array.isArray(saved) ? saved : [];
+    // 団体のメンバー名と詳細が古い申込でずれていても、別の人の所属を表示しない。
+    const key = name => normalizeName(name).replace(/\s+/g, "");
+    return members.map((name, i) => {
+      const same = person => person && key(person.name) === key(name);
+      const matches = details.filter(same);
+      const person = same(details[i]) ? details[i] : matches.length === 1 ? matches[0] : null;
+      return { name, team: person?.team || "", kana: person?.furigana || "" };
+    });
+  }
+  const people = [{ name: e.name || "", team: e.team || "", kana: e.furigana || "" }];
+  if (e.is_doubles && e.partner_name) {
+    people.push({ name: e.partner_name, team: e.partner_team || "", kana: e.partner_furigana || "" });
+  }
+  return people;
+}
 function getEntryDeskList() {
   const ts = sqlite.prepare(`SELECT * FROM tournaments`).all();
   const cnt = sqlite.prepare(`SELECT e.tournament_id AS tid, COUNT(*) AS n, COUNT(DISTINCT s.id) AS subs
@@ -11512,15 +11531,18 @@ function getEntryDesk(tournamentId) {
       route, received_at: s.created_at || "", entries: live.length,
       cancelled: list.filter(e => ["cancelled", "rejected"].includes(e.status || "")).length,
       by_event: byEvent,
-      players: list.filter(e => !["rejected"].includes(e.status || "")).map(e => ({
-        entrant_id: e.id, event: e.event, label: _deskLabel(e),
-        kind: isTeamEntrant(e) ? "team" : (e.is_doubles && e.partner_name ? "doubles" : "singles"),
-        team_label: isTeamEntrant(e) ? String(e.display_name || e.name || e.team || "") : "",
-        members: isTeamEntrant(e) ? entrantMembers(e) : [],
-        kana: e.is_doubles && e.partner_name ? [e.furigana || "", e.partner_furigana || ""].filter(Boolean).join("・") : (e.furigana || ""),
-        zendo: _deskZendo(e),
-        pair_wish: _isPairWish(e),
-        status: e.status || "confirmed" })),
+      players: list.filter(e => e.status !== "rejected").map(e => {
+        const teamEntry = isTeamEntrant(e);
+        const members = teamEntry ? entrantMembers(e) : [];
+        return {
+          entrant_id: e.id, event: e.event, label: _deskLabel(e),
+          kind: teamEntry ? "team" : (e.is_doubles && e.partner_name ? "doubles" : "singles"),
+          team_label: teamEntry ? String(e.display_name || e.name || e.team || "") : "",
+          members, people: _deskPeople(e, members, teamEntry),
+          kana: e.is_doubles && e.partner_name ? [e.furigana || "", e.partner_furigana || ""].filter(Boolean).join("・") : (e.furigana || ""),
+          zendo: _deskZendo(e), pair_wish: _isPairWish(e), status: e.status || "confirmed",
+        };
+      }),
       issues, mail: mail.map(({ recipient, state, created_at, applicant_sent, admin_sent }) => ({ recipient, state, created_at, applicant_sent, admin_sent })),
     };
   }).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));

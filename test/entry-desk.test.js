@@ -44,8 +44,8 @@ test("団体ごとの種目別の数・合計・重複の疑い・連絡先を�
   const t = tournament("受付台帳検証大会", true, "2099-11-20");
   const a = apply(t, "架空クラブ", [
     { event: "一般男子シングルス", type: "singles", name: "架空 太郎", furigana: "かくう たろう", team: "架空クラブ" },
-    { event: "一般男子シングルス", type: "singles", name: "架空 次郎", furigana: "かくう じろう", team: "架空クラブ" },
-    { event: "男子ダブルス", type: "doubles", name1: "架空 三郎", name2: "架空 四郎", team1: "架空クラブ", team2: "架空クラブ" },
+    { event: "一般男子シングルス", type: "singles", name: "架空 次郎", furigana: "かくう じろう", team: "架空学園" },
+    { event: "男子ダブルス", type: "doubles", name1: "架空 三郎", name2: "架空 四郎", team1: "架空卓球部", team2: "架空第2クラブ" },
   ]);
   apply(t, "見本中学校", [
     { event: "一般男子シングルス", type: "singles", name: "架空 太郎", furigana: "かくう たろう", team: "見本中学校" },
@@ -63,7 +63,12 @@ test("団体ごとの種目別の数・合計・重複の疑い・連絡先を�
   const rowA = d.rows.find(r => r.submission_id === a);
   assert.strictEqual(rowA.entries, 3);
   assert.deepStrictEqual(rowA.by_event, { "一般男子シングルス": 2, "男子ダブルス": 1 });
-  assert.ok(rowA.players.some(p => p.label === "架空 三郎・架空 四郎"), "ダブルスは2人を並べる");
+  const single = rowA.players.find(p => p.label === "架空 次郎");
+  assert.deepStrictEqual(single.people, [{ name: "架空 次郎", team: "架空学園", kana: "かくう じろう" }]);
+  const pair = rowA.players.find(p => p.label === "架空 三郎・架空 四郎");
+  assert.deepStrictEqual(pair.people.map(({ name, team }) => [name, team]), [
+    ["架空 三郎", "架空卓球部"], ["架空 四郎", "架空第2クラブ"],
+  ]);
 
   // ③ 重複の疑いは両方の団体に1件ずつ
   d.rows.forEach(r => {

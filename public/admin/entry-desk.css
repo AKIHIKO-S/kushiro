@@ -273,7 +273,10 @@ html.desk-on .ed-backbar { display: none; }
   border-top: 2px solid var(--st-ink); font-size: 16px; font-weight: 700; line-height: 1.4; }
 .ed-group__h span { font-size: 15px; color: var(--st-navy); }
 .ed-group .ed-plist { margin: 0; border-top: 0; }
-.ed-members { margin-top: 2px; line-height: 1.6; color: var(--st-ink); }
+.ed-person__line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; overflow-wrap: anywhere; }
+.ed-person__team { min-width: 0; font-size: 14px; font-weight: 600; color: var(--st-navy); }
+.ed-person__team.is-unknown { color: var(--st-mute); }
+.ed-person + .ed-person, .ed-plist li > small + .ed-person, .ed-person__status { margin-top: 5px; }
 
 /* パネルを開いている間は左の幅が狭いので、ヘッダーを折り返して重ならないようにする(PC) */
 @media (min-width: 960px) {

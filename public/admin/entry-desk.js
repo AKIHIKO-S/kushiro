@@ -907,6 +907,23 @@
 
   // 出場者を種目ごとにまとめる。見出しは「種目名」と人数(個人=名・ダブルス=組・団体=チーム)。
   // 団体戦はチーム名と人数を見出し直下に置き、メンバーを続ける。種目の並びは要項の順。
+  function groupPlayers(entry, teamEntry) {
+    const people = entry.people || (teamEntry ? (entry.members || []).map(name => ({ name }))
+      : [{ name: entry.label, kana: entry.kana }]);
+    const summary = [entry.pair_wish ? "ペア希望" : "",
+      !teamEntry && S.data.tournament.zendo_enabled ? "全道出場 " + (entry.zendo || "未回答") : "",
+      entry.status === "cancelled" ? "取り消し済み" : "", entry.status === "pending" ? "承認待ち" : ""].filter(Boolean).join("・");
+    return [
+      teamEntry ? [h("b", {}, entry.team_label || entry.label), people.length ? h("small", {}, people.length + "名") : null] : null,
+      people.map(person => h("div", { class: "ed-person" },
+        h("div", { class: "ed-person__line" },
+          h("b", {}, person.name || "氏名未記入"),
+          h("span", { class: "ed-person__team" + (person.team ? "" : " is-unknown") },
+            person.team ? "所属 " + person.team : "所属未記入")),
+        person.kana || !teamEntry ? h("small", {}, person.kana || "ふりがな空欄") : null)),
+      summary ? h("small", { class: "ed-person__status" }, summary) : null,
+    ];
+  }
   function eventGroups(r) {
     const order = S.data.events.map(e => e.name);
     const by = new Map();
@@ -923,10 +940,7 @@
       return h("section", { class: "ed-group" },
         h("h3", { class: "ed-group__h" + gxClass(ev) }, ev, h("span", { class: "ed-num" }, live.length + unit)),
         h("ul", { class: "ed-plist" }, list.map(p => h("li", { class: p.status === "cancelled" ? "is-cancelled" : "" },
-          kind === "team"
-            ? [h("b", {}, (p.team_label || p.label)), h("small", {}, (p.members && p.members.length ? p.members.length + "名" : "") + (p.status === "cancelled" ? "・取り消し済み" : "") + (p.status === "pending" ? "・承認待ち" : "")),
-              p.members && p.members.length ? h("small", { class: "ed-members" }, p.members.join("、")) : null]
-            : [h("b", {}, p.label), h("small", {}, (p.kana ? p.kana : "ふりがな空欄") + (p.pair_wish ? "・ペア希望" : "") + (S.data.tournament.zendo_enabled ? "・全道出場 " + (p.zendo || "未回答") : "") + (p.status === "cancelled" ? "・取り消し済み" : "") + (p.status === "pending" ? "・承認待ち" : ""))]))));
+          groupPlayers(p, p.kind === "team")))));
     }));
   }
 
