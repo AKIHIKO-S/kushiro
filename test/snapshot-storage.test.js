@@ -121,12 +121,16 @@ test("テスト用自動保存先は子・孫で個別に作り、明示指定�
 test("合成DBの起動復旧・安全網・置換は保護済みのファイルを使用する", t => {
   const { root, db, dir, boot } = fixture(t);
   boot('const d=require("./db"); d.kvSet("test","ok"); d.createSnapshot("auto").catch(()=>process.exitCode=1);');
+  const recoverySnapshot = fs.readdirSync(dir).find(name => name.startsWith("auto_") && name.endsWith(".db"));
   fs.writeFileSync(db, "synthetic offline damage");
-  boot('const d=require("./db"), a=require("node:assert/strict"); a.equal(d.kvGet("test"),"ok"); a.equal(d.restoreSnapshot(d.listSnapshots()[0].name).ok,true);');
+  boot('const d=require("./db"), a=require("node:assert/strict"); a.equal(d.kvGet("test"),"ok"); a.equal(d.restoreSnapshot(d.listSnapshots()[0].name).ok,true);',
+    { KTTA_RECOVERY_SNAPSHOT: recoverySnapshot });
   assert.ok(fs.readdirSync(dir).some(f => f.startsWith("prerestore_")));
   for (const f of fs.readdirSync(dir)) assert.equal(mode(path.join(dir, f)), 0o600);
   assert.equal(mode(db), 0o600);
   const aside = fs.readdirSync(root).filter(f => f.includes(".corrupt-"));
   assert.equal(aside.length, 1);
-  assert.equal(mode(path.join(root, aside[0])), 0o600);
+  const archive = path.join(root, aside[0]);
+  assert.equal(mode(archive), 0o700);
+  for (const file of fs.readdirSync(archive)) assert.equal(mode(path.join(archive, file)), 0o600);
 });

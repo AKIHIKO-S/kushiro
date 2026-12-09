@@ -94,37 +94,60 @@ test("① 合言葉が無い・権限が緩いときは、何も送らず失敗�
   assert.deepStrictEqual(fs.readdirSync(remote), [], "何も送っていない");
 });
 
+const StandbyDatabase = require("better-sqlite3");
+const STANDBY_LATEST = "ktta-20261202-030001.db.gz";
+function standbyDatabase(file, marker) {
+  const db = new StandbyDatabase(file);
+  db.exec(`CREATE TABLE tournaments(id TEXT, name TEXT); CREATE TABLE players(id TEXT, name TEXT);
+    CREATE TABLE matches(id TEXT, tournament_id TEXT, event TEXT, winner_name TEXT, loser_name TEXT, sets_json TEXT);
+    CREATE TABLE auth_sessions(id TEXT); CREATE TABLE coach_subscriptions(id TEXT);`);
+  db.prepare("INSERT INTO tournaments(id) VALUES(?)").run(marker);
+  db.exec("INSERT INTO auth_sessions VALUES('revoked-session'); INSERT INTO coach_subscriptions VALUES('revoked-push')");
+  db.close();
+}
 function standbySetup(t) {
   const remote = path.join(t, "remote"), bin = path.join(t, "bin");
   fs.mkdirSync(bin); fs.mkdirSync(path.join(remote, "ktta-backups/db"), { recursive: true });
   fakeRclone(bin, remote);
   const mk = (name, rows) => {
     const p = path.join(t, name.replace(".gz", ""));
-    sh(`sqlite3 '${p}' "CREATE TABLE tournaments(id TEXT); ${rows.map((r) => `INSERT INTO tournaments VALUES('${r}');`).join("")}"`);
+    standbyDatabase(p, rows[0]);
     sh(`gzip -c '${p}' > '${path.join(remote, "ktta-backups/db", name)}'`);
   };
   mk("ktta-20261130-030001.db.gz", ["old"]);
   mk("ktta-20261201-030001.db.gz", ["mid"]);
   mk("ktta-20261202-030001.db.gz", ["newest"]);
   const dbf = path.join(t, "standby", "tournament.db");
-  const env = { PATH: bin + ":" + process.env.PATH, KTTA_ENV_FILE: path.join(t, "none.env"), STANDBY_DB_PATH: dbf, SERVICE_ACTIVE_CMD: "false", TMPDIR: t, OFFSITE_R2_REMOTE: "r2:ktta-backups/db/" };
+  const env = { PATH: process.env.PATH, RCLONE_CMD: path.join(bin, "rclone"), NODE_BIN: process.execPath, KTTA_ENV_FILE: path.join(t, "none.env"), STANDBY_DB_PATH: dbf, SERVICE_ACTIVE_CMD: "false", TMPDIR: t, OFFSITE_R2_REMOTE: "r2:ktta-backups/db/", APP_USER: os.userInfo().username };
   return { remote, dbf, env };
 }
 
-test("② 待機の取り込み: 最新の世代を取り込み、直前のDBを .prev に残す。既存DBは取り込み前に退避", { skip }, () => {
+test("② 待機の取り込み: 最新の世代を取り込み、WALを含む直前DBを固有の安全網に残す。ログインは復活しない", { skip }, () => {
   const t = tmp(), { dbf, env } = standbySetup(t);
-  fs.mkdirSync(path.dirname(dbf), { recursive: true }); sh(`sqlite3 '${dbf}' "CREATE TABLE tournaments(id TEXT); INSERT INTO tournaments VALUES('before');"`);
-  fs.writeFileSync(dbf + "-wal", "古いWAL");
-  const r = sh(`bash '${D}/standby-sync.sh'`, env);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "before");
+  // 別プロセスの強制終了で、確定行をWALにだけ残す(架空DBのみ)。
+  const crash = spawnSync(process.execPath, ["-e", `const D=require('better-sqlite3'),d=new D(process.argv[1]); d.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO tournaments(id) VALUES('wal-only')"); process.kill(process.pid,'SIGKILL')`, dbf], { cwd: path.join(D, "..") });
+  assert.strictEqual(crash.signal, "SIGKILL"); assert.ok(fs.statSync(dbf + "-wal").size > 0);
+  const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.strictEqual(sh(`sqlite3 '${dbf}' "SELECT id FROM tournaments"`).stdout.trim(), "newest");
-  assert.strictEqual(sh(`sqlite3 '${dbf}.prev' "SELECT id FROM tournaments"`).stdout.trim(), "before");
-  assert.ok(!fs.existsSync(dbf + "-wal"), "古いWALは消す");
+  const state = dbf + ".standby";
+  const watermark = JSON.parse(fs.readFileSync(path.join(state, "watermark.json"), "utf8"));
+  assert.strictEqual(watermark.generation, STANDBY_LATEST);
+  const safety = new StandbyDatabase(watermark.safety_backup, { readonly: true });
+  assert.deepStrictEqual(safety.prepare("SELECT id FROM tournaments ORDER BY id").pluck().all(), ["before", "wal-only"]); safety.close();
+  const installed = new StandbyDatabase(dbf, { readonly: true });
+  assert.strictEqual(installed.pragma("integrity_check", { simple: true }), "ok");
+  assert.strictEqual(installed.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name IN ('auth_sessions','coach_subscriptions')").get().n, 0); installed.close();
+  for (const file of [dbf, path.join(state, "watermark.json"), watermark.safety_backup]) assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.strictEqual(fs.statSync(state).mode & 0o777, 0o700);
+  assert.ok(!fs.existsSync(dbf + "-wal"), "取り込み前のWALを残さない");
 });
 
 test("② 安全装置: ktta が動いている・壊れたgz・整合性NG・空のR2 では、いまのDBを変えない", { skip }, () => {
   const t = tmp(), { remote, dbf, env } = standbySetup(t);
-  fs.mkdirSync(path.dirname(dbf), { recursive: true }); sh(`sqlite3 '${dbf}' "CREATE TABLE tournaments(id TEXT); INSERT INTO tournaments VALUES('keep');"`);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+  env.STANDBY_INITIAL_GENERATION = STANDBY_LATEST;
   const keep = () => sh(`sqlite3 '${dbf}' "SELECT id FROM tournaments"`).stdout.trim();
   // 動いている
   let r = sh(`bash '${D}/standby-sync.sh'`, { ...env, SERVICE_ACTIVE_CMD: "true" });
@@ -133,7 +156,7 @@ test("② 安全装置: ktta が動いている・壊れたgz・整合性NG・�
   const latest = path.join(remote, "ktta-backups/db/ktta-20261202-030001.db.gz");
   fs.writeFileSync(latest, "これはgzipではない");
   r = sh(`bash '${D}/standby-sync.sh'`, env);
-  assert.notStrictEqual(r.status, 0); assert.match(r.stdout, /壊れています/); assert.strictEqual(keep(), "keep");
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /壊れています/); assert.strictEqual(keep(), "keep");
   // 整合性NG(SQLiteでない中身をgzip)
   sh(`printf 'not a database at all' | gzip -c > '${latest}'`);
   r = sh(`bash '${D}/standby-sync.sh'`, env);
@@ -141,7 +164,7 @@ test("② 安全装置: ktta が動いている・壊れたgz・整合性NG・�
   // 大会の表が無い別物のDB
   sh(`rm -f '${t}/other.db' && sqlite3 '${t}/other.db' "CREATE TABLE x(a)" && gzip -c '${t}/other.db' > '${latest}'`);
   r = sh(`bash '${D}/standby-sync.sh'`, env);
-  assert.notStrictEqual(r.status, 0); assert.match(r.stdout, /大会の表が読めません/); assert.strictEqual(keep(), "keep");
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /KTTA|大会.*選手.*試合/); assert.strictEqual(keep(), "keep");
   // R2 が空
   fs.rmSync(path.join(remote, "ktta-backups/db"), { recursive: true }); fs.mkdirSync(path.join(remote, "ktta-backups/db"));
   r = sh(`bash '${D}/standby-sync.sh'`, env);
@@ -150,6 +173,254 @@ test("② 安全装置: ktta が動いている・壊れたgz・整合性NG・�
   const s2 = standbySetup(tmp());
   r = sh(`bash '${D}/standby-sync.sh'`, { ...s2.env, DRY_RUN: "1" });
   assert.strictEqual(r.status, 0); assert.ok(!fs.existsSync(s2.dbf), "DRY_RUNでは作らない");
+});
+
+test("② 待機の安全装置: FORCEでも稼働中は拒否し、履歴のない既存DBには世代の明示確認を求める", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+  const before = fs.readFileSync(dbf);
+  for (const extra of [{ SERVICE_ACTIVE_CMD: "true", FORCE: "1" }, {}, { STANDBY_INITIAL_GENERATION: "wrong" }, { SERVICE_ACTIVE_CMD: "exit 2" }]) {
+    const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, ...extra });
+    assert.notStrictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(fs.readFileSync(dbf).equals(before));
+  }
+});
+
+test("② 待機の世代名: 実在する日時だけを許可する", () => {
+  const { validGeneration } = require("../deploy/standby-install");
+  for (const name of ["ktta-20261202-030001.db.gz", "ktta-20240229-235959.db.gz"]) assert.ok(validGeneration(name), name);
+  for (const name of ["ktta-20260229-030001.db.gz", "ktta-20260431-030001.db.gz", "ktta-20261202-240000.db.gz", "ktta-20261202-030060.db.gz", "../ktta-20261202-030001.db.gz"])
+    assert.strictEqual(validGeneration(name), false, name);
+});
+
+test("② 待機の世代管理: 同じ世代・古い世代を拒否し、より新しい世代だけを固有の安全網付きで取り込む", { skip }, () => {
+  const t = tmp(), { remote, dbf, env } = standbySetup(t);
+  const run = () => sh(`bash '${D}/standby-sync.sh'`, env);
+  assert.strictEqual(run().status, 0);
+  const before = fs.readFileSync(dbf);
+  assert.notStrictEqual(run().status, 0, "同じ世代は再取り込みしない");
+  fs.rmSync(path.join(remote, "ktta-backups/db", STANDBY_LATEST));
+  assert.notStrictEqual(run().status, 0, "古い世代も取り込みしない");
+  assert.ok(fs.readFileSync(dbf).equals(before));
+  const next = "ktta-20261203-030001.db.gz", source = path.join(t, "next.db"); standbyDatabase(source, "next");
+  fs.writeFileSync(path.join(remote, "ktta-backups/db", next), require("node:zlib").gzipSync(fs.readFileSync(source)));
+  assert.strictEqual(run().status, 0);
+  const mark = JSON.parse(fs.readFileSync(path.join(dbf + ".standby", "watermark.json"), "utf8"));
+  assert.strictEqual(mark.generation, next); assert.ok(fs.existsSync(mark.safety_backup));
+  const safetyBefore = fs.readFileSync(mark.safety_backup);
+  fs.writeFileSync(path.join(remote, "ktta-backups/db/ktta-20261204-030001.db.gz"), require("node:zlib").gzipSync(fs.readFileSync(source)));
+  assert.strictEqual(run().status, 0);
+  const later = JSON.parse(fs.readFileSync(path.join(dbf + ".standby", "watermark.json"), "utf8"));
+  assert.notStrictEqual(mark.safety_backup, later.safety_backup);
+  assert.ok(fs.readFileSync(mark.safety_backup).equals(safetyBefore), "前回の安全網は上書きしない");
+  assert.ok(!fs.existsSync(dbf + ".prev"), "固定名の退避は作らない");
+});
+
+test("② 待機の稼働後保護: 新受付・非空WAL・ハッシュなし旧台帳・取込後の空DBは新世代でも上書きしない", { skip }, () => {
+  for (const scenario of ["new-entry", "wal", "legacy-watermark", "empty-after-install"]) {
+    const t = tmp(), { remote, dbf, env } = standbySetup(t);
+    const run = () => sh(`bash '${D}/standby-sync.sh'`, env);
+    let r = run(); assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const watermark = path.join(dbf + ".standby", "watermark.json");
+    const mark = JSON.parse(fs.readFileSync(watermark, "utf8"));
+    assert.match(mark.installed_sha256, /^[a-f0-9]{64}$/);
+    assert.strictEqual(mark.installed_sha256, require("node:crypto").createHash("sha256").update(fs.readFileSync(dbf)).digest("hex"));
+    let writer;
+    if (scenario === "new-entry" || scenario === "wal") {
+      writer = new StandbyDatabase(dbf);
+      if (scenario === "wal") writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      writer.exec("CREATE TABLE entry_submissions(id TEXT); INSERT INTO entry_submissions(id) VALUES('new-local-reception');");
+      if (scenario === "new-entry") { writer.close(); writer = null; }
+    } else if (scenario === "legacy-watermark") {
+      delete mark.installed_sha256; fs.writeFileSync(watermark, JSON.stringify(mark));
+    } else fs.truncateSync(dbf, 0);
+    const before = fs.readFileSync(dbf), markBefore = fs.readFileSync(watermark);
+    fs.copyFileSync(path.join(remote, "ktta-backups/db", STANDBY_LATEST), path.join(remote, "ktta-backups/db/ktta-20261203-030001.db.gz"));
+    try {
+      r = run(); assert.notStrictEqual(r.status, 0, scenario);
+      assert.match(r.stdout + r.stderr, scenario === "wal" ? /WAL/ : /ハッシュ|手動確認/);
+      assert.ok(fs.readFileSync(dbf).equals(before), scenario + ": 現DBを変更しない");
+      assert.ok(fs.readFileSync(watermark).equals(markBefore), scenario + ": 台帳を前進しない");
+      if (writer) assert.strictEqual(writer.prepare("SELECT id FROM entry_submissions").pluck().get(), "new-local-reception");
+      if (scenario === "new-entry") {
+        const db = new StandbyDatabase(dbf, { readonly: true });
+        assert.strictEqual(db.prepare("SELECT id FROM entry_submissions").pluck().get(), "new-local-reception"); db.close();
+      }
+    } finally { if (writer) writer.close(); }
+  }
+});
+
+test("② 待機の入力検証: 遠隔のパス・不正ファイル名とKTTAの欠損表・IDなしを拒否する", { skip }, () => {
+  const t = tmp(), { remote, dbf, env } = standbySetup(t);
+  const malicious = path.join(t, "malicious-rclone");
+  fs.writeFileSync(malicious, '#!/bin/sh\nprintf "%s\\n" "$BAD_NAME"\n', { mode: 0o700 });
+  for (const bad of ["ktta-../../outside.db.gz", "../ktta-20261202-030001.db.gz", "ktta-20261202-030001.db.gz/other", "ktta-20261399-996199.db.gz"]) {
+    const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, RCLONE_CMD: malicious, BAD_NAME: bad });
+    assert.notStrictEqual(r.status, 0, bad); assert.ok(!fs.existsSync(dbf));
+  }
+  const latest = path.join(remote, "ktta-backups/db", STANDBY_LATEST);
+  for (const ddl of ["CREATE TABLE tournaments(id);", "CREATE TABLE tournaments(id); CREATE TABLE players(id); CREATE TABLE matches(other);",
+    "CREATE TABLE tournaments(id,name); CREATE TABLE players(id,name); CREATE TABLE matches(id,tournament_id,event,winner_name,loser_name);"]) {
+    const broken = path.join(t, "incomplete-" + require("node:crypto").randomUUID() + ".db");
+    const d = new StandbyDatabase(broken); d.exec(ddl); d.close();
+    fs.writeFileSync(latest, require("node:zlib").gzipSync(fs.readFileSync(broken)));
+    const r = sh(`bash '${D}/standby-sync.sh'`, env);
+    assert.notStrictEqual(r.status, 0); assert.ok(!fs.existsSync(dbf));
+  }
+});
+
+test("② 待機の停止確認: 他接続のWAL読取中はcheckpointを押し通さずDBを保持する", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+  const writer = new StandbyDatabase(dbf); writer.pragma("journal_mode=WAL"); writer.pragma("wal_autocheckpoint=0");
+  writer.exec("INSERT INTO tournaments(id) VALUES('wal-before-reader')");
+  const reader = new StandbyDatabase(dbf, { readonly: true }); reader.exec("BEGIN"); reader.prepare("SELECT * FROM tournaments").all();
+  writer.exec("INSERT INTO tournaments(id) VALUES('wal-after-reader')");
+  try {
+    const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+    assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /使用中|locked|busy|停止状態/);
+    assert.strictEqual(writer.prepare("SELECT COUNT(*) n FROM tournaments").get().n, 3);
+    assert.ok(!fs.existsSync(path.join(dbf + ".standby", "watermark.json")));
+  } finally { reader.exec("ROLLBACK"); reader.close(); writer.close(); }
+});
+
+test("② 待機の台帳: 非公開権限でないwatermark・未完了記録があれば再取り込みを止める", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t);
+  let r = sh(`bash '${D}/standby-sync.sh'`, env); assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const dir = dbf + ".standby", mark = path.join(dir, "watermark.json"), before = fs.readFileSync(dbf);
+  fs.chmodSync(mark, 0o644);
+  r = sh(`bash '${D}/standby-sync.sh'`, env); assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /権限|専用/);
+  fs.chmodSync(mark, 0o600);
+  fs.writeFileSync(path.join(dir, "intent.json"), "{}", { mode: 0o600 });
+  r = sh(`bash '${D}/standby-sync.sh'`, env); assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /未完了/);
+  assert.ok(fs.readFileSync(dbf).equals(before));
+});
+
+test("② 待機の再確認: 取得中にkttaが起動したら差替前に止める", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t), flag = path.join(t, "running");
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+  const before = fs.readFileSync(dbf), wrapper = path.join(t, "rclone-wrapper");
+  fs.writeFileSync(wrapper, '#!/usr/bin/env bash\nif [ "$1" = copy ]; then touch "$RUN_FLAG"; fi\nexec "$REAL_RCLONE" "$@"\n', { mode: 0o700 });
+  const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, RCLONE_CMD: wrapper, REAL_RCLONE: env.RCLONE_CMD,
+    RUN_FLAG: flag, SERVICE_ACTIVE_CMD: `test -f '${flag}'`, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /動いています/);
+  assert.ok(fs.readFileSync(dbf).equals(before));
+});
+
+test("② 待機の差替失敗: rename前は元DBを保持し、差替後の台帳失敗は未完了記録で再取込みを拒否する", { skip }, () => {
+  for (const installed of [false, true]) {
+    const t = tmp(), { dbf, env } = standbySetup(t);
+    fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+    const source = path.join(t, "incoming.db"); standbyDatabase(source, "replacement");
+    const r = spawnSync(process.execPath, ["-e", `
+      const helper=require('./lib/database-restore'), original=helper.installPrepared;
+      helper.installPrepared=(src,dest,options)=>{ ${installed ? "original(src,dest,options);" : ""} throw Object.assign(new Error('synthetic-install-failure'),{installed:${installed}}); };
+      try {require('./deploy/standby-install').installStandby(process.argv[1],process.argv[2],process.argv[3]);}
+      catch(e){console.error(e.message);process.exitCode=1;}
+    `, source, dbf, STANDBY_LATEST], { cwd: path.join(D, ".."), env: { ...process.env, ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST }, encoding: "utf8" });
+    assert.strictEqual(r.status, 1); assert.match(r.stderr, /synthetic-install-failure/);
+    const current = new StandbyDatabase(dbf, { readonly: true });
+    assert.strictEqual(current.prepare("SELECT id FROM tournaments").pluck().get(), installed ? "replacement" : "keep"); current.close();
+    assert.strictEqual(fs.existsSync(path.join(dbf + ".standby", "intent.json")), installed);
+    assert.ok(!fs.existsSync(path.join(dbf + ".standby", "watermark.json")));
+    if (installed) {
+      const retry = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+      assert.notStrictEqual(retry.status, 0); assert.match(retry.stdout + retry.stderr, /未完了/);
+    }
+  }
+});
+
+test("② 待機の共通排他: CLI/app用restore-lockと旧standby/lockがあれば上書きしない", { skip }, () => {
+  for (const legacy of [false, true]) {
+    const t = tmp(), { dbf, env } = standbySetup(t);
+    fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+    const before = fs.readFileSync(dbf);
+    const lock = legacy ? path.join(dbf + ".standby", "lock") : dbf + ".restore-lock";
+    if (legacy) { fs.mkdirSync(dbf + ".standby", { mode: 0o700 }); fs.writeFileSync(lock, "", { mode: 0o600 }); }
+    else fs.mkdirSync(lock, { mode: 0o700 });
+    const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+    assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /restore-lock|旧.*排他|未完了/);
+    assert.ok(fs.readFileSync(dbf).equals(before)); assert.ok(fs.existsSync(lock), "他の経路のロックは消さない");
+    if (!legacy) assert.ok(!fs.existsSync(path.join(dbf + ".standby", "lock")), "独自の置換ロックを重ねない");
+  }
+});
+
+test("② 待機の排他順序: 安全網前に取得し、rename時も接続を保持して他接続の確定を拒否する", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t), source = path.join(t, "incoming.db");
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep"); standbyDatabase(source, "replacement");
+  const r = spawnSync(process.execPath, ["-e", `
+    const assert=require('node:assert/strict'), fs=require('node:fs'), {spawnSync}=require('node:child_process');
+    const helper=require('./lib/database-restore'), checkpoint=helper.checkpointForReplace, install=helper.installPrepared;
+    let held;
+    helper.checkpointForReplace=h=>{checkpoint(h); held=h;};
+    const open=fs.openSync;
+    fs.openSync=function(file,...args){if(String(file).endsWith('.prev.db')) assert.ok(held?.open,'安全網より先に排他取得'); return open.call(fs,file,...args);};
+    helper.installPrepared=(src,dest,options)=>{
+      assert.equal(options.handle,held);assert.ok(held.open);
+      assert.ok(fs.existsSync(dest+'.restore-lock'));assert.ok(!fs.existsSync(dest+'.standby/lock'));
+      const writer=spawnSync(process.execPath,['-e',"const D=require('better-sqlite3');let d;try{d=new D(process.argv[1],{timeout:0});d.exec(\\\"INSERT INTO tournaments(id) VALUES('must-not-commit')\\\");process.exitCode=2;}catch(e){process.exitCode=e.code==='SQLITE_BUSY'?0:3;}finally{d?.close();}",dest],{cwd:process.cwd()});
+      assert.equal(writer.status,0); install(src,dest,options); assert.ok(held.open,'rename後まで保持');
+    };
+    require('./deploy/standby-install').installStandby(process.argv[1],process.argv[2],process.argv[3]);
+    assert.equal(held.open,false);assert.ok(!fs.existsSync(process.argv[2]+'.restore-lock'));
+  `, source, dbf, STANDBY_LATEST], { cwd: path.join(D, ".."), env: { ...process.env, ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST }, encoding: "utf8" });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+});
+
+test("② 待機の親所有者: root新規作成分だけを設定し、既存親不変更・設定失敗を拒否する", () => {
+  const { ensureDestinationParent } = require("../deploy/standby-install");
+  const t = tmp(), existing = path.join(t, "existing"); fs.mkdirSync(existing, { mode: 0o750 });
+  const modeBefore = fs.statSync(existing).mode, uid = process.geteuid(), gid = process.getegid();
+  const getuid = process.geteuid, chown = fs.chownSync, calls = [];
+  try {
+    process.geteuid = () => 0;
+    fs.chownSync = (file, owner, group) => { calls.push([file, owner, group]); };
+    const nested = path.join(existing, "one", "two"); ensureDestinationParent(nested, { uid, gid });
+    assert.deepStrictEqual(calls, [[path.join(existing, "one"), uid, gid], [nested, uid, gid]]);
+    assert.strictEqual(fs.statSync(existing).mode, modeBefore);
+    fs.chownSync = () => { throw Object.assign(new Error("synthetic chown denied"), { code: "EPERM" }); };
+    assert.throws(() => ensureDestinationParent(path.join(existing, "denied"), { uid, gid }), /synthetic chown denied/);
+  } finally { process.geteuid = getuid; fs.chownSync = chown; }
+});
+
+test("② 待機の展開上限: 513MBに展開されるgzipを拒否し原本・台帳を変更しない", { skip }, () => {
+  const t = tmp(), { remote, dbf, env } = standbySetup(t);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); standbyDatabase(dbf, "keep");
+  const before = fs.readFileSync(dbf), member = require("node:zlib").gzipSync(Buffer.alloc(1024 * 1024));
+  const latest = path.join(remote, "ktta-backups/db", STANDBY_LATEST);
+  fs.writeFileSync(latest, Buffer.concat(Array(513).fill(member)));
+  const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /512/);
+  assert.ok(fs.readFileSync(dbf).equals(before));
+  assert.ok(!fs.existsSync(path.join(dbf + ".standby", "watermark.json")));
+  assert.ok(!fs.readdirSync(t).some(n => n.startsWith("ktta-standby.")), "超過した一時展開ファイルは残さない");
+  assert.ok(!r.stdout.includes("[OK]"));
+});
+
+test("② 待機の圧縮元上限: 512MBを超える入力は読込み前に拒否する", async () => {
+  const t = tmp(), source = path.join(t, "oversized.gz"), output = path.join(t, "out.db");
+  fs.closeSync(fs.openSync(source, "wx", 0o600)); fs.truncateSync(source, 512 * 1024 * 1024 + 1);
+  const { expandBackup } = require("../deploy/standby-install");
+  await assert.rejects(() => expandBackup(source, output), /512/);
+  assert.ok(!fs.existsSync(output));
+});
+
+test("② 待機の空DB: 0バイトの既存DBへ正規バックアップを取り込める", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t);
+  fs.mkdirSync(path.dirname(dbf), { recursive: true }); fs.writeFileSync(dbf, "", { mode: 0o600 });
+  const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, STANDBY_INITIAL_GENERATION: STANDBY_LATEST });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const db = new StandbyDatabase(dbf, { readonly: true });
+  assert.strictEqual(db.prepare("SELECT id FROM tournaments").pluck().get(), "newest"); db.close();
+});
+
+test("② 待機の所有者変更: chown失敗を完了扱いにしない", { skip }, () => {
+  const t = tmp(), { dbf, env } = standbySetup(t), hooks = path.join(t, "shell-hooks");
+  fs.writeFileSync(hooks, "chown() { return 1; }\n", { mode: 0o600 });
+  const r = sh(`bash '${D}/standby-sync.sh'`, { ...env, BASH_ENV: hooks });
+  assert.notStrictEqual(r.status, 0); assert.match(r.stdout + r.stderr, /取込.*済|取り込.*済/);
+  assert.match(r.stdout + r.stderr, /所有者|権限/); assert.ok(!r.stdout.includes("[OK]"));
+  assert.ok(fs.existsSync(dbf), "差替済みと未差替を区別する");
 });
 
 test("③ 新サーバー構築: DRY_RUN で10手順が出て、何も作らない。引数が無ければ使い方を出す", () => {

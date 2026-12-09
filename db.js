@@ -5,6 +5,7 @@ const Database = require("better-sqlite3");
 const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
+const databaseRestore = require("./lib/database-restore");
 const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
 const { historicalRoundView } = require("./lib/historical-rounds");
 const { summarizeAppearances } = require("./lib/player-appearances");
@@ -17,6 +18,9 @@ const { participantFees } = require("./lib/participant-fees");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
 const MANUAL_TID = "__manual_records__";
+if (DB_PATH !== ":memory:" && fs.lstatSync(path.resolve(DB_PATH) + ".restore-lock", { throwIfNoEntry: false })) {
+  throw new Error("復元用の排他ロックが残っているため起動を停止しました。復元状態を確認してください: " + DB_PATH + ".restore-lock");
+}
 // 新規に指定されたDB_PATHまで「空DBの破損」と扱うと、同じスナップショット置き場の
 // 別大会を誤って復元してしまう。起動前に存在した空ファイルだけを復旧対象にする。
 const DB_FILE_EXISTED_AT_BOOT = fs.existsSync(DB_PATH);
@@ -28,75 +32,102 @@ if (!DB_FILE_EXISTED_AT_BOOT && DB_PATH !== ":memory:") {
 const snapshots = require("./lib/snapshot-storage").snapshotStorage(DB_PATH, process.env.SNAPSHOT_DIR);
 
 // ── DBの原子的差し替え + 起動時 自己修復 ──────────────────────────
-// 復元(restore)は本番DBファイルを丸ごと置き換える。直接 copyFileSync で上書きすると、
-// コピー途中の停電/OOM/強制終了で本番DBが切り詰め=破損し、しかも次回起動で開けず
-// クラッシュループ→恒久502になり得る。これを防ぐため (1)差し替えは「.incoming へコピー→
-// fsync→rename」の原子的手順、(2)起動時に開けない/破損なら安全網スナップショットから
-// 自動復旧、の2段で守る。
-// copyFileSync は元ファイルのモードも引き継ぐ。差し替え前や破損時の控えも最初から0600で作る。
+// 起動失敗時の生データはSQLiteで加工せず、本体とsidecarを同じprivateな場所へ残す。
 function copyPrivateDb(src, dest) {
-  const input = fs.openSync(src, "r");
+  const input = fs.openSync(src, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
+    const st = fs.fstatSync(input);
+    if (!st.isFile() || st.nlink !== 1) throw new Error("退避元が通常の単独ファイルではありません");
     const output = fs.openSync(dest, "wx", 0o600);
     try {
       const block = Buffer.allocUnsafe(256 * 1024);
       let n;
-      while ((n = fs.readSync(input, block, 0, block.length, null)) > 0) fs.writeFileSync(output, block.subarray(0, n));
+      while ((n = fs.readSync(input, block, 0, block.length, null)) > 0) {
+        for (let offset = 0; offset < n;) {
+          const written = fs.writeSync(output, block, offset, n - offset);
+          if (!written) throw new Error("破損DBの退避を完了できませんでした");
+          offset += written;
+        }
+      }
+      fs.fsyncSync(output);
     } finally { fs.closeSync(output); }
   } finally { fs.closeSync(input); }
 }
-function _prepareRestoreCopy(srcPath, inc) {
-  // 前回中断した作業用DBのジャーナルを、新しいコピーに適用させない。
-  for (const suffix of ["-journal", "-wal", "-shm", ""]) fs.rmSync(inc + suffix, { force: true });
-  copyPrivateDb(srcPath, inc);
-  const staged = new Database(inc, { fileMustExist: true });
-  try {
-    staged.pragma("journal_mode = DELETE");
-    staged.pragma("foreign_keys = OFF");
-    // バックアップ時点の端末認証・通知先は復活させない。元のバックアップには触れない。
-    staged.exec("DROP TABLE IF EXISTS main.auth_sessions; DROP TABLE IF EXISTS main.coach_subscriptions;");
-  } finally { staged.close(); }
-  const fd = fs.openSync(inc, "r+"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+function _snapshotCaptureTime(name) {
+  const match = String(name).match(/^(?:auto|manual|prerestore)_(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)-(\d\d)/);
+  return match ? `${match[1]}T${match[2]}:${match[3]}:${match[4]}Z` : "";
 }
-function _atomicReplaceFile(srcPath, destPath) {
-  const inc = destPath + ".incoming";
-  _prepareRestoreCopy(srcPath, inc);
-  try { fs.rmSync(destPath + "-wal", { force: true }); } catch (e) {}
-  try { fs.rmSync(destPath + "-shm", { force: true }); } catch (e) {}
-  fs.renameSync(inc, destPath);
-}
-function _dbFileIsHealthy(p) {
-  try {
-    const probe = new Database(p, { readonly: true, fileMustExist: true });
-    let integ = "";
-    try { integ = (probe.pragma("integrity_check", { simple: true }) || "").toString(); } catch (e) { integ = "error"; }
-    probe.close();
-    return integ === "ok";
-  } catch (e) { return false; }
-}
-function _recoverDbThenOpen(p, origErr) {
-  console.error("[boot] DBが開けない/破損しています: " + p + " (" + origErr.message + ") → 安全網スナップショットから自動復旧を試みます");
-  const cands = snapshots.inspect().map(({ name, file, st }) => ({ f: name, full: file, m: st.mtimeMs }));
-  // 直近の復元前状態 prerestore_* を最優先、その後は新しい順(auto_/manual_)
-  const pre = cands.filter(x => x.f.startsWith("prerestore_")).sort((a, b) => b.m - a.m);
-  const rest = cands.filter(x => !x.f.startsWith("prerestore_")).sort((a, b) => b.m - a.m);
-  for (const cand of pre.concat(rest)) {
-    if (!_dbFileIsHealthy(cand.full)) continue;   // 候補(=backup生成の単体.db, -wal無し)を readonly で検査
-    try {
-      const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      // 破損DBは消さず複製退避(rename ではなく copy。こうすると p は常に存在し続け、
-      // _atomicReplaceFile の最終 rename(原子的)まで「DB_PATH 不在」の窓が一切できない)。
-      try { copyPrivateDb(p, p + ".corrupt-" + ts); } catch (e) {}
-      _atomicReplaceFile(cand.full, p);
-      const h = new Database(p);                  // 復旧後を実際に開いて最終確認
-      const integ = (h.pragma("integrity_check", { simple: true }) || "").toString();
-      if (integ !== "ok") { try { h.close(); } catch (e) {} continue; }
-      console.error("[boot] 自動復旧に成功しました: " + cand.f + " から起動します(破損DBは .corrupt-* に退避)");
-      return h;
-    } catch (e) { /* この候補も使えなければ次へ */ }
+function _discardRestoreCopy(file) {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    try { fs.rmSync(file + suffix, { force: true }); } catch (_) {}
   }
-  console.error("[boot] 自動復旧に失敗(健全な安全網が見つかりません)。手動復旧が必要です。");
-  throw origErr;
+}
+function _preserveCorruptDb(file) {
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const dir = `${file}.corrupt-${ts}-${crypto.randomUUID()}`;
+  fs.mkdirSync(dir, { mode: 0o700 });
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    if (fs.lstatSync(file + suffix, { throwIfNoEntry: false })) {
+      copyPrivateDb(file + suffix, path.join(dir, path.basename(file) + suffix));
+    }
+  }
+  databaseRestore.syncDirectory(dir);
+  databaseRestore.syncDirectory(path.dirname(file));
+  return dir;
+}
+function _inspectBootCopy(file) {
+  const dir = fs.mkdtempSync(file + ".boot-check-");
+  const working = path.join(dir, path.basename(file));
+  try {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      if (fs.lstatSync(file + suffix, { throwIfNoEntry: false })) copyPrivateDb(file + suffix, working + suffix);
+    }
+    let probe;
+    try {
+      probe = new Database(working);
+      probe.pragma("trusted_schema = OFF");
+      const integrity = probe.pragma("integrity_check", { simple: true });
+      if (integrity !== "ok") throw new Error("integrity_check=" + integrity);
+      if (_looksEmptyButHasSnapshots(probe)) throw new Error("空DBだが安全網が存在します");
+    } catch (error) { return error; }
+    finally { if (probe?.open) probe.close(); }
+    return null;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+function _recoverDbThenOpen(p, origErr, handle) {
+  console.error("[boot] DBを安全に開けません: " + p + " (" + origErr.message + ")");
+  const candidates = snapshots.inspect().sort((a, b) =>
+    _snapshotCaptureTime(b.name).localeCompare(_snapshotCaptureTime(a.name)) || b.st.mtimeMs - a.st.mtimeMs);
+  const latest = candidates[0];
+  if (!latest) throw new Error("復旧候補がありません。手動復旧が必要です: " + origErr.message);
+  console.error("[boot] 最新候補: " + latest.name + " / 撮影日時: " + _snapshotCaptureTime(latest.name));
+  if (process.env.KTTA_RECOVERY_SNAPSHOT !== latest.name) {
+    throw new Error("未承認の巻き戻しを防ぐため起動を停止しました。手動で内容と保存日時を確認し、最新候補 "
+      + latest.name + " を KTTA_RECOVERY_SNAPSHOT に正確に指定してください");
+  }
+  const incoming = p + ".incoming-" + crypto.randomUUID();
+  let release;
+  try {
+    release = databaseRestore.acquireRestoreLock(p);
+    // closeによる変更より先に、復旧判断前の本体と3種類のsidecarを確実に保存する。
+    databaseRestore.prepareRestore(latest.file, incoming);
+    const quarantineDirectory = _preserveCorruptDb(p);
+    if (handle?.open) handle.close();
+    databaseRestore.installPrepared(incoming, p, { quarantineDirectory });
+    const restored = new Database(p);
+    try {
+      if (restored.pragma("integrity_check", { simple: true }) !== "ok") throw new Error("復旧後の整合性検査に失敗しました");
+    } catch (error) { restored.close(); throw error; }
+    console.error("[boot] 最新候補から復旧しました: " + latest.name + " (撮影日時: " + _snapshotCaptureTime(latest.name) + ")");
+    return restored;
+  } catch (error) {
+    throw new Error("最新候補からの自動復旧を中止しました。古い世代は自動選択しません。手動復旧が必要です: " + error.message);
+  } finally {
+    _discardRestoreCopy(incoming);
+    if (release) release();
+  }
 }
 
 // 空/不在DBは integrity_check=ok を通ってしまう。KTTAテーブルが無い(=空)のに健全な安全網が
@@ -106,20 +137,27 @@ function _looksEmptyButHasSnapshots(handle) {
   let hasTables = 1;   // 取得失敗時は「テーブルあり=通常起動」に倒す(誤復旧を避ける)
   try { hasTables = handle.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('tournaments','players','matches')").get().c; } catch (e) {}
   if (hasTables >= 1) return false;   // 既存DB(テーブルあり)=通常起動
-  return snapshots.inspect().some(({ file }) => _dbFileIsHealthy(file));
+  return snapshots.inspect().length > 0;
 }
 
 // 通常は DB_PATH を「読み書きで」開いて integrity_check。破損(torn/不正)なら安全網から自動復旧。
 // 読み書きで開くので残った -wal も正しく適用され、健全DBを誤検知して巻き戻すことが無い。新規/空DBは "ok"。
 let sqlite;
-try {
-  sqlite = new Database(DB_PATH);
-  const integ = (sqlite.pragma("integrity_check", { simple: true }) || "").toString();
-  if (integ !== "ok") { try { sqlite.close(); } catch (e) {} throw new Error("integrity_check=" + integ); }
-  if (_looksEmptyButHasSnapshots(sqlite)) { try { sqlite.close(); } catch (e) {} throw new Error("空DBだが健全な安全網が存在するため復旧します"); }
-} catch (e0) {
-  try { if (sqlite) sqlite.close(); } catch (e) {}
-  sqlite = _recoverDbThenOpen(DB_PATH, e0);
+// 本体だけではtorn pageを補うWALを無視してしまう。元ファイルを変更しない作業コピーで、
+// WAL・rollback journalをSQLite自身に適用させてから復旧が必要かを判断する。
+if (DB_FILE_EXISTED_AT_BOOT && DB_PATH !== ":memory:") {
+  const failure = _inspectBootCopy(DB_PATH);
+  if (failure) sqlite = _recoverDbThenOpen(DB_PATH, failure, null);
+}
+if (!sqlite) {
+  try {
+    sqlite = new Database(DB_PATH);
+    const integ = (sqlite.pragma("integrity_check", { simple: true }) || "").toString();
+    if (integ !== "ok") throw new Error("integrity_check=" + integ);
+    if (_looksEmptyButHasSnapshots(sqlite)) throw new Error("空DBだが安全網が存在するため復旧を検証します");
+  } catch (e0) {
+    sqlite = _recoverDbThenOpen(DB_PATH, e0, sqlite);
+  }
 }
 sqlite.pragma("journal_mode = WAL");
 sqlite.pragma("synchronous = NORMAL");   // WAL下では安全。fsync頻度を下げ書込/読込の遅延を低減
@@ -16334,6 +16372,55 @@ function getAllBest8(tournamentId) {
 // 重要: 安全網の作成に失敗したら上書きへ進まず中止する。さもないと「復元を取り消す唯一の手段」が
 // 無いまま本番DBを潰し得る(DR=最後の砦の完全性ハザード)。現DBが空/不在(初回起動)のときのみ退避をスキップ。
 function _swapDbWithSafety(srcPath, restoredLabel) {
+  let release;
+  try { release = databaseRestore.acquireRestoreLock(DB_PATH); }
+  catch (error) { return { error: "復元の排他ロックを取得できません。別の復元または未完了の復元を確認してください: " + error.message, restart_required: false }; }
+  let result;
+  const state = { checkpointStarted: false, installed: false };
+  try { result = _swapLockedDbWithSafety(srcPath, restoredLabel, state); }
+  catch (error) { result = { error: "復元に失敗しました: " + error.message, restart_required: state.installed || !sqlite.open, installed: state.installed }; }
+  finally {
+    if (state.checkpointStarted && !state.installed && sqlite.open) {
+      try {
+        // NORMAL指定だけでは排他は残るため、DB読取で解放してから通常のWAL運用へ戻す。
+        sqlite.pragma("locking_mode = NORMAL");
+        sqlite.prepare("SELECT count(*) FROM sqlite_master").get();
+        if (sqlite.pragma("journal_mode = WAL", { simple: true }) !== "wal") throw new Error("WALモードに戻せませんでした");
+        result = { ...result, restart_required: !!result?.restart_required };
+      } catch (error) {
+        result = { ...result, error: (result?.error || "復元を中止しました") + "。通常運用への排他解除に失敗しました: " + error.message,
+          restart_required: true };
+        try { sqlite.close(); } catch (closeError) { result.error += "。接続終了にも失敗しました: " + closeError.message; }
+      }
+    }
+    try { release(); }
+    catch (error) {
+      result = { ...result, error: "復元の排他ロックを解除できません。保存状態を確認してください: " + error.message,
+        restart_required: !!result?.restart_required || !sqlite.open };
+    }
+  }
+  return result;
+}
+function _swapLockedDbWithSafety(srcPath, restoredLabel, state) {
+  const incoming = DB_PATH + ".incoming-" + crypto.randomUUID();
+  let sourceTime, warning;
+  try {
+    databaseRestore.prepareRestore(srcPath, incoming);
+    const captured = _snapshotCaptureTime(restoredLabel);
+    sourceTime = captured || fs.statSync(srcPath).mtime.toISOString();
+    warning = `復元元の${captured ? "撮影日時" : "ファイル更新日時（撮影日時は不明）"}: ${sourceTime}。この保存後の変更は復元後に含まれません。`;
+  } catch (e) {
+    _discardRestoreCopy(incoming);
+    return { error: "復元データの準備・SQLite/KTTA検証に失敗しました(現在のDBは変更していません): " + e.message };
+  }
+  try {
+    // 安全網の作成前からrename完了まで、現接続で別接続の書込みを止める。
+    state.checkpointStarted = true;
+    databaseRestore.checkpointForReplace(sqlite);
+  } catch (error) {
+    _discardRestoreCopy(incoming);
+    return { error: "DBの排他保持に失敗したため復元を中止しました: " + error.message, restart_required: false };
+  }
   let safetyName = null;
   let dbHasData = false;
   try { dbHasData = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0; } catch (e) {}
@@ -16342,49 +16429,42 @@ function _swapDbWithSafety(srcPath, restoredLabel) {
       const safety = snapshots.reserve("prerestore");
       try {
         sqlite.prepare("VACUUM INTO ?").run(safety.pending);
-        if (!fs.statSync(safety.pending).size) throw new Error("安全網スナップショットが空でした");
+        databaseRestore.validateDatabase(safety.pending);
+        databaseRestore.syncFile(safety.pending);
         safety.publish();
+        databaseRestore.syncDirectory(path.dirname(safety.pending));
         safetyName = safety.name;
       } finally { safety.discard(); }
     } catch (e) {
+      _discardRestoreCopy(incoming);
       return { error: "安全網バックアップの作成に失敗したため復元を中止しました: " + e.message };
     }
   }
-  // 差し替えはアトミックに行う。まず .incoming へコピー+fsync (ここまでは現DBハンドルに触れない=
-  // 失敗しても本番DBは無傷で通常継続できる)。その後ハンドルを閉じ rename(原子的)で切り替える。
-  // (差し替え後は this forge では DB 操作不可・要再起動)
-  const incoming = DB_PATH + ".incoming";
+  let installed = false;
+  let failure = null;
   try {
-    _prepareRestoreCopy(srcPath, incoming);
+    databaseRestore.installPrepared(incoming, DB_PATH, { handle: sqlite });
+    installed = true;
   } catch (e) {
-    try { fs.rmSync(incoming, { force: true }); } catch (e2) {}
-    // コピー失敗。DBハンドルは開いたまま=本番は通常どおり継続。再起動不要。
-    return { error: "復元データの準備に失敗しました(本番DBは変更していません): " + e.message, safety_snapshot: safetyName };
+    installed = !!e.installed;
+    failure = e;
+  } finally {
+    state.installed = installed;
+    if (installed) {
+      try { sqlite.close(); } catch (error) { failure = failure || error; }
+    }
+    _discardRestoreCopy(incoming);
   }
-  try { sqlite.close(); } catch (e) {}
-  try { fs.rmSync(DB_PATH + "-wal", { force: true }); } catch (e) {}
-  try { fs.rmSync(DB_PATH + "-shm", { force: true }); } catch (e) {}
-  try {
-    fs.renameSync(incoming, DB_PATH);
-  } catch (e) {
-    try { fs.rmSync(incoming, { force: true }); } catch (e2) {}
-    // 最終段(rename)で失敗(極めて稀)。本番DBは旧状態のまま無傷。閉じたハンドルを開き直すため要再起動。
-    return { error: "DBの差し替えに失敗しました(本番DBは旧状態のまま): " + e.message, safety_snapshot: safetyName, restart_required: true };
-  }
-  return { ok: true, restored: restoredLabel, safety_snapshot: safetyName, restart_required: true };
+  if (failure) return { error: (installed ? "DBの差し替え後の同期・接続終了に失敗しました。再起動前に保存状態を確認してください: "
+    : "DBの差し替えを中止しました(現在のDBは旧状態のまま): ") + failure.message,
+    safety_snapshot: safetyName, restart_required: installed, installed };
+  console.warn("[restore] " + warning);
+  return { ok: true, restored: restoredLabel, safety_snapshot: safetyName, restart_required: true, warning };
 }
 
 function restoreSnapshot(name) {
   const src = snapshotPath(name);
   if (!src) return { error: "スナップショットが見つかりません" };
-  // SQLite ファイルか検証
-  try {
-    const head = Buffer.alloc(16);
-    const fd = fs.openSync(src, "r"); fs.readSync(fd, head, 0, 16, 0); fs.closeSync(fd);
-    if (head.toString("latin1", 0, 15) !== "SQLite format 3") {
-      return { error: "正しいSQLiteファイルではありません" };
-    }
-  } catch (e) { return { error: "ファイル検証に失敗: " + e.message }; }
   return _swapDbWithSafety(src, name);
 }
 
@@ -16401,30 +16481,13 @@ function restoreFromUpload(srcPath, originalName) {
   const tmps = [];
   try {
     if (isGz) {
-      candidate = srcPath + ".decompressed.db";
+      candidate = srcPath + ".decompressed-" + crypto.randomUUID() + ".db";
       tmps.push(candidate);
       // 解凍は上限付き(zip爆弾でDR中にOOMクラッシュしないように。現DBは数十MB級なので512MBで余裕)。
-      try { fs.writeFileSync(candidate, zlib.gunzipSync(fs.readFileSync(srcPath), { maxOutputLength: 512 * 1024 * 1024 })); }
+      try { fs.writeFileSync(candidate, zlib.gunzipSync(fs.readFileSync(srcPath), { maxOutputLength: 512 * 1024 * 1024 }), { mode: 0o600, flag: "wx" }); }
       catch (e) { return { error: "gzip の解凍に失敗しました（壊れているか、展開後が大きすぎます）" }; }
     }
-    // ① SQLite ヘッダ検証
-    try {
-      const head = Buffer.alloc(16);
-      const fd = fs.openSync(candidate, "r"); fs.readSync(fd, head, 0, 16, 0); fs.closeSync(fd);
-      if (head.toString("latin1", 0, 15) !== "SQLite format 3")
-        return { error: "正しいSQLiteファイルではありません（.db または .db.gz をアップロードしてください）" };
-    } catch (e) { return { error: "ファイル検証に失敗: " + e.message }; }
-    // ② KTTA のDBか + 破損していないか(誤ったDB/別アプリ/破損DBの全置換を防ぐ)
-    try {
-      const probe = new Database(candidate, { readonly: true, fileMustExist: true });
-      const row = probe.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name IN ('tournaments','players','matches')").get();
-      let integ = "";
-      try { integ = (probe.pragma("integrity_check", { simple: true }) || "").toString(); } catch (e) { integ = "error"; }
-      probe.close();
-      if (!row || row.c < 3) return { error: "KTTAのDBではないようです（tournaments / players / matches が揃っていません）" };
-      if (integ !== "ok") return { error: "DBファイルが破損しています（integrity_check: " + (integ || "失敗") + "）" };
-    } catch (e) { return { error: "DBの内容を検証できませんでした: " + e.message }; }
-    // ③ 安全網スナップショット → 差し替え(失敗時は中止する共通ヘルパ)
+    // SQLite/KTTA検証と準備は、スナップショット復元と同じ共通処理で行う。
     return _swapDbWithSafety(candidate, originalName || "upload");
   } catch (e) {
     return { error: "復元に失敗しました: " + e.message };

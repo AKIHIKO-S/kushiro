@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const Database = require("better-sqlite3");
 
-test("旧版と変換済みの合成バックアップを復元し、一意な旧コードだけを引き継ぐ", t => {
+test("通常の旧版移行は一意なコードを引き継ぎ、バックアップ復元では再発行を必須にする", t => {
   const dir = fs.mkdtempSync(path.join(__dirname, ".coach-code-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const legacy = path.join(dir, "legacy.db"), fresh = path.join(dir, "converted.db");
@@ -28,6 +28,8 @@ test("旧版と変換済みの合成バックアップを復元し、一意な�
   member.run("duplicate2", "same1234");
   member.run("invalid", "not a code");
   old.close();
+  const original = path.join(dir, "legacy-original.db");
+  fs.copyFileSync(legacy, original);
   const restartChecks = `
     assert.equal(db.coachByCode("ab34")?.id, "main");
     assert.equal(db.coachByCode(" FIXTURE9 ")?.member_id, "sub");
@@ -37,11 +39,19 @@ test("旧版と変換済みの合成バックアップを復元し、一意な�
     for (const obj of [db.coachByCode("fixture9"), db.getCoachAccount("main"), db.getCoachMember("sub"),
       ...db.listCoachAccounts(), ...db.listCoachMembers("main")]) assert.ok(!("login_code" in obj));
   `;
+  boot(legacy, restartChecks);
+  const restoredChecks = `
+    for (const code of ["ab34", "fixture9", "same1234"]) assert.equal(db.coachByCode(code), null);
+    for (const obj of [...db.listCoachAccounts(), ...db.listCoachMembers("main")]) {
+      assert.equal(obj.code_needs_reissue, 1);
+      assert.ok(!("login_code" in obj));
+    }
+  `;
   function restore(file, source) {
     boot(file, 'assert.equal(db.restoreFromUpload(process.env.SOURCE, "synthetic.db").ok, true);', source);
-    boot(file, restartChecks);
+    boot(file, restoredChecks);
   }
-  restore(fresh, legacy);
+  restore(fresh, original);
   const inspect = file => {
     const raw = new Database(file, { readonly: true });
     try { return raw.prepare("SELECT login_code FROM coach_accounts UNION ALL SELECT login_code FROM coach_members ORDER BY 1").pluck().all(); }
@@ -49,22 +59,28 @@ test("旧版と変換済みの合成バックアップを復元し、一意な�
   };
   const values = inspect(fresh);
   assert.equal(values.length, 5);
-  assert.equal(values.filter(v => /^s1:[a-f0-9]{64}$/.test(v)).length, 2);
-  assert.equal(values.filter(v => v.startsWith("locked:")).length, 3);
+  assert.equal(values.filter(v => /^s1:[a-f0-9]{64}$/.test(v)).length, 0);
+  assert.equal(values.filter(v => v.startsWith("locked:")).length, 5);
   const restored = path.join(dir, "restored.db");
   restore(restored, fresh);
-  assert.deepEqual(inspect(restored), values, "変換済みの復元・再起動では照合値を変えない");
+  const restoredValues = inspect(restored);
+  assert.equal(restoredValues.filter(v => v.startsWith("locked:")).length, 5);
+  boot(restored, restoredChecks);
+  assert.deepEqual(inspect(restored), restoredValues, "通常の再起動では再発行待ちの値を変えない");
   boot(restored, `
+    assert.ok(db.setCoachCode("main", "maincode01").ok);
+    assert.ok(db.setCoachMemberCode("sub", "fixture9").ok);
     assert.ok(db.setCoachCode("duplicate", "fixturefresh").ok);
     assert.equal(db.coachByCode("same1234"), null);
     assert.equal(db.coachByCode("fixturefresh")?.id, "duplicate");
     assert.ok(db.setCoachMemberCode("sub", "fixturefresh").error);
   `);
   const mixed = new Database(restored);
-  mixed.prepare("INSERT INTO coach_members(id, coach_id, login_code) VALUES ('mixed','main','aB34')").run();
+  mixed.prepare("INSERT INTO coach_members(id, coach_id, login_code) VALUES ('mixed','main','MAINcode01')").run();
   mixed.close();
   boot(restored, `
     assert.equal(db.coachByCode("ab34"), null);
+    assert.equal(db.coachByCode("maincode01"), null);
     assert.equal(db.getCoachAccount("main").code_needs_reissue, 1);
     assert.equal(db.getCoachMember("mixed").code_needs_reissue, 1);
     assert.equal(db.coachByCode("FiXtUre9")?.member_id, "sub");

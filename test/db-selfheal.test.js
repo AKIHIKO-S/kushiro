@@ -18,11 +18,13 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ktta_sh_"));
 const DB = path.join(TMP, "tournament.db");
 const SNAP = path.join(TMP, "snapshots");
 let srv2;
+let recoverySnapshot = "";
 
 function spawnSrv(port) {
   return spawn(process.execPath, ["server.js"], {
     cwd: path.join(__dirname, ".."),
-    env: { ...process.env, PORT: String(port), ADMIN_KEY: KEY, OWNER_KEY: KEY + "-owner", DB_PATH: DB, SNAPSHOT_DIR: SNAP, NODE_ENV: "test" },
+    env: { ...process.env, PORT: String(port), ADMIN_KEY: KEY, OWNER_KEY: KEY + "-owner", DB_PATH: DB, SNAPSHOT_DIR: SNAP,
+      KTTA_RECOVERY_SNAPSHOT: recoverySnapshot, NODE_ENV: "test" },
     stdio: "ignore",
   });
 }
@@ -43,6 +45,7 @@ before(async () => {
   await waitHealth(PORT1, "srv1");
   const mk = await fetch(`http://127.0.0.1:${PORT1}/api/admin/snapshots`, { method: "POST", headers: { "X-Owner-Key": KEY + "-owner" } });
   assert.strictEqual(mk.status, 200, "健全なスナップショット作成は200: " + mk.status);
+  recoverySnapshot = (await mk.json()).name;
   s1.kill("SIGKILL");
   await waitExit(s1);
   // 2) DB_PATH を破損させる(コピー中断などで起きる torn/garbage を模擬)。wal/shm も除去。
