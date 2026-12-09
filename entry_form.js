@@ -19,6 +19,7 @@ const participantFeeStyles = `
   .participant-fees button { margin-top: 10px; min-height: 44px; max-width: 100%; padding: 8px 12px;
     color: var(--st-navy); background: var(--st-white, #fff); border: 1px solid var(--st-navy);
     border-radius: var(--st-radius, 4px); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .participant-fees button:hover, .participant-fees button:focus-visible { color: var(--st-white, #fff); background: var(--st-navy); }
   .participant-fees textarea { display: block; width: 100%; margin-top: 8px; }
 `;
 
@@ -52,7 +53,7 @@ function renderParticipantFees(host, data) {
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "btn";
-  copy.textContent = "Excelに貼り付ける内訳をコピー";
+  copy.textContent = "クリップボードにコピー";
   const feedback = document.createElement("p");
   feedback.setAttribute("role", "status");
   feedback.hidden = true;
@@ -66,7 +67,7 @@ function renderParticipantFees(host, data) {
     feedback.hidden = false;
     try {
       await navigator.clipboard.writeText(tsv);
-      feedback.textContent = "コピーしました。Excelのセルに貼り付けてください。";
+      feedback.textContent = "コピーしました。";
     } catch (_) {
       let field = host.querySelector("textarea");
       if (!field) {

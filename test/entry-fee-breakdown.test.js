@@ -98,6 +98,18 @@ test("徴収額は端数を配分し、選手変更と全取消の後も最新�
   assert.deepStrictEqual(db.getSubmissionById(r.submission_id).participant_fees, { rows: [], other: 0, total: 0 });
 });
 
+test("徴収額のコピーは用途を限定しない文言にし、タブ区切りと安全化を維持する", () => {
+  for (const page of [html, entryForm.buildApplicantStatusHTML()]) {
+    assert.ok(page.includes('copy.textContent = "クリップボードにコピー";'));
+    assert.ok(page.includes('feedback.textContent = "コピーしました。";'));
+    assert.ok(!page.includes("Excelに貼り付ける内訳をコピー"));
+    assert.ok(!page.includes("Excelのセルに貼り付けてください。"));
+    assert.ok(page.includes("navigator.clipboard.writeText(tsv)"));
+    assert.ok(page.includes("safeCell(p.name), safeCell(p.team), p.amount"));
+    assert.ok(page.includes(".participant-fees button:hover, .participant-fees button:focus-visible { color: var(--st-white, #fff); background: var(--st-navy); }"));
+  }
+});
+
 test("③ 申込側に6桁IDの入力・表示が無い。候補を確認は残り、内部の player_id は送る", () => {
   assert.ok(!html.includes("6桁ID"), "6桁ID入力欄なし");
   const noComments = html.split("\n").filter(l => !/^\s*\/\//.test(l)).join("\n");
