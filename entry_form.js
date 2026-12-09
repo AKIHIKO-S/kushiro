@@ -2684,7 +2684,8 @@ function ttKeepPending(data, opId) {
     signature: JSON.stringify([EVENTS.map(e => [e.name, e.type]), FIELD_CFG]),
     rows: EVENTS.map((event, i) => ({ name: event.name, type: event.type, count: document.getElementById("members_" + i)?.children.length || 0 })),
     fields: ttPendingControls().map(el => ({ key: ttPendingFieldKey(el), type: el.type, value: el.value, checked: el.checked, link: el._ttPlayerLink,
-      sent: !el.disabled, label: el.getAttribute("aria-label") || (el.id && document.querySelector('label[for="' + el.id + '"]')?.textContent.trim()) || el.placeholder || el.name })) };
+      sent: !el.disabled, label: el.getAttribute("aria-label") || el.closest(".cust-field")?.querySelector("label")?.textContent.trim()
+        || el.closest("label")?.textContent.trim() || (el.id && document.querySelector('label[for="' + el.id + '"]')?.textContent.trim()) || el.placeholder || el.name })) };
   try { sessionStorage.setItem(TT_PENDING_KEY, JSON.stringify(ttPendingEntry)); }
   catch (_) {
     ttPendingEntry.storageUnavailable = true;
