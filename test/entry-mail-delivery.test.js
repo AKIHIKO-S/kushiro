@@ -119,7 +119,7 @@ test("処理途中に止まったメールだけリース期限後に取り直�
 test("申込修正は保存済みの詳細を返し、事務局への未送信と再送の結果を分ける",async t=>{
   let enabled=false, accepted=false;
   t.mock.method(mailer,"isEnabled",()=>enabled);
-  const send=t.mock.method(mailer,"sendEntryChangeNotification",async()=>({accepted:accepted?["office@example.invalid"]:[]}));
+  const send=t.mock.method(mailer,"sendEntryChangeNotification",async()=>({ok:accepted,accepted:accepted?["office@example.invalid"]:[]}));
   const tournament=db.createTournament({name:"検証修正通知",date:"2099-05-02"});
   const event="男子シングルス";
   db.updateEntrySettings(tournament.id,{entries_open:1,event_config:[{name:event,type:"singles"}]});
@@ -176,7 +176,7 @@ test("修正通知は成功した宛先を再送せず、最新の保存デー�
     const files = await pdf.buildEntryMailAttachments(data);
     sent.push({data, files});
     if (data.recipient === "admin" && failOffice) throw new Error("fixture SMTP failure");
-    return {accepted:["fixture@example.invalid"]};
+    return {ok:true,accepted:["fixture@example.invalid"]};
   });
   const tournament = db.createTournament({name:"修正PDF検証", date:"2099-05-02"});
   const event = "男子シングルス";
@@ -185,7 +185,9 @@ test("修正通知は成功した宛先を再送せず、最新の保存デー�
     entries:[{event,name:"架空 甲",team:"架空クラブ"}]});
   const edit = db.editSubmission(r.submission_id,{contact:{contact_name:"変更 担当"}},{actor:"applicant",notifyOffice:"enabled"});
   await __test__.deliverEntryChangeMail();
-  assert.deepEqual(db.entryChangeMailStatus(r.submission_id,edit.group),{id:edit.group,state:"pending",office_state:"pending",applicant_state:"sent"});
+  const pending=db.entryChangeMailStatus(r.submission_id,edit.group);
+  assert.deepEqual(pending,{id:edit.group,state:"pending",office_state:"pending",applicant_state:"sent",due_at:pending.due_at,wait_reason:""});
+  assert.ok(pending.due_at>Date.now());
   assert.equal(sent.length,2);
   assert.equal(sent[0].data.formData.contact_name,"変更 担当");
   assert.equal(sent[0].data.result.total_amount,700);
@@ -215,7 +217,7 @@ test("PDF生成失敗でも修正と受付集計を保持し、再送で回復�
   assert.equal(db.entryChangeMailStatus(r.submission_id,change.group).state,"pending");
   assert.ok(db.getEntryDesk(tournament.id).rows[0].issues.some(i=>i.notice_id===change.group));
   assert.equal(db.retryEntryChangeMail(r.submission_id,change.group),true);
-  t.mock.method(mailer,"sendEntryChangeNotification",async()=>({accepted:["fixture@example.invalid"]}));
+  t.mock.method(mailer,"sendEntryChangeNotification",async()=>({ok:true,accepted:["fixture@example.invalid"]}));
   await __test__.deliverEntryChangeMail();
   assert.equal(db.entryChangeMailStatus(r.submission_id,change.group).state,"sent");
 });

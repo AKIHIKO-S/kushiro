@@ -19,7 +19,11 @@ test("通知は上限で止まり、認証コードは送れる。24時間たつ
   const notice = () => mailer.sendOperatorRegistrationNotice({ name: "確認 太郎", email: "a@example.invalid" });
   await notice();
   await notice();
-  await assert.rejects(notice, /上限/);
+  const deferred = await notice();
+  assert.equal(deferred.ok, false);
+  assert.equal(deferred.deferred, true);
+  assert.equal(deferred.code, "mail_quota_wait");
+  assert.equal(deferred.retry_at, now + 24 * 60 * 60_000);
   assert.equal(sent.length, 2);
   await mailer.sendOperatorLoginCode("operator@example.invalid", "123456");
   assert.equal(sent.length, 3, "認証コードは通知の上限を受けない");

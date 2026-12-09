@@ -27,6 +27,22 @@ function fixture(t) {
 }
 const confirm = source => "復元 " + path.basename(source) + "\n";
 
+test("共通処理: DB全体の復元後は通知枠の巻戻しを24時間保留し、原本は変更しない", t => {
+  const f = fixture(t), prepared = path.join(f.dir, "prepared-quota.db");
+  const source = path.join(f.dir, "source-quota.db");
+  fs.writeFileSync(source, zlib.gunzipSync(fs.readFileSync(f.source)));
+  const raw = new Database(source);
+  raw.exec("CREATE TABLE app_kv(k TEXT PRIMARY KEY,v TEXT); INSERT INTO app_kv VALUES('mail_bulk_restore_hold_until','1')");
+  raw.close();
+  const before = fs.readFileSync(source), started = Date.now();
+  helper.prepareRestore(source, prepared);
+  const restored = new Database(prepared, { readonly: true });
+  const hold = Number(restored.prepare("SELECT v FROM app_kv WHERE k='mail_bulk_restore_hold_until'").get().v);
+  restored.close();
+  assert.ok(hold >= started + 86400000 && hold <= Date.now() + 86400000);
+  assert.deepEqual(fs.readFileSync(source), before);
+});
+
 test("CLI: 壊れたgzip・別のSQLiteを復元せず、元DBを1バイトも変えない", t => {
   const f = fixture(t), before = fs.readFileSync(f.target);
   fs.writeFileSync(f.source, "壊れたgzip");

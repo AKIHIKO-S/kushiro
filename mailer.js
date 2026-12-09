@@ -13,8 +13,10 @@
 // 未設定の場合は、関数は { ok: false, skipped: true } を返すだけで例外を投げない。
 // ═══════════════════════════════════════════════════════
 const nodemailer = require("nodemailer");
+const { createHash } = require("node:crypto");
 const { participantFees } = require("./lib/participant-fees");
 const entryPdf = require("./lib/entry-mail-pdf");
+const { createBulkQuota, mailFailure } = require("./lib/mail-quota");
 
 const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || "465", 10);
@@ -49,26 +51,24 @@ function isEnabled() {
   return !!(SMTP_USER && SMTP_PASS);
 }
 
-// 送信枠は1日200通で、ログインの認証コードも同じ枠を使う。公開の申込フォームを連打されても役員が
-// ログインできるように、申込まわりの通知は24時間で BULK_DAILY_MAX 通までにして残りを空けておく。
-// 数はメモリ上で持つ(再起動で数え直し)。
+// 公開フォームの通知で契約上の送信枠を使い切らないよう、通知には独自の上限を設ける。
+// 認証コードはこの枠から除外するが、送信元サービス自体の上限は別途適用される。
+// 本番は起動時に同一DBの永続storeを設定する。未設定なら送信せず待機する。
 const BULK_DAILY_MAX = Math.max(0, parseInt(process.env.MAIL_BULK_DAILY_MAX || "150", 10) || 0);
-const bulkSent = [];
+const bulkQuota = createBulkQuota(BULK_DAILY_MAX);
+function configureBulkQuota(store) {
+  bulkQuota.configure(store);
+}
 function bulkTransporter() {
   const transporter = getTransporter();
   return {
-    // 送信の Promise はそのまま返す(呼び出し元の完了の順序を変えない)
-    sendMail(message) {
-      const now = Date.now();
-      while (bulkSent.length && bulkSent[0] <= now - 24 * 60 * 60_000) bulkSent.shift();
-      if (bulkSent.length >= BULK_DAILY_MAX) return Promise.reject(new Error("本日の通知メールの上限に達しました(ログイン用の枠を残しています)"));
-      bulkSent.push(now);
-      const sending = transporter.sendMail(message);
-      // 送れなかった分は枠に数えない
-      Promise.resolve(sending).catch(() => { const i = bulkSent.indexOf(now); if (i >= 0) bulkSent.splice(i, 1); });
-      return sending;
-    },
+    sendMail: message => bulkQuota.sendMail(transporter, message),
   };
+}
+
+function deliveryMessageId(deliveryId) {
+  // 同一配送の再試行を識別するだけで、SMTPの物理的な重複配送は防げない。
+  return deliveryId ? { messageId: `<${createHash("sha256").update(String(deliveryId)).digest("hex")}@kushirotta.jp>` } : {};
 }
 
 function validRecipient(value) {
@@ -450,6 +450,7 @@ async function sendConfirmationEmail(opts) {
 
   try {
     const info = await transporter.sendMail({
+      ...deliveryMessageId(opts.deliveryId),
       from: SMTP_FROM,
       to: { address: toEmail, name: "" },
       subject,
@@ -457,10 +458,10 @@ async function sendConfirmationEmail(opts) {
       html,
       attachments: await entryPdf.buildEntryMailAttachments(opts),
     });
-    if (!info.accepted?.length) return { ok: false };
+    if (!info.ok) return { ok: false };
     return { ok: true, message_id: info.messageId };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return mailFailure(err);
   }
 }
 
@@ -499,16 +500,17 @@ async function sendAdminNotification(opts) {
   ].filter(Boolean).join("\n") + "\n\n" + signatureText;
   try {
     const info = await transporter.sendMail({
+      ...deliveryMessageId(opts.deliveryId),
       from: SMTP_FROM,
       to: ADMIN_EMAIL,
       subject,
       text,
       attachments: await entryPdf.buildEntryMailAttachments(opts),
     });
-    if (!info.accepted?.length || info.rejected?.length) return { ok: false };
+    if (!info.ok) return { ok: false };
     return { ok: true, message_id: info.messageId };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return mailFailure(err);
   }
 }
 
@@ -573,9 +575,14 @@ async function sendEntryChangeNotification(opts) {
   ${opts.adminUrl ? `<p style="margin-top:12px;"><a href="${esc(opts.adminUrl)}" style="display:inline-block;padding:9px 16px;background:#211d18;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;">管理画面で確認する</a></p>` : ""}
   ${signatureHtml}
 </div>`;
-  return bulkTransporter().sendMail({ from: SMTP_FROM || SMTP_USER,
-    to: applicant ? {address: to, name: ""} : to, subject, text, html,
-    attachments: await entryPdf.buildEntryMailAttachments(opts) });
+  try {
+    const info = await bulkTransporter().sendMail({ ...deliveryMessageId(opts.deliveryId), from: SMTP_FROM || SMTP_USER,
+      to: applicant ? {address: to, name: ""} : to, subject, text, html,
+      attachments: await entryPdf.buildEntryMailAttachments(opts) });
+    return info;
+  } catch (err) {
+    return mailFailure(err);
+  }
 }
 
 async function sendOperatorInvite(to, link) {
@@ -590,15 +597,20 @@ async function sendOperatorInvite(to, link) {
 
 // 役員の自己登録があったとき、管理者宛てに知らせる(承認はオーナーが管理画面で行う)。パスワードは載せない。
 async function sendOperatorRegistrationNotice({ name, email }) {
+  if (!isEnabled()) return { ok: false, skipped: true, reason: "SMTP未設定" };
   if (!ADMIN_EMAIL) return { skipped: true };
-  const info = await bulkTransporter().sendMail({
-    from: SMTP_FROM || SMTP_USER, to: ADMIN_EMAIL,
-    subject: "KTTA Platform | 役員の登録申請があります",
-    text: "運営アカウントの登録申請がありました。\n\n氏名: " + name + "\nメールアドレス: " + email
-      + "\n\n管理画面の「管理設定」→「システム管理（オーナー）」→「運営アカウントを管理」で、承認または却下してください。"
-      + "\n心当たりのない申請は、却下してください。",
-  });
-  return { ok: !!info.accepted?.length };
+  try {
+    const info = await bulkTransporter().sendMail({
+      from: SMTP_FROM || SMTP_USER, to: ADMIN_EMAIL,
+      subject: "KTTA Platform | 役員の登録申請があります",
+      text: "運営アカウントの登録申請がありました。\n\n氏名: " + name + "\nメールアドレス: " + email
+        + "\n\n管理画面の「管理設定」→「システム管理（オーナー）」→「運営アカウントを管理」で、承認または却下してください。"
+        + "\n心当たりのない申請は、却下してください。",
+    });
+    return { ok: info.ok };
+  } catch (err) {
+    return mailFailure(err);
+  }
 }
 
 // ログインの2段階目の認証コード。件名にはコードを入れない(通知画面に出るため)。
@@ -626,17 +638,23 @@ async function sendApplicantRecovery({ to, tournament, numbers, link }) {
   if (!isEnabled() || !validRecipient(to)) return false;
   const lines = numbers.map(({ token, created_at }) =>
     "申込番号 " + token + (numbers.length > 1 && created_at ? "（受付日時 " + created_at + "）" : ""));
-  const info = await bulkTransporter().sendMail({
-    from: SMTP_FROM || SMTP_USER, to,
-    subject: "KTTA Platform | 申込番号の再発行",
-    text: [tournament.name, "", ...lines, "",
-      "大会の「申込内容の確認」で、この申込番号を入力してください。",
-      link, "", "心当たりがない場合は、このメールを破棄してください。"].join("\n"),
-  });
-  return !!info.accepted?.length;
+  try {
+    const info = await bulkTransporter().sendMail({
+      from: SMTP_FROM || SMTP_USER, to,
+      subject: "KTTA Platform | 申込番号の再発行",
+      text: [tournament.name, "", ...lines, "",
+        "大会の「申込内容の確認」で、この申込番号を入力してください。",
+        link, "", "心当たりがない場合は、このメールを破棄してください。"].join("\n"),
+    });
+    return info.ok;
+  } catch (err) {
+    const result = mailFailure(err);
+    return result.deferred ? result : false;
+  }
 }
 
 module.exports = {
+  configureBulkQuota,
   isEnabled,
   validRecipient,
   sendOperatorInvite,

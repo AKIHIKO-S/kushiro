@@ -50,6 +50,7 @@ const importQuality = require("./tools/import_quality");   // 取込プレビュ
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
 const entryForm = require("./entry_form");
 const mailer = require("./mailer");
+mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
 const { conditional } = require("./lib/http-cache");          // 条件付きGET(ETag/304)で未変化ポーリングを軽量化
 const { installServerHardening } = require("./lib/lifecycle"); // HTTPタイムアウト調整 + graceful shutdown
 
@@ -198,11 +199,12 @@ const uploadDb = multer({
 const app = express();
 // リバースプロキシ(Caddy/nginx)・Cloudflare・Cloudflare Tunnel の背後で動作するため
 // X-Forwarded-* を信頼し、req.ip 等が実クライアントを指すようにする (#236)。
-// 既定は true (現行動作を維持)。本番で Node ポートを直接到達可能にしている場合は
-// 環境変数 TRUST_PROXY=loopback (やプロキシのIP/サブネット) に絞ると、
-// X-Forwarded-For 偽装によるレート制限/SSE上限の回避を防げる。
+// TRUST_PROXY 未設定の本番は loopback のみを信頼し、開発では互換のため true を維持する。
+// 別ホストのプロキシを使う場合は、信頼するIP/サブネットを TRUST_PROXY に明示する。
+// 信頼範囲を絞り、X-Forwarded-For 偽装によるレート制限/SSE上限の回避を防ぐ。
 function parseTrustProxy(v) {
-  if (v === undefined || v === "") return true;   // 既定: 現行どおり
+  // 本番nginxは同一ホストから、実接続元をXFF末尾に付ける。先頭の自己申告値は信用しない。
+  if (v === undefined || v === "") return process.env.NODE_ENV === "production" ? "loopback" : true;
   if (v === "true") return true;
   if (v === "false") return false;
   if (/^\d+$/.test(v)) return parseInt(v, 10);    // ホップ数
@@ -264,7 +266,12 @@ app.use(compression({
     return compression.filter(req, res);
   },
 }));
-app.use(express.json({ limit: "10mb" }));
+const jsonBody = express.json({ limit: "10mb" });
+app.use((req, res, next) => {
+  // 公開受付は独自の小さい上限とIP防御を通してから本文を読む。
+  if (req.method === "POST" && /^\/api\/public\/tournaments\/[^/]+\/submit-team-entry\/?$/i.test(req.path)) return next();
+  return jsonBody(req, res, next);
+});
 
 // ── 国外アクセス遮断 (任意・env で有効化。サイト全体に適用) ──
 // Cloudflare が付与する CF-IPCountry を見て、許可国(GEO_ALLOW_COUNTRIES)以外を 403 で拒否する。
@@ -798,8 +805,7 @@ function rateLimit({ windowMs = 60000, max = 20, message = "リクエストが�
     next();
   };
 }
-// 公開申込: 1分間に10件まで (同一IP)
-const entryRateLimit = rateLimit({ windowMs: 60000, max: 10 });
+const entryLimits = require("./lib/entry-rate-limit").createEntryRateLimit({ clientIp });
 // 申込番号の照会(閲覧)は送信(entryRateLimit)とは別カウンタにする。共有すると
 // 同一IP/NATからの照会が申込送信の枠を食い潰し合う(相互DoS)。照会はUI再読込分も見込み緩め。
 const applicantLookupRateLimit = rateLimit({ windowMs: 60000, max: 40 });
@@ -1283,7 +1289,7 @@ app.post("/api/auth/applicant/recover", requireSameOrigin, applicantRecoveryIpLi
       const link = base ? new URL("/entry/status?tournament=" + encodeURIComponent(id), base).href : "";
       for (const delivery of deliveries) {
         let sent = false;
-        try { sent = await mailer.sendApplicantRecovery({ ...delivery, link }); }
+        try { sent = (await mailer.sendApplicantRecovery({ ...delivery, link })) === true; }
         catch (_) { /* SMTPエラーに含まれ得るメールアドレスを記録しない。 */ }
         if (!sent) db.revokeApplicantRecoveryNumbers(delivery.numbers);
       }
@@ -1526,8 +1532,11 @@ async function deliverEntryMail(submissionId = null) {
       else {
         const origin = configuredLinkBase()?.origin || "";
         const send = job.recipient === "applicant" ? mailer.sendConfirmationEmail : mailer.sendAdminNotification;
-        ok = !!(await send({ ...data, appOrigin: origin,
-          adminUrl: origin ? `${origin}/admin#tournament/${encodeURIComponent(data.tournament.id)}` : "" })).ok;
+        const result = await send({ ...data, appOrigin: origin,
+          deliveryId: "entry:" + job.submission_id + ":" + job.recipient,
+          adminUrl: origin ? `${origin}/admin#tournament/${encodeURIComponent(data.tournament.id)}` : "" });
+        if (result?.deferred) { db.deferEntryMail(job, result.retry_at); return; }
+        ok = !!result?.ok;
       }
     } catch (_) { /* SMTPエラーには宛先が含まれ得るためログに残さない。 */ }
     db.finishEntryMail(job, ok, Date.now(), skipped);
@@ -1536,7 +1545,7 @@ async function deliverEntryMail(submissionId = null) {
 async function deliverEntryChangeMail() {
   if (!mailer.isEnabled()) return;
   await Promise.all(db.claimEntryChangeMail().map(async job => {
-    let ok=false;
+    let ok=false, retryAt=0;
     try {
       const data=db.getEntryChangeMailContent(job);
       if (data?.formData) {
@@ -1544,17 +1553,20 @@ async function deliverEntryChangeMail() {
           if (job[recipient+"_sent"]) continue;
           try {
             const result=await mailer.sendEntryChangeNotification({...data, recipient,
+              deliveryId:"change:" + job.id + ":" + recipient,
               adminUrl:recipient === "admin" ? entryOfficeLink("desk", data.tournament.id) : "",
               appOrigin:configuredLinkBase()?.origin || ""});
-            if (result?.accepted?.length && !result.rejected?.length) {
+            if (result?.ok === true) {
               job[recipient+"_sent"] = db.finishEntryChangeRecipient(job, recipient) ? 1 : 0;
             }
+            if (result?.deferred) retryAt=Math.max(retryAt,Number(result.retry_at) || Date.now()+60000);
           } catch (_) { /* 成功済みの宛先は再送せず、失敗した宛先だけを残す。 */ }
         }
         ok=!!(job.applicant_sent && job.admin_sent);
       }
     } catch (_) { /* SMTPのエラー本文に含まれる宛先は記録しない。 */ }
-    db.finishEntryChangeMail(job,ok);
+    if (!ok && retryAt) db.deferEntryChangeMail(job,retryAt);
+    else db.finishEntryChangeMail(job,ok);
   }));
 }
 let entryChangeMailRunning=false;
@@ -1571,20 +1583,40 @@ let entryMailRunning = false;
 // アプリのDBが正本で、ここは控え。失敗しても申込の受付・修正は止めず、応答も待たせない
 // (切り離して送り、結果は sheet_backup_log に残す。件数は管理画面に出る)。
 const sheetBackup = require("./lib/sheets-backup").create();
-function backupSubmission(submissionId, kind) {
-  if (!sheetBackup.enabled || !submissionId) return;
-  setImmediate(async () => {
-    let logId = null;
-    try {
-      const b = db.buildBackupRows(submissionId, kind);
-      if (!b || !b.rows.length) return;
-      logId = db.recordBackupAttempt(b);
-      db.finishBackup(logId, await sheetBackup.append(b.rows));
-    } catch (e) {
-      console.error("[sheet-backup] 失敗:", e && e.message);
-      if (logId != null) { try { db.finishBackup(logId, { ok: false, error: String((e && e.message) || e) }); } catch (_) {} }
+db.configureEntryDelivery({ sheet_enabled: sheetBackup.enabled });
+let sheetBackupRunning=false, sheetBackupTimer=null, sheetBackupNextAt=0;
+async function deliverSheetBackups(tournamentId=null, limit=4) {
+  if (!sheetBackup.enabled || sheetBackupRunning) return {sent:0,succeeded:0,failed:0,busy:sheetBackupRunning};
+  sheetBackupRunning=true;
+  const summary={sent:0,succeeded:0,failed:0};
+  try {
+    for (let i=0;i<Math.min(4,Math.max(1,limit));i++) {
+      // 一件ずつ確保し、先の通信待ちで後続のlease期限を使い切らない。
+      const job=db.claimSheetBackups(tournamentId,Date.now(),1)[0];
+      if (!job) break;
+      let result;
+      try { result=await sheetBackup.append(job.rows,{deliveryId:job.delivery_id}); }
+      catch (_) { result={ok:false,error:"スプレッドシートへの接続を完了できませんでした",code:"network",retryable:true}; }
+      db.finishSheetBackup(job,result);
+      summary.sent++; summary[result?.ok ? "succeeded" : "failed"]++;
     }
-  });
+    return summary;
+  } finally { sheetBackupRunning=false; }
+}
+function scheduleSheetBackups() {
+  if (!sheetBackup.enabled || sheetBackupRunning || sheetBackupTimer) return;
+  const delay=Math.max(0,sheetBackupNextAt-Date.now());
+  sheetBackupTimer=setTimeout(()=>{
+    sheetBackupTimer=null;
+    // 1分16件の控えを上限にし、同一GoogleアカウントのAPI枠を受付集中で使い切らない。
+    sheetBackupNextAt=Date.now()+15000;
+    deliverSheetBackups().catch(()=>console.error("[sheet-backup] 控えの送信処理を完了できませんでした"));
+  },delay);
+  sheetBackupTimer.unref();
+}
+function backupSubmission(submissionId) {
+  // 送信待ちは保存transactionで確定済み。ここは配送の起動だけを行う。
+  if (submissionId) scheduleSheetBackups();
 }
 function backupFromChange(rec) {
   if (!rec?.submission_id) return;
@@ -1604,8 +1636,6 @@ function scheduleEntryMail(submissionId = null) {
 }
 
 const ENTRY_DUPLICATE_CONFIRMATION_KEY = crypto.randomBytes(32);
-const entryDuplicateReviewLimit = rateLimit({ windowMs: 60000, max: 30 });
-const entryReceiptLimit = rateLimit({ windowMs: 60000, max: 60 });
 function signEntryDuplicateConfirmation(opId, digest, review, expires = Date.now() + 15 * 60 * 1000) {
   const mac = crypto.createHmac("sha256", ENTRY_DUPLICATE_CONFIRMATION_KEY)
     .update(JSON.stringify([opId, digest, review, expires])).digest("hex");
@@ -1618,18 +1648,25 @@ function verifyEntryDuplicateConfirmation(token, opId, digest, review) {
 }
 
 app.post("/api/public/tournaments/:id/submit-team-entry",
-  (req, res, next) => (req.query.review === "receipt" ? entryReceiptLimit
-    : req.query.review === "duplicates" ? entryDuplicateReviewLimit : entryRateLimit)(req, res, next),
-  express.text({ limit: "1mb", type: ["text/plain", "application/json"] }),
-  async (req, res) => {
+  (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
     const origin = req.get("Origin");
     if (origin) {
       if (origin !== appOriginOf(req) && !CORS_ALLOW_ORIGINS.has(origin)) {
         return res.status(403).json({ error: "許可されていない送信元です" });
       }
       res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Expose-Headers", "Retry-After");
       res.setHeader("Vary", "Origin");
     }
+    next();
+  },
+  (req, res, next) => entryLimits.ipGuard(req, res, next),
+  (req, res, next) => express.text({ limit: "1mb", type: ["text/plain", "application/json"] })(req, res, error => {
+    if (error?.type === "entity.too.large") return res.status(413).json({ error: "申込データが大きすぎます。入力は残っています。件数や自由記入の長さを確認してください。" });
+    next(error);
+  }),
+  (req, res, next) => {
     let payload = req.body;
     if (typeof payload === "string") {
       try { payload = JSON.parse(payload); }
@@ -1638,6 +1675,12 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
     if (!payload || typeof payload !== "object") {
       return res.status(400).json({ error: "ペイロードが空です" });
     }
+    req.body = payload;
+    return (req.query.review === "receipt" ? entryLimits.receipt
+      : req.query.review === "duplicates" ? entryLimits.review : entryLimits.submit)(req, res, next);
+  },
+  async (req, res) => {
+    const payload = req.body;
     const reviewOnly = req.query.review === "duplicates";
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -1858,17 +1901,13 @@ app.get("/api/tournaments/:id/sheet-backup", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ enabled: sheetBackup.enabled, tab: sheetBackup.enabled ? sheetBackup.tab : "", ...db.getBackupState(req.params.id) });
 });
-app.post("/api/tournaments/:id/sheet-backup/resend", requireAdmin, async (req, res) => {
+app.post("/api/tournaments/:id/sheet-backup/resend", requireAdmin, (req, res) => {
   if (!db.getTournament(req.params.id)) return res.status(404).json({ error: "大会が見つかりません" });
   if (!sheetBackup.enabled) return res.status(400).json({ error: "スプレッドシートの控えは設定されていません" });
-  const items = db.listBackupToResend(req.params.id, 30);
-  let ok = 0, ng = 0;
-  for (const it of items) {
-    const r = await sheetBackup.append(it.rows);
-    db.finishBackup(it.id, r);
-    if (r.ok) ok++; else ng++;
-  }
-  res.json({ ok: true, sent: items.length, succeeded: ok, failed: ng, ...db.getBackupState(req.params.id) });
+  const recovered=db.queueMissingBackups(req.params.id);
+  const queued=db.retrySheetBackups(req.params.id,30);
+  scheduleSheetBackups();
+  res.status(202).json({ok:true,queued:true,queued_count:queued,recovered,...db.getBackupState(req.params.id)});
 });
 
 // 本部の一括登録(締切後も可): Excelテンプレの書き出しと、記入済みファイルの読み取り(登録はしない)。
@@ -3460,12 +3499,17 @@ app.get("/api/public/tournaments/:id/standings", requirePublicTournament, (req, 
     matches: db.getLeagueMatchResults(req.params.id, event, block) });
 });
 app.put("/api/entrants/:id", requireAdmin, (req, res) => {
-  const cur = db.getEntrant(req.params.id);
-  if (cur && occStale(cur, req.body)) return sendConflict(res, cur);
-  const e = db.updateEntrant(req.params.id, stripOcc(req.body) || {});
-  if (!e) return res.status(404).json({ error: "エントリーが見つかりません" });
-  backupFromChange(db.recordAdminEntrantChange(cur, e, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
-  res.json(e);
+  const saved = db.withEntryChangeTransaction(() => {
+    const cur = db.getEntrant(req.params.id);
+    if (cur && occStale(cur, req.body)) return { conflict: cur };
+    const entrant = db.updateEntrant(req.params.id, stripOcc(req.body) || {});
+    const change = entrant && db.recordAdminEntrantChange(cur, entrant, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"});
+    return { entrant, change };
+  });
+  if (saved.conflict) return sendConflict(res, saved.conflict);
+  if (!saved.entrant) return res.status(404).json({ error: "エントリーが見つかりません" });
+  backupFromChange(saved.change);
+  res.json(saved.entrant);
 });
 // 枠の編集グリッドのDB検索編集: 既存 entrant のメンバー(本人/相方)を選手マスタにリンク上書き。
 app.post("/api/entrants/:id/member-from-player", requireAdmin, (req, res) => {
@@ -3478,12 +3522,18 @@ app.post("/api/entrants/:id/member-from-player", requireAdmin, (req, res) => {
 app.delete("/api/entrants/:id", requireAdmin, (req, res) => {
   // 組合せ画面からの削除は base_rev(クエリ)で楽観ロック。entrant 削除は配置枠も書き換えるため、
   // 他端末が抽選/組合せを変更済みなら 409 で弾く。base_rev 未指定(従来の一覧からの削除)は通す。
-  const e = db.getEntrant(req.params.id);
-  if (e && req.query && req.query.base_rev && bracketRevStale(e.tournament_id, e.event, req.query)) {
-    return sendBracketConflict(res, e.tournament_id, e.event);
-  }
-  db.deleteEntrant(req.params.id);
-  if (e) backupFromChange(db.recordAdminEntrantChange(e, null, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
+  const saved = db.withEntryChangeTransaction(() => {
+    const entrant = db.getEntrant(req.params.id);
+    if (entrant && req.query && req.query.base_rev && bracketRevStale(entrant.tournament_id, entrant.event, req.query)) {
+      return { entrant, conflict: true };
+    }
+    db.deleteEntrant(req.params.id);
+    const change = entrant && db.recordAdminEntrantChange(entrant, null, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"});
+    return { entrant, change };
+  });
+  const e = saved.entrant;
+  if (saved.conflict) return sendBracketConflict(res, e.tournament_id, e.event);
+  backupFromChange(saved.change);
   res.json({ ok: true, bracket_rev: e ? db.bracketRev(e.tournament_id, e.event) : null });
 });
 // マスタDBへのリンク
@@ -5696,10 +5746,15 @@ app.put("/api/tournaments/:id/entries/:pid/status", requireAdmin, (req, res) => 
   if (!["pending", "confirmed", "rejected"].includes(status)) {
     return res.status(400).json({ error: "status は pending/confirmed/rejected" });
   }
-  const before = db.getEntrant(req.params.pid);
-  const r = db.setEntrantStatus(req.params.pid, status);
+  const saved = db.withEntryChangeTransaction(() => {
+    const before = db.getEntrant(req.params.pid);
+    const result = db.setEntrantStatus(req.params.pid, status);
+    const change = !result.error && before && db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"});
+    return { result, change };
+  });
+  const r = saved.result;
   if (r.error) return res.status(404).json(r);
-  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
+  backupFromChange(saved.change);
   res.json(r);
 });
 app.put("/api/tournaments/:id/entries/:pid/seed", requireAdmin, (req, res) => {
@@ -5737,10 +5792,15 @@ app.post("/api/admin/purge-submission-pii", requireOwner, (req, res) => {
   res.json(r);
 });
 app.post("/api/tournaments/:id/entries/:pid/fix", requireAdmin, (req, res) => {
-  const before = db.getEntrant(req.params.pid);
-  const r = db.fixEntrant(req.params.pid, req.body || {});
+  const saved = db.withEntryChangeTransaction(() => {
+    const before = db.getEntrant(req.params.pid);
+    const result = db.fixEntrant(req.params.pid, req.body || {});
+    const change = !result.error && before && db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"});
+    return { result, change };
+  });
+  const r = saved.result;
   if (r.error) return res.status(400).json(r);
-  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
+  backupFromChange(saved.change);
   res.json(r);
 });
 // 申込の選手照合(案A): 自動一致・要確認・新規候補の一覧と、人による確定。
@@ -6028,7 +6088,7 @@ function _templateEvents(tournament) {
   const full = new Set(((cap && cap.events) || []).filter(c => c.full).map(c => c.event));
   return _resolveEvents(tournament).map(e => ({ ...e, full: full.has(e.name) }));
 }
-app.get("/api/public/tournaments/:id/entry-template.xlsx", entryRateLimit, requireOpenEntryOrAdmin, (req, res) => {
+app.get("/api/public/tournaments/:id/entry-template.xlsx", entryLimits.template, requireOpenEntryOrAdmin, (req, res) => {
   try {
     const tournament = req.entryTournament;
     const buf = entryTemplate.buildEntryTemplate({ tournament, events: _templateEvents(tournament),
@@ -6046,7 +6106,7 @@ app.get("/api/public/tournaments/:id/entry-template.xlsx", entryRateLimit, requi
 });
 const { readPublicEntry, INPUT_BYTES } = require("./lib/entry-upload");
 app.post("/api/public/tournaments/:id/entry-template/read",
-  entryRateLimit,
+  entryLimits.upload,
   express.text({ limit: "2mb", type: ["text/plain", "application/json"] }),
   requireOpenEntryOrAdmin,
   async (req, res) => {
@@ -6307,16 +6367,17 @@ function lanIPv4s() {
 }
 // テスト時(require('../server'))はサーバを起動せず app と内部関数だけ公開する。
 // 本番(node server.js)は require.main===module が真になり従来どおり起動・常駐する。
-module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, makeSuggestTicket, useSuggestTicket, effectiveBrowserSession } };
+module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, deliverSheetBackups, makeSuggestTicket, useSuggestTicket, effectiveBrowserSession } };
 
 if (require.main === module) {
-setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); }, 15000).unref();
+setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); scheduleSheetBackups(); }, 15000).unref();
 db.pruneEntryReceipts();
 setInterval(() => {
   try { db.pruneEntryReceipts(); } catch (_) { console.error("[entry receipt] 期限切れの確認控えを削除できませんでした"); }
 }, 60000).unref();
 // 会場運用ではホスト未指定のまま LAN 接続を許可する。本番は nginx と同じサーバー内に限定する。
 const server = app.listen(PORT, BIND_HOST, () => {
+  scheduleEntryMail(); scheduleEntryChangeMail(); scheduleSheetBackups();
   console.log(`\n卓球大会運営アプリ 起動中`);
   console.log(`   閲覧画面:  http://localhost:${PORT}/viewer`);
   console.log(`   管理画面:  http://localhost:${PORT}/admin`);

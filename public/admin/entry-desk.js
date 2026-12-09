@@ -971,7 +971,9 @@
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDateTime(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
-        ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認") +
+        (m.state === "pending" && m.wait_reason === "quota"
+          ? "送信枠の回復待ち" + (m.due_at ? "（再開予定 " + jpDateTime(m.due_at) + "）" : "")
+          : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認")) +
         mailDateText(m))),
       r.issues.map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,

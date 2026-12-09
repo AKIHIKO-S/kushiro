@@ -1698,7 +1698,7 @@ html body .toast { z-index: 100001; }
 <script src="/admin/session-guard.js?v=20261203h"></script>
 <script src="/admin/login-security.js?v=20261204a"></script>
 <script src="/shared/player-search.js"></script>
-<script src="/admin/entry-desk.js?v=20261209e"></script>
+<script src="/admin/entry-desk.js?v=20261209f"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
 <script>
@@ -3950,15 +3950,20 @@ const A = {
      // Google スプレッドシートへの控え(設定されているときだけ出す)。失敗しても申込は受け付けている。
      const bk = await api.get(`/api/tournaments/${t.id}/sheet-backup`).catch(() => null);
      if (bk && bk.enabled) {
-       const bad = (bk.failed || 0) + (bk.pending || 0);
+       const bad = (bk.failed || 0) + (bk.pending || 0) + (bk.sending || 0) + (bk.missing || 0);
        parts.push(h("div", { className: "text-xs", style: { marginBottom: "10px", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center",
          color: bad ? "#92400e" : "#166534" } },
          h("span", { style: { fontWeight: "700" } }, bad ? `スプレッドシートの控え: 未送信 ${bad}件` : `スプレッドシートの控え: すべて送信済み(${bk.ok || 0}件)`),
-         bad ? h("span", { className: "text-sub" }, "申込は本部に保存されています。控えだけが送れていません。" + (bk.last_error ? "(" + bk.last_error + ")" : "")) : null,
+         bad ? h("span", { className: "text-sub" }, "申込は本部に保存されています。" +
+           (bk.sending ? `送信中 ${bk.sending}件。` : "") + (bk.deferred ? `自動再試行待ち ${bk.deferred}件。` : "") +
+           (bk.missing ? `控え未作成 ${bk.missing}件。` : "") +
+           (bk.legacy ? "以前の送信結果が未確認の控えは、内容を確認してから再送してください。" : "") +
+           (bk.last_error ? "(" + bk.last_error + ")" : "")) : null,
          bad ? h("button", { className: "btn btn-sm", onClick: async (e) => {
            e.target.disabled = true;
            const r = await api.post(`/api/tournaments/${t.id}/sheet-backup/resend`, {});
            if (r && r.error) toast(r.error, "err");
+           else if (r.queued) toast("控えの送信を予約しました。送信結果はこの欄で確認してください。", "ok");
            else toast(`控えを再送: 成功 ${r.succeeded}件` + (r.failed ? `・失敗 ${r.failed}件` : ""), r.failed ? "err" : "ok");
            load();
          } }, "未送信を再送する") : null));
