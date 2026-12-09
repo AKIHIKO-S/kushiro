@@ -982,6 +982,12 @@ try {
       sqlite.prepare("ALTER TABLE entry_changes ADD COLUMN change_group TEXT DEFAULT ''").run();
     }
   } catch (e) { console.error("entry_changes migration error:", e.message); }
+  const mailCols = sqlite.prepare("PRAGMA table_info(entry_change_mail_jobs)").all();
+  for (const name of ["applicant_sent", "admin_sent"]) {
+    if (!mailCols.some(c => c.name === name)) {
+      sqlite.exec(`ALTER TABLE entry_change_mail_jobs ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
 } catch (e) { console.error("migration error:", e.message); }
 
 // ── 追加インデックス (#23) ──────────────────────────────
@@ -9978,36 +9984,54 @@ function getSubmissionById(submissionId) {
   return _submissionView(sub);
 }
 
+function queueEntryChangeMail(id, submissionId, lines, mode) {
+  if (!mode) return;
+  sqlite.prepare("INSERT INTO entry_change_mail_jobs(id,submission_id,lines_json,state) VALUES (?,?,?,?)")
+    .run(id, submissionId, JSON.stringify(lines), mode === "disabled" ? "failed" : "pending");
+}
+
 function claimEntryChangeMail(now = Date.now()) {
   return sqlite.prepare(`UPDATE entry_change_mail_jobs
     SET state='sending', due_at=@lease, attempts=attempts+1
     WHERE id IN (SELECT id FROM entry_change_mail_jobs
       WHERE state IN ('pending','sending') AND due_at<=@now ORDER BY due_at,rowid LIMIT 4)
-    RETURNING id, submission_id, lines_json, attempts`).all({now,lease:now+300000});
+    RETURNING id, submission_id, lines_json, attempts, due_at, applicant_sent, admin_sent`).all({now,lease:now+300000});
 }
 
 function getEntryChangeMailContent(job) {
   const sub = submissionStmts.getById.get(job.submission_id);
   const tournament = sub && stmts.getTournament.get(sub.tournament_id);
   if (!tournament) return null;
-  const revision = sqlite.prepare("SELECT reason FROM entry_changes WHERE submission_id=? AND change_group=? LIMIT 1")
+  const revision = sqlite.prepare("SELECT reason,actor FROM entry_changes WHERE submission_id=? AND change_group=? LIMIT 1")
     .get(job.submission_id,job.id);
-  return {tournament, kind:"edit", actor:"applicant", lines:_parseArr(job.lines_json), reason:revision?.reason || ""};
+  return {...getEntryMailContent(sub.id, "admin"), tournament, kind:"edit", actor:revision?.actor || "applicant",
+    lines:_parseArr(job.lines_json), reason:revision?.reason || ""};
+}
+
+function finishEntryChangeRecipient(job, recipient, now = Date.now()) {
+  if (!["applicant", "admin"].includes(recipient)) return false;
+  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET ${recipient}_sent=1
+    WHERE id=? AND state='sending' AND attempts=? AND due_at=? AND due_at>?`)
+    .run(job.id, job.attempts, job.due_at, now).changes > 0;
 }
 
 function finishEntryChangeMail(job, ok, now = Date.now()) {
   const state = ok ? "sent" : job.attempts>=3 ? "failed" : "pending";
   return sqlite.prepare(`UPDATE entry_change_mail_jobs SET state=?,due_at=?
-    WHERE id=? AND state='sending' AND attempts=? AND due_at>?`)
-    .run(state,state==="pending"?now+job.attempts*60000:0,job.id,job.attempts,now).changes;
+    WHERE id=? AND state='sending' AND attempts=? AND due_at=? AND due_at>?`)
+    .run(state,state==="pending"?now+job.attempts*60000:0,job.id,job.attempts,job.due_at,now).changes;
 }
 
 function entryChangeMailStatus(submissionId, id) {
-  return sqlite.prepare("SELECT id,state FROM entry_change_mail_jobs WHERE submission_id=? AND id=?").get(submissionId,id);
+  const row = sqlite.prepare("SELECT id,state,applicant_sent,admin_sent FROM entry_change_mail_jobs WHERE submission_id=? AND id=?").get(submissionId,id);
+  if (!row) return null;
+  return {id:row.id, state:row.state,
+    office_state:row.admin_sent || row.state === "sent" ? "sent" : row.state,
+    applicant_state:row.applicant_sent ? "sent" : row.state === "sent" ? "not_requested" : row.state};
 }
 
 function retryEntryChangeMail(submissionId, id) {
-  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET state='pending',due_at=0
+  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET state='pending',attempts=0,due_at=0
     WHERE submission_id=? AND id=? AND state IN ('failed','pending')`).run(submissionId,id).changes>0;
 }
 
@@ -10037,11 +10061,11 @@ function retryEntryMail(id, recipient) {
 function getEntryMailContent(id, recipient) {
   const sub = submissionStmts.getById.get(id);
   const tournament = sub && stmts.getTournament.get(sub.tournament_id);
-  if (!tournament || !sub.contact_email) return null;
+  if (!tournament) return null;
   const cfg = _eventCfgOf(tournament);
-  const entries = sqlite.prepare("SELECT * FROM entrants WHERE submission_id=?").all(id)
-    .filter(isConfirmedEntry).map(e => _entrantToPayloadEntry(e, tournament, cfg));
-  if (!entries.length) return null;
+  const rows = sqlite.prepare("SELECT * FROM entrants WHERE submission_id=? ORDER BY rowid").all(id);
+  const entries = rows.filter(isConfirmedEntry).map(e => _entrantToPayloadEntry(e, tournament, cfg));
+  const documentEntries = rows.map(e => _entrantToPayloadEntry(e, tournament, cfg));
   const extra = _parseObj(sub.extra_json);
   const answers = resolveFieldConfig(tournament).custom;
   const fields = { submission: answers.filter(c => c.scope !== "player"), player: answers.filter(c => c.scope === "player") };
@@ -10053,7 +10077,8 @@ function getEntryMailContent(id, recipient) {
   if (token) submissionStmts.addToken.run(_hashToken(token), id);
   const options = _parseObj(sub.options_json);
   return { tournament, formData, fields, result: { submission_id: id, applicant_token: token, entry_count: entries.length,
-    created_entries: entries, total_amount: sub.total_amount, options: Array.isArray(options) ? options : [] } };
+    created_entries: entries, document_entries: documentEntries, total_amount: sub.total_amount,
+    updated_at: sub.updated_at || sub.created_at, options: Array.isArray(options) ? options : [] } };
 }
 
 // ── 申込設定のコピー(去年の同じ大会の設定をそのまま使う) ────────────────
@@ -10344,18 +10369,22 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
     if (amsg) return { error: amsg, validation: true };
   }
 
-  const updated = updateEntrant(ent.id, patch);
-  if (!updated) return { error: "変更に失敗しました" };
-  const after = {
-    event: ent.event, name: updated.display_name || updated.name,
-    slot: isPair ? slot : undefined,
-    target: name, team: patch.team !== undefined ? patch.team : (patch.partner_team !== undefined ? patch.partner_team : before.team),
-  };
-  _recordEntryChange({
-    tournament_id: ent.tournament_id, submission_id: sub.id, entrant_id: ent.id, event: ent.event,
-    kind: "replace", before, after, reason: args.reason, actor: "applicant",
-  });
-  return { ok: true, entrant_id: ent.id, before, after, tournament: t };
+  return sqlite.transaction(() => {
+    const updated = updateEntrant(ent.id, patch);
+    if (!updated) return { error: "変更に失敗しました" };
+    const after = {
+      event: ent.event, name: updated.display_name || updated.name,
+      slot: isPair ? slot : undefined,
+      target: name, team: patch.team !== undefined ? patch.team : (patch.partner_team !== undefined ? patch.partner_team : before.team),
+    };
+    const group = uid();
+    _recordEntryChange({
+      tournament_id: ent.tournament_id, submission_id: sub.id, entrant_id: ent.id, event: ent.event,
+      kind: "replace", before, after, reason: args.reason, actor: "applicant", change_group: group,
+    });
+    queueEntryChangeMail(group, sub.id, [`${ent.event}: ${before.target || before.name} → ${after.target || after.name}`], args.notifyOffice);
+    return { ok: true, group, entrant_id: ent.id, before, after, tournament: t };
+  })();
 }
 
 function applicantReplaceEntrantBySubmission(submissionId, entrantId, args) {
@@ -10363,23 +10392,27 @@ function applicantReplaceEntrantBySubmission(submissionId, entrantId, args) {
 }
 
 // 申込者が出場を取り消す。物理削除せず status='cancelled' にし、枠と金額を戻す。
-function applicantCancelEntrant(token, entrantId, reason, submissionId) {
+function applicantCancelEntrant(token, entrantId, reason, submissionId, opts = {}) {
   const chk = _checkApplicantEditable(token, entrantId, submissionId);
   if (chk.error) return chk;
   const { sub, ent, t } = chk;
   const before = { event: ent.event, name: ent.display_name || ent.name, team: ent.team || "", fee: ent.fee || 0 };
-  const updated = updateEntrant(ent.id, { status: "cancelled" });
-  if (!updated) return { error: "取消に失敗しました" };
-  const total = _recalcSubmissionTotal(sub.id);
-  _recordEntryChange({
-    tournament_id: ent.tournament_id, submission_id: sub.id, entrant_id: ent.id, event: ent.event,
-    kind: "cancel", before, after: null, reason, actor: "applicant",
-  });
-  return { ok: true, entrant_id: ent.id, before, total_amount: total, tournament: t };
+  return sqlite.transaction(() => {
+    const updated = updateEntrant(ent.id, { status: "cancelled" });
+    if (!updated) return { error: "取消に失敗しました" };
+    const total = _recalcSubmissionTotal(sub.id);
+    const group = uid();
+    _recordEntryChange({
+      tournament_id: ent.tournament_id, submission_id: sub.id, entrant_id: ent.id, event: ent.event,
+      kind: "cancel", before, after: null, reason, actor: "applicant", change_group: group,
+    });
+    queueEntryChangeMail(group, sub.id, [`${ent.event}: ${before.name} の出場を取消`], opts.notifyOffice);
+    return { ok: true, group, entrant_id: ent.id, before, total_amount: total, tournament: t };
+  })();
 }
 
-function applicantCancelEntrantBySubmission(submissionId, entrantId, reason) {
-  return applicantCancelEntrant("", entrantId, reason, submissionId);
+function applicantCancelEntrantBySubmission(submissionId, entrantId, reason, opts) {
+  return applicantCancelEntrant("", entrantId, reason, submissionId, opts);
 }
 
 // 大会の変更履歴(新しい順)。管理画面の申込管理で表示する。
@@ -11093,10 +11126,9 @@ function editSubmission(submissionId, patch, opts) {
       tournament_id: t.id, submission_id: sub.id, entrant_id: c.entrant_id, event: c.event,
       kind: c.kind, before: c.before, after: c.after, reason, actor, change_group: group,
     }));
-    if (actor === "applicant" && opts.notifyOffice && changes.length) {
+    if (opts.notifyOffice && changes.length) {
       const lines=changes.slice(0,30).map(c=>(c.event ? c.event+": " : "")+c.summary);
-      sqlite.prepare("INSERT INTO entry_change_mail_jobs(id,submission_id,lines_json,state) VALUES (?,?,?,?)")
-        .run(group,sub.id,JSON.stringify(lines),opts.notifyOffice==="disabled"?"failed":"pending");
+      queueEntryChangeMail(group, sub.id, lines, opts.notifyOffice);
     }
     _recalcSubmissionTotal(sub.id);
     sqlite.prepare(`UPDATE entry_submissions SET updated_at=datetime('now','localtime') WHERE id=?`).run(sub.id);
@@ -11149,6 +11181,7 @@ function recordAdminEntrantChange(before, after, opts) {
       reason: _str(opts.reason, 200) || "管理画面の出場者編集", actor: "admin", change_group: group });
     _recalcSubmissionTotal(sub.id);
     sqlite.prepare(`UPDATE entry_submissions SET updated_at=datetime('now','localtime') WHERE id=?`).run(sub.id);
+    queueEntryChangeMail(group, sub.id, [_changeSummary(kind, rowBefore, rowAfter)], opts.notifyOffice);
   })();
   return { group, submission_id: sub.id, tournament: t, kind };
 }
@@ -11397,7 +11430,7 @@ function getEntryDesk(tournamentId) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id, []);
     mailBy.get(job.submission_id).push(job);
   }
-  for (const job of sqlite.prepare(`SELECT j.submission_id,'change' AS recipient,j.state,j.attempts,j.id AS notice_id,j.created_at
+  for (const job of sqlite.prepare(`SELECT j.submission_id,'change' AS recipient,j.state,j.attempts,j.id AS notice_id,j.created_at,j.applicant_sent,j.admin_sent
     FROM entry_change_mail_jobs j JOIN entry_submissions s ON s.id=j.submission_id
     WHERE s.tournament_id=? ORDER BY j.created_at DESC,j.rowid DESC`).all(t.id)) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id,[]);
@@ -11468,7 +11501,7 @@ function getEntryDesk(tournamentId) {
     });
     const mail = mailBy.get(s.id) || [];
     for (const job of mail) if (job.state === "failed" || (job.state === "pending" && job.attempts)) {
-      const label = job.recipient === "change" ? "申込修正の事務局通知" : job.recipient === "admin" ? "運営通知" : "申込者控え";
+      const label = job.recipient === "change" ? "申込修正の控え・事務局通知" : job.recipient === "admin" ? "運営通知" : "申込者控え";
       issues.push({ key: `mail:${job.notice_id || job.recipient}`, type: "mail", recipient: job.recipient, notice_id:job.notice_id,
         title: `${label}を送信できていません`,
         detail: "申込は保存済みです。メールだけを再送できます。" });
@@ -11488,7 +11521,7 @@ function getEntryDesk(tournamentId) {
         zendo: _deskZendo(e),
         pair_wish: _isPairWish(e),
         status: e.status || "confirmed" })),
-      issues, mail: mail.map(({ recipient, state, created_at }) => ({ recipient, state, created_at })),
+      issues, mail: mail.map(({ recipient, state, created_at, applicant_sent, admin_sent }) => ({ recipient, state, created_at, applicant_sent, admin_sent })),
     };
   }).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));
   const sumAll = summarizeEntries(all);
@@ -16858,7 +16891,7 @@ module.exports = {
   findCrossGroupDuplicates, getSubmissionEditView, editSubmission, recordAdminEntrantChange, getSubmissionList, listAdminNotifications, suggestTeams, suggestPlayers, __resetSuggestCache, buildBackupRows, recordBackupAttempt, finishBackup, getBackupState, listBackupToResend,
   copyEntrySettings, listEntrySettingSources,
   claimEntryMail, finishEntryMail, retryEntryMail, getEntryMailContent,
-  claimEntryChangeMail, getEntryChangeMailContent, finishEntryChangeMail, entryChangeMailStatus, retryEntryChangeMail,
+  claimEntryChangeMail, getEntryChangeMailContent, finishEntryChangeMail, finishEntryChangeRecipient, entryChangeMailStatus, retryEntryChangeMail,
   resolveEntryOptions, sanitizeEntryOptions, priceEntryOptions,
   findEntrantDataIssues, fixEntrant, bulkFixEntrantInference,
   updateEntrySettings, getOpenTournaments, getUsedEventsCatalog,

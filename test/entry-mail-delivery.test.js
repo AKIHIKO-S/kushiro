@@ -14,6 +14,13 @@ const nodemailer = require("nodemailer");
 const mailer = require("../mailer");
 const db = require("../db");
 const { app, __test__ } = require("../server");
+async function until(check) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(check(), "メール処理の完了待ちが期限を超えました");
+}
 
 test("申込保存・集計とメールを分離し、失敗した運営通知だけを再送する", async t => {
   const mail = [];
@@ -56,8 +63,11 @@ test("申込保存・集計とメールを分離し、失敗した運営通知�
   assert.equal(db.getEntryDesk(tournament.id).totals.entries, 1);
   assert.equal(db.getEntryDesk(tournament.id).events[0].count, 1);
   assert.equal((await request(url, form, { "X-Op-Id": "fixture-1" })).status, 201);
+  await until(() => mail.length === 2);
   assert.equal(mail.length, 2);
   for (const message of mail) {
+    assert.equal(message.attachments.length, 2);
+    assert.ok(message.attachments.every(a => Buffer.isBuffer(a.content) && a.content.subarray(0, 5).toString() === "%PDF-"));
     assert.match(message.text, /中学男子シングルス.*検証 選手/);
     assert.match(message.text, /学年: 中2.*学校名: 架空中学/);
     assert.doesNotMatch(message.text, /2085-04-10/);
@@ -84,6 +94,7 @@ test("申込保存・集計とメールを分離し、失敗した運営通知�
   failAdmin = false;
   assert.equal((await request(retry, { recipient: "admin" }, { "X-Admin-Key": process.env.ADMIN_KEY })).status, 202);
   await __test__.deliverEntryMail();
+  await until(() => db.getEntryDesk(tournament.id).rows[0].mail.find(m => m.recipient === "admin").state === "sent");
   row = db.getEntryDesk(tournament.id).rows[0];
   assert.equal(row.mail.find(m => m.recipient === "admin").state, "sent");
   assert.equal(mail.length, 3);
@@ -144,8 +155,81 @@ test("申込修正は保存済みの詳細を返し、事務局への未送信�
   assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"pending");
   accepted=true;
   assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,202);
+  await until(() => db.entryChangeMailStatus(receipt.submission_id, saved.notification.id).state === "sent");
   assert.equal((await (await fetch(base+notice,{headers:{Cookie:cookie}})).json()).state,"sent");
   assert.equal((await post(retry,{recipient:"change",notice_id:saved.notification.id},admin)).status,409);
-  assert.equal(send.mock.callCount(),2);
+  assert.equal(send.mock.callCount(),4);
   assert.equal(send.mock.calls[1].arguments[0].adminUrl,process.env.PUBLIC_BASE_URL+"/admin#desk/"+tournament.id);
+  assert.equal(send.mock.calls[0].arguments[0].recipient, "applicant");
+});
+
+test("修正通知は成功した宛先を再送せず、最新の保存データからPDFを作り直す", async t => {
+  const pdf = require("../lib/entry-mail-pdf");
+  const attachments = [];
+  let failOffice = true;
+  t.mock.method(pdf, "buildEntryMailAttachments", async data => {
+    attachments.push(data);
+    return ["申込控え", "参考徴収額"].map(filename => ({filename: filename+".pdf", content:Buffer.from("%PDF-fixture"), contentType:"application/pdf"}));
+  });
+  const sent = [];
+  t.mock.method(mailer, "sendEntryChangeNotification", async data => {
+    const files = await pdf.buildEntryMailAttachments(data);
+    sent.push({data, files});
+    if (data.recipient === "admin" && failOffice) throw new Error("fixture SMTP failure");
+    return {accepted:["fixture@example.invalid"]};
+  });
+  const tournament = db.createTournament({name:"修正PDF検証", date:"2099-05-02"});
+  const event = "男子シングルス";
+  db.updateEntrySettings(tournament.id, {entries_open:1,event_config:[{name:event,type:"singles",fee:700}]});
+  const r = db.createTeamEntry(tournament.id,{team_name:"架空クラブ",contact_name:"架空担当",contact_email:"club@example.invalid",
+    entries:[{event,name:"架空 甲",team:"架空クラブ"}]});
+  const edit = db.editSubmission(r.submission_id,{contact:{contact_name:"変更 担当"}},{actor:"applicant",notifyOffice:"enabled"});
+  await __test__.deliverEntryChangeMail();
+  assert.deepEqual(db.entryChangeMailStatus(r.submission_id,edit.group),{id:edit.group,state:"pending",office_state:"pending",applicant_state:"sent"});
+  assert.equal(sent.length,2);
+  assert.equal(sent[0].data.formData.contact_name,"変更 担当");
+  assert.equal(sent[0].data.result.total_amount,700);
+  db.editSubmission(r.submission_id,{contact:{contact_name:"最新 担当"}},{actor:"admin"});
+  failOffice=false;
+  assert.equal(db.retryEntryChangeMail(r.submission_id,edit.group),true);
+  await __test__.deliverEntryChangeMail();
+  assert.equal(sent.length,3);
+  assert.equal(sent[2].data.recipient,"admin");
+  assert.equal(sent[2].data.formData.contact_name,"最新 担当");
+  assert.equal(db.entryChangeMailStatus(r.submission_id,edit.group).state,"sent");
+  assert.equal(attachments.length,3);
+  assert.equal(db.getSubmissionById(r.submission_id).total_amount,700);
+});
+
+test("PDF生成失敗でも修正と受付集計を保持し、再送で回復できる", async t => {
+  t.mock.method(mailer,"sendEntryChangeNotification",async()=>{throw new Error("PDF fixture failure");});
+  const tournament=db.createTournament({name:"PDF失敗検証",date:"2099-05-03"});
+  const event="男子シングルス";
+  db.updateEntrySettings(tournament.id,{entries_open:1,event_config:[{name:event,type:"singles",fee:500}]});
+  const r=db.createTeamEntry(tournament.id,{team_name:"架空クラブ",contact_name:"架空担当",contact_email:"club@example.invalid",contact_tel:"000-0000-0000",entries:[{event,name:"架空 乙",team:"架空クラブ"}]});
+  const change=db.editSubmission(r.submission_id,{contact:{contact_name:"保存 担当"}},{actor:"applicant",notifyOffice:"enabled"});
+  assert.ok(change.ok,change.error);
+  await __test__.deliverEntryChangeMail();
+  assert.equal(db.getSubmissionById(r.submission_id).contact_name,"保存 担当");
+  assert.equal(db.getEntryDesk(tournament.id).totals.entries,1);
+  assert.equal(db.entryChangeMailStatus(r.submission_id,change.group).state,"pending");
+  assert.ok(db.getEntryDesk(tournament.id).rows[0].issues.some(i=>i.notice_id===change.group));
+  assert.equal(db.retryEntryChangeMail(r.submission_id,change.group),true);
+  t.mock.method(mailer,"sendEntryChangeNotification",async()=>({accepted:["fixture@example.invalid"]}));
+  await __test__.deliverEntryChangeMail();
+  assert.equal(db.entryChangeMailStatus(r.submission_id,change.group).state,"sent");
+});
+
+test("全取消でも取消の原本をメール生成用に残し、参考額は0円にする", () => {
+  const tournament=db.createTournament({name:"取消PDF検証",date:"2099-05-04"});
+  const event="男子シングルス";
+  db.updateEntrySettings(tournament.id,{entries_open:1,event_config:[{name:event,type:"singles",fee:500}]});
+  const r=db.createTeamEntry(tournament.id,{contact_email:"club@example.invalid",entries:[{event,name:"架空 丙",team:"架空クラブ"}]});
+  const cancelled=db.applicantCancelEntrantBySubmission(r.submission_id,r.entrant_ids[0],"確認",{notifyOffice:"disabled"});
+  assert.ok(cancelled.group);
+  const content=db.getEntryMailContent(r.submission_id,"admin");
+  assert.equal(content.result.created_entries.length,0);
+  assert.equal(content.result.total_amount,0);
+  assert.equal(content.result.document_entries[0].status,"cancelled");
+  assert.equal(db.entryChangeMailStatus(r.submission_id,cancelled.group).state,"failed");
 });

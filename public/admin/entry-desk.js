@@ -937,8 +937,9 @@
     return [
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDate(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
-        (m.recipient === "change" ? "修正の事務局通知" + (m.created_at ? "（" + m.created_at + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
-        ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認"))),
+        (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（" + m.created_at + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
+        ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認") +
+        (m.recipient === "change" && m.state !== "sent" ? "（申込者：" + (m.applicant_sent ? "送信済み" : "未送信") + "／事務局：" + (m.admin_sent ? "送信済み" : "未送信") + "）" : ""))),
       r.issues.map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,
         i.type === "mail" ? h("div", {}, h("button", { class: "ed-btn", type: "button", onclick: (e) => resend(r, i, e.currentTarget) }, "このメールを再送")) : null)),
@@ -978,7 +979,7 @@
   }
 
   async function resend(r, i, btn) {
-    const label=i.recipient==="change" ? "修正の事務局通知" : i.recipient==="admin" ? "運営通知" : "申込者控え";
+    const label=i.recipient==="change" ? "修正のPDF控え・事務局通知（未送信の宛先のみ）" : i.recipient==="admin" ? "運営通知" : "申込者控え";
     confirmSheet("メールを再送します", (r.team_name || "(団体名なし)") + " の" + label + "メールを、もう一度送ります。送ったメールは取り消せません。", "再送する", async () => {
       btn.disabled = true;
       const url = "/api/submissions/" + r.submission_id + "/mail-resend";

@@ -1539,10 +1539,19 @@ async function deliverEntryChangeMail() {
     let ok=false;
     try {
       const data=db.getEntryChangeMailContent(job);
-      if (data) {
-        const result=await mailer.sendEntryChangeNotification({...data,
-          adminUrl:entryOfficeLink("desk", data.tournament.id)});
-        ok=Array.isArray(result?.accepted) && result.accepted.length>0;
+      if (data?.formData) {
+        for (const recipient of ["applicant", "admin"]) {
+          if (job[recipient+"_sent"]) continue;
+          try {
+            const result=await mailer.sendEntryChangeNotification({...data, recipient,
+              adminUrl:recipient === "admin" ? entryOfficeLink("desk", data.tournament.id) : "",
+              appOrigin:configuredLinkBase()?.origin || ""});
+            if (result?.accepted?.length && !result.rejected?.length) {
+              job[recipient+"_sent"] = db.finishEntryChangeRecipient(job, recipient) ? 1 : 0;
+            }
+          } catch (_) { /* 成功済みの宛先は再送せず、失敗した宛先だけを残す。 */ }
+        }
+        ok=!!(job.applicant_sent && job.admin_sent);
       }
     } catch (_) { /* SMTPのエラー本文に含まれる宛先は記録しない。 */ }
     db.finishEntryChangeMail(job,ok);
@@ -1552,8 +1561,10 @@ let entryChangeMailRunning=false;
 function scheduleEntryChangeMail() {
   if (entryChangeMailRunning) return;
   entryChangeMailRunning=true;
-  deliverEntryChangeMail().catch(()=>console.error("[entry mail] 修正通知の送信処理を完了できませんでした"))
-    .finally(()=>{entryChangeMailRunning=false;});
+  setImmediate(() => {
+    deliverEntryChangeMail().catch(()=>console.error("[entry mail] 修正通知の送信処理を完了できませんでした"))
+      .finally(()=>{entryChangeMailRunning=false;});
+  });
 }
 let entryMailRunning = false;
 // ── Google スプレッドシートへの控え(未設定なら何もしない) ──
@@ -1575,14 +1586,21 @@ function backupSubmission(submissionId, kind) {
     }
   });
 }
-function backupFromChange(rec) { if (rec && rec.submission_id) backupSubmission(rec.submission_id, "修正"); }
+function backupFromChange(rec) {
+  if (!rec?.submission_id) return;
+  if (rec.group && mailer.isEnabled()) scheduleEntryChangeMail();
+  backupSubmission(rec.submission_id, "修正");
+}
 
 function scheduleEntryMail(submissionId = null) {
   if (entryMailRunning) return;
   entryMailRunning = true;
-  deliverEntryMail(submissionId)
-    .catch(() => console.error("[entry mail] 送信処理を完了できませんでした"))
-    .finally(() => { entryMailRunning = false; });
+  // 日本語PDFの組版より先に受付の応答を返す。配送待ちはDBに保存済み。
+  setImmediate(() => {
+    deliverEntryMail(submissionId)
+      .catch(() => console.error("[entry mail] 送信処理を完了できませんでした"))
+      .finally(() => { entryMailRunning = false; });
+  });
 }
 
 app.post("/api/public/tournaments/:id/submit-team-entry",
@@ -1659,17 +1677,10 @@ app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), a
   const r = db.applicantReplaceEntrantBySubmission(req.auth.principal_id, String(req.params.id || ""), {
     slot: b.slot, name: b.name, furigana: b.furigana, team: b.team, player_id: b.player_id,
     grade: b.grade, birth_date: b.birth_date, answers: b.answers, reason: b.reason,
+    notifyOffice: mailer.isEnabled() ? "enabled" : "disabled",
   });
   if (r.error) return res.status(400).json({ error: r.error });
-  // 主催者へ通知(best-effort。失敗しても変更自体は成立させる)
-  try {
-    if (mailer.isEnabled() && r.tournament) {
-      await mailer.sendEntryChangeNotification({
-        tournament: r.tournament, kind: "replace", before: r.before, after: r.after,
-        reason: b.reason || "", adminUrl: entryOfficeLink("tournament", r.tournament.id),
-      });
-    }
-  } catch (e) { recordError(e, req, res, 0); }
+  if (r.group && mailer.isEnabled()) scheduleEntryChangeMail();
   backupSubmission(req.auth.principal_id, "修正");
   res.json(db.getSubmissionById(req.auth.principal_id));
 });
@@ -1677,16 +1688,10 @@ app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), a
 app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), async (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   const reason = String((req.body || {}).reason || "");
-  const r = db.applicantCancelEntrantBySubmission(req.auth.principal_id, String(req.params.id || ""), reason);
+  const r = db.applicantCancelEntrantBySubmission(req.auth.principal_id, String(req.params.id || ""), reason,
+    { notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
   if (r.error) return res.status(400).json({ error: r.error });
-  try {
-    if (mailer.isEnabled() && r.tournament) {
-      await mailer.sendEntryChangeNotification({
-        tournament: r.tournament, kind: "cancel", before: r.before, after: null,
-        reason, adminUrl: entryOfficeLink("tournament", r.tournament.id),
-      });
-    }
-  } catch (e) { recordError(e, req, res, 0); }
+  if (r.group && mailer.isEnabled()) scheduleEntryChangeMail();
   backupSubmission(req.auth.principal_id, "取消");
   res.json(db.getSubmissionById(req.auth.principal_id));
 });
@@ -1732,9 +1737,13 @@ app.get("/api/submissions/:sid/edit-view", requireAdmin, (req, res) => {
 app.put("/api/submissions/:sid", requireAdmin, async (req, res) => {
   const b = req.body || {};
   const r = db.editSubmission(req.params.sid,
-    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason }, { actor: "admin" });
+    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason },
+    { actor: "admin", notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
   if (r.error) return res.status(400).json({ error: r.error });
-  if (!r.unchanged) backupSubmission(r.submission_id, "修正");
+  if (!r.unchanged) {
+    if (mailer.isEnabled()) scheduleEntryChangeMail();
+    backupSubmission(r.submission_id, "修正");
+  }
   res.json({ ok: true, unchanged: !!r.unchanged, changes: r.changes || [],
     view: db.getSubmissionEditView(req.params.sid, { admin: true }) });
 });
@@ -3419,7 +3428,7 @@ app.put("/api/entrants/:id", requireAdmin, (req, res) => {
   if (cur && occStale(cur, req.body)) return sendConflict(res, cur);
   const e = db.updateEntrant(req.params.id, stripOcc(req.body) || {});
   if (!e) return res.status(404).json({ error: "エントリーが見つかりません" });
-  backupFromChange(db.recordAdminEntrantChange(cur, e));
+  backupFromChange(db.recordAdminEntrantChange(cur, e, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
   res.json(e);
 });
 // 枠の編集グリッドのDB検索編集: 既存 entrant のメンバー(本人/相方)を選手マスタにリンク上書き。
@@ -3438,7 +3447,7 @@ app.delete("/api/entrants/:id", requireAdmin, (req, res) => {
     return sendBracketConflict(res, e.tournament_id, e.event);
   }
   db.deleteEntrant(req.params.id);
-  if (e) backupFromChange(db.recordAdminEntrantChange(e, null));
+  if (e) backupFromChange(db.recordAdminEntrantChange(e, null, {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
   res.json({ ok: true, bracket_rev: e ? db.bracketRev(e.tournament_id, e.event) : null });
 });
 // マスタDBへのリンク
@@ -5654,7 +5663,7 @@ app.put("/api/tournaments/:id/entries/:pid/status", requireAdmin, (req, res) => 
   const before = db.getEntrant(req.params.pid);
   const r = db.setEntrantStatus(req.params.pid, status);
   if (r.error) return res.status(404).json(r);
-  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid)));
+  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
   res.json(r);
 });
 app.put("/api/tournaments/:id/entries/:pid/seed", requireAdmin, (req, res) => {
@@ -5695,7 +5704,7 @@ app.post("/api/tournaments/:id/entries/:pid/fix", requireAdmin, (req, res) => {
   const before = db.getEntrant(req.params.pid);
   const r = db.fixEntrant(req.params.pid, req.body || {});
   if (r.error) return res.status(400).json(r);
-  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid)));
+  if (before) backupFromChange(db.recordAdminEntrantChange(before, db.getEntrant(req.params.pid), {notifyOffice:mailer.isEnabled() ? "enabled" : "disabled"}));
   res.json(r);
 });
 // 申込の選手照合(案A): 自動一致・要確認・新規候補の一覧と、人による確定。

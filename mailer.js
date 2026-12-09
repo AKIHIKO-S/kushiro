@@ -14,6 +14,7 @@
 // ═══════════════════════════════════════════════════════
 const nodemailer = require("nodemailer");
 const { participantFees } = require("./lib/participant-fees");
+const entryPdf = require("./lib/entry-mail-pdf");
 
 const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || "465", 10);
@@ -357,6 +358,7 @@ async function sendConfirmationEmail(opts) {
     ...optionItems.map(o => `  ・${o.label} : ${o.qty}${o.unit || ""} - ${formatYen(o.amount)}`),
     ``,
     `  合計: ${formatYen(total)}`,
+    `  申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。`,
     ...(collectionRows.length ? ["", "■ 参加者別の徴収額（参考）",
       ...collectionRows.map(p => `  ${p.name}${p.team ? `（${p.team}）` : ""}  ${formatYen(p.amount)}`),
       `  合計: ${formatYen(collection.total)}`, `  ${collectionHelp}`] : []),
@@ -426,6 +428,7 @@ async function sendConfirmationEmail(opts) {
   <div style="text-align:right;margin-top:8px;font-size:16px;font-weight:bold;color:#7c2d12;">
     合計: ${formatYen(total)}
   </div>
+  <p style="font-size:14px;">申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。</p>
   ${collectionRows.length ? `<h2 style="font-size:14px;margin:24px 0 8px;">参加者別の徴収額（参考）</h2>
   <table style="width:100%;border-collapse:collapse;font-size:14px;">
     <thead><tr><th scope="col" style="text-align:left;">氏名</th><th scope="col" style="text-align:right;">徴収額</th></tr></thead>
@@ -452,6 +455,7 @@ async function sendConfirmationEmail(opts) {
       subject,
       text,
       html,
+      attachments: await entryPdf.buildEntryMailAttachments(opts),
     });
     if (!info.accepted?.length) return { ok: false };
     return { ok: true, message_id: info.messageId };
@@ -489,6 +493,7 @@ async function sendAdminNotification(opts) {
     ...(result.options || []).map(o => `・${o.label}: ${o.qty}${o.unit || ""}`),
     formData.note ? `通信欄: ${formData.note}` : "",
     `合計: ${formatYen(total)}`,
+    `申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。`,
     ``,
     adminUrl ? `管理画面: ${adminUrl}` : "",
   ].filter(Boolean).join("\n") + "\n\n" + signatureText;
@@ -498,6 +503,7 @@ async function sendAdminNotification(opts) {
       to: ADMIN_EMAIL,
       subject,
       text,
+      attachments: await entryPdf.buildEntryMailAttachments(opts),
     });
     if (!info.accepted?.length || info.rejected?.length) return { ok: false };
     return { ok: true, message_id: info.messageId };
@@ -518,12 +524,13 @@ async function sendTestEmail(to) {
   });
 }
 
-// 申込後の変更(選手の差し替え・出場の取消)を主催者へ知らせる。
-// 申込者は操作直後に画面で結果を確認できるので、本人への控えは送らない。
+// 修正後の保存済み内容を、宛先ごとの再送履歴とともに届ける。
 async function sendEntryChangeNotification(opts) {
   opts = opts || {};
   if (!isEnabled()) return { skipped: "smtp_not_configured" };
-  const to = ADMIN_EMAIL || SMTP_USER;
+  const applicant = opts.recipient === "applicant";
+  const to = applicant ? opts.formData?.contact_email : ADMIN_EMAIL;
+  if (!validRecipient(to)) return { skipped: "invalid_recipient" };
   if (!to) return { skipped: "no_admin_email" };
   const t = opts.tournament || {};
   const b = opts.before || {};
@@ -545,7 +552,8 @@ async function sendEntryChangeNotification(opts) {
     `■ 内容: ${detail}`,
     opts.reason ? `■ 理由: ${opts.reason}` : "",
     ``,
-    `この変更は申込締切前・組合せ作成前にのみ受け付けています。`,
+    `修正後の申込控えと参考徴収額をPDFで添付しています。最新の発行日時の控えをご確認ください。`,
+    applicant && opts.appOrigin ? `申込内容の確認・修正: ${opts.appOrigin}/entry/status?tournament=${encodeURIComponent(t.id)}` : "",
     opts.adminUrl ? `管理画面: ${opts.adminUrl}` : "",
     ``,
     signatureText,
@@ -560,11 +568,14 @@ async function sendEntryChangeNotification(opts) {
     <tr><td style="padding:8px;background:#faf9f7;">内容</td><td style="padding:8px;font-weight:bold;">${esc(detail)}</td></tr>
     ${opts.reason ? `<tr><td style="padding:8px;background:#faf9f7;">理由</td><td style="padding:8px;">${esc(opts.reason)}</td></tr>` : ""}
   </table>
-  <p style="font-size:12.5px;color:#57534e;margin-top:14px;">この変更は申込締切前・組合せ作成前にのみ受け付けています。</p>
+  <p style="font-size:14px;color:#57534e;margin-top:14px;">修正後の申込控えと参考徴収額をPDFで添付しています。最新の発行日時の控えをご確認ください。</p>
+  ${applicant && opts.appOrigin ? `<p><a href="${esc(opts.appOrigin + "/entry/status?tournament=" + encodeURIComponent(t.id))}">申込内容の確認・修正</a></p>` : ""}
   ${opts.adminUrl ? `<p style="margin-top:12px;"><a href="${esc(opts.adminUrl)}" style="display:inline-block;padding:9px 16px;background:#211d18;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;">管理画面で確認する</a></p>` : ""}
   ${signatureHtml}
 </div>`;
-  return bulkTransporter().sendMail({ from: SMTP_FROM || SMTP_USER, to, subject, text, html });
+  return bulkTransporter().sendMail({ from: SMTP_FROM || SMTP_USER,
+    to: applicant ? {address: to, name: ""} : to, subject, text, html,
+    attachments: await entryPdf.buildEntryMailAttachments(opts) });
 }
 
 async function sendOperatorInvite(to, link) {

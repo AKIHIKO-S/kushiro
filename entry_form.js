@@ -4491,9 +4491,10 @@ ${renderParticipantFees.toString()}
   // ── 申込全体の修正(連絡先・種目・選手・オプション) ──────────────
   function showOfficeNotice(el,job,tries){
     if(!el.isConnected)return;
-    if(job.state==="sent"){el.textContent="事務局へ送信しました。";return;}
-    if(job.state==="failed"){el.textContent="事務局へのメールは未送信です。修正は保存されています。";return;}
-    el.textContent="事務局へのメールは送信待ちです。";
+    var office=job.office_state||job.state, applicant=job.applicant_state||job.state;
+    el.textContent=office==="sent"?"事務局へ送信しました。":office==="failed"?"事務局へのメールは未送信です。修正は保存されています。":"事務局へのメールは送信待ちです。";
+    el.textContent+=applicant==="not_requested"?" この修正はPDF添付開始前の通知です。":applicant==="sent"?" 申込先のメールアドレスへPDFの控えを送信しました。":applicant==="failed"?" PDFの控えは未送信です。事務局で再送できます。":" PDFの控えは送信待ちです。";
+    if(job.state==="sent"||job.state==="failed")return;
     if(!job.id||tries>=15)return;
     setTimeout(function(){
       if(!el.isConnected)return;
