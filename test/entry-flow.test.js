@@ -40,7 +40,7 @@ test("公開フォーム申込(createTeamEntry)が getEntries に出る + 自動
   assert.ok(dbl && /佐藤/.test(dbl.name) && /鈴木/.test(dbl.name), "ダブルスはペア表示");
 });
 
-test("いたずら/spam 申込は自動スクリーニングで黙って捨てる(承認待ちにも残さない)", () => {
+test("いたずら/spam が混ざる申込は行番号を知らせ、正常行も含めて拒否する", () => {
   const t = openTournament();
   const r = db.createTeamEntry(t.id, {
     team_name: "T", contact_name: "x", contact_email: "x@y.jp",
@@ -52,10 +52,10 @@ test("いたずら/spam 申込は自動スクリーニングで黙って捨て�
       { event: "男子シングルス", type: "singles", name: "<script>alert(1)</script>", team: "X" }, // markup
     ],
   });
-  assert.ok(r.ok);
-  const entries = db.getEntries(t.id);
-  assert.strictEqual(entries.length, 1, "正規1件のみ残る(spam4件は捨てる)");
-  assert.strictEqual(entries[0].name, "正規 太郎");
+  assert.ok(r.error && r.validation);
+  assert.notStrictEqual(r.ok, true);
+  for (const row of [2, 3, 4, 5]) assert.match(r.error, new RegExp(`${row}行目`));
+  assert.strictEqual(db.getEntries(t.id).length, 0, "正常行だけを保存して成功させない");
 });
 
 test("承認/却下(手動上書き)が entrants に反映される (C-2/H-3)", () => {

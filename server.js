@@ -1605,6 +1605,7 @@ function scheduleEntryMail(submissionId = null) {
 
 const ENTRY_DUPLICATE_CONFIRMATION_KEY = crypto.randomBytes(32);
 const entryDuplicateReviewLimit = rateLimit({ windowMs: 60000, max: 30 });
+const entryReceiptLimit = rateLimit({ windowMs: 60000, max: 60 });
 function signEntryDuplicateConfirmation(opId, digest, review, expires = Date.now() + 15 * 60 * 1000) {
   const mac = crypto.createHmac("sha256", ENTRY_DUPLICATE_CONFIRMATION_KEY)
     .update(JSON.stringify([opId, digest, review, expires])).digest("hex");
@@ -1617,7 +1618,8 @@ function verifyEntryDuplicateConfirmation(token, opId, digest, review) {
 }
 
 app.post("/api/public/tournaments/:id/submit-team-entry",
-  (req, res, next) => (req.query.review === "duplicates" ? entryDuplicateReviewLimit : entryRateLimit)(req, res, next),
+  (req, res, next) => (req.query.review === "receipt" ? entryReceiptLimit
+    : req.query.review === "duplicates" ? entryDuplicateReviewLimit : entryRateLimit)(req, res, next),
   express.text({ limit: "1mb", type: ["text/plain", "application/json"] }),
   async (req, res) => {
     const origin = req.get("Origin");
@@ -1636,22 +1638,30 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
     if (!payload || typeof payload !== "object") {
       return res.status(400).json({ error: "ペイロードが空です" });
     }
-    // ハニーポット(隠しフィールド)に値→ボット。黙って成功を返す(作成もメールもしない)。
-    if (isHoneypotTripped(payload)) {
-      return res.status(201).json({ ok: true, screened: true });
-    }
     const reviewOnly = req.query.review === "duplicates";
     res.setHeader("Cache-Control", "no-store");
-    // 確認だけの操作では、1回限りのTurnstileトークンを消費しない。
-    if (!reviewOnly) {
-      const ts = await verifyTurnstile(payload.cf_turnstile_token, clientIp(req));
-      if (!ts.ok) return res.status(403).json({ error: "認証に失敗しました。認証をやり直してから送信してください。", captcha: true });
-    }
     try {
       // 受付済みの再送はDBで判定し、平文の申込番号を応答キャッシュに残さない。
       const requestId = req.get("X-Op-Id") || payload.op_id;
       const opId = db.publicEntryOperationId(req.params.id, requestId);
-      const { duplicate_confirmation: confirmation, cf_turnstile_token: _captcha, submitted_at: _time, ...reviewBody } = payload;
+      const receiptKey = payload.receipt_key;
+      const receiptDigest = db.entryReceiptDigest(payload);
+      if (receiptKey !== undefined || req.query.review === "receipt") {
+        if (!requestId || !/^[a-f0-9]{64}$/.test(String(receiptKey || ""))) {
+          return res.status(400).json({ error: "受付結果の確認情報が正しくありません。" });
+        }
+        const receipt = db.getPublicEntryReceipt(req.params.id, opId, receiptKey, receiptDigest);
+        if (receipt?.error) return res.status(receipt.status).json({ error: receipt.error });
+        if (receipt) return res.status(req.query.review === "receipt" ? 200 : 201).json(receipt);
+        if (req.query.review === "receipt") return res.json({ receipt_state: "not_found" });
+      }
+      // 受付結果の確認は本人用キーで検証済みなので、使用済みの認証を再消費しない。
+      if (isHoneypotTripped(payload)) return res.status(400).json({ error: "自動入力された項目を確認してください。申込はまだ受け付けていません。" });
+      if (!reviewOnly) {
+        const ts = await verifyTurnstile(payload.cf_turnstile_token, clientIp(req));
+        if (!ts.ok) return res.status(403).json({ error: "認証に失敗しました。認証をやり直してから送信してください。", captcha: true });
+      }
+      const { duplicate_confirmation: confirmation, cf_turnstile_token: _captcha, submitted_at: _time, receipt_key: _receiptKey, ...reviewBody } = payload;
       const reviewDigest = crypto.createHash("sha256").update(JSON.stringify(reviewBody)).digest("hex");
       // enforce:true = 公開フォーム経路は field_config の必須項目をサーバ側で強制(クライアント不信)。
       if (!mailer.validRecipient(payload.contact_email)) {
@@ -1660,6 +1670,7 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       const r = db.createTeamEntry(req.params.id, { ...payload, source: "form" }, opId,
         { enforce: true, explicit_additions: true, queue_mail: true, reject_registered: true, reject_same_applicant: true,
           confirm_player_links: true, review_only: reviewOnly,
+          receipt: receiptKey && !reviewOnly ? { key: receiptKey, digest: receiptDigest } : null,
           confirm_duplicates: review => !!requestId && verifyEntryDuplicateConfirmation(confirmation, opId, reviewDigest, review) });
 
       // Platformで成立していない受付はシートへ送らない。
@@ -1676,7 +1687,9 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       if (created) { scheduleEntryMail(r.submission_id); backupSubmission(r.submission_id, "新規"); }
 
       const { contact: _contact, ...base } = r;
-      res.status(201).json({ ...base, mail: created ? { queued: true } : null });
+      const receipt = receiptKey && created ? db.getPublicEntryReceipt(req.params.id, opId, receiptKey, receiptDigest) : null;
+      res.status(201).json({ ...base, accepted_at: receipt?.accepted_at, receipt_state: receipt ? "accepted" : undefined,
+        mail: created ? { queued: true } : null });
     } catch (e) {
       recordError(e, req, res, 500);
       res.status(500).json({ error: "申込処理に失敗しました。受付状況を確認してください" });
@@ -6298,6 +6311,10 @@ module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEnt
 
 if (require.main === module) {
 setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); }, 15000).unref();
+db.pruneEntryReceipts();
+setInterval(() => {
+  try { db.pruneEntryReceipts(); } catch (_) { console.error("[entry receipt] 期限切れの確認控えを削除できませんでした"); }
+}, 60000).unref();
 // 会場運用ではホスト未指定のまま LAN 接続を許可する。本番は nginx と同じサーバー内に限定する。
 const server = app.listen(PORT, BIND_HOST, () => {
   console.log(`\n卓球大会運営アプリ 起動中`);

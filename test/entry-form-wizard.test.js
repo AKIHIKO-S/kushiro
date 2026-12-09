@@ -33,8 +33,8 @@ test("② 受付終了のフォームは3段にしない", () => {
 });
 
 test("③④⑤ 送信前の確認画面は従来どおり出す。送信成功後は固定バーを隠す", () => {
-  assert.match(open, /if \(!confirmation && !TT_WIZ\) \{[\s\S]*?if \(!await showConfirmModal\(data\)\) return false;/,
-    "1画面の通常送信では確認画面を通り、重複を確認済みの再送はそのまま送る");
+  assert.match(open, /if \(!pending && !confirmation && !TT_WIZ\) \{[\s\S]*?if \(!await showConfirmModal\(data\)\) return false;/,
+    "通常送信は確認画面を通り、送信済み内容の受付確認・同内容再送は確認済みの内容を使う");
   assert.match(open, /classList\.add\("wz-done"\)/);
   assert.match(open, /body\.one\.wz-done \{ padding-bottom: 0; \}/);
 });

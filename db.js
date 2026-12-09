@@ -276,6 +276,16 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_submissions_tournament ON entry_submissions(tournament_id);
   CREATE INDEX IF NOT EXISTS idx_submissions_token ON entry_submissions(token_hash);
+  CREATE TABLE IF NOT EXISTS entry_receipts (
+    tournament_id TEXT NOT NULL,
+    op_id TEXT NOT NULL,
+    submission_id TEXT NOT NULL REFERENCES entry_submissions(id) ON DELETE CASCADE,
+    key_hash TEXT NOT NULL,
+    body_hash TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, op_id)
+  );
   CREATE TABLE IF NOT EXISTS entry_mail_jobs (
     submission_id TEXT NOT NULL REFERENCES entry_submissions(id) ON DELETE CASCADE,
     recipient TEXT NOT NULL CHECK(recipient IN ('applicant','admin')),
@@ -9763,6 +9773,7 @@ function deleteSubmissionPII(submissionId, opts = {}) {
     sqlite.prepare("DELETE FROM entry_mail_jobs WHERE submission_id=?").run(submissionId);
     sqlite.prepare("DELETE FROM entry_change_mail_jobs WHERE submission_id=?").run(submissionId);
     sqlite.prepare("DELETE FROM sheet_backup_log WHERE submission_id=?").run(submissionId);   // 控えの送信記録(氏名を含む)
+    sqlite.prepare("DELETE FROM entry_receipts WHERE submission_id=?").run(submissionId);
     sqlite.prepare("UPDATE entry_submissions SET contact_name='', contact_email='', contact_tel='', extra_json='' WHERE id=?").run(submissionId);
     // 入金メモは自由記述(振込名義などが書かれうる)なので連絡先と同じ扱いで消す。金額と状態は集計のため残す。
     sqlite.prepare("UPDATE entry_submissions SET pay_note='' WHERE id=?").run(submissionId);
@@ -10238,6 +10249,47 @@ function publicEntryOperationId(tournamentId, requestId) {
   if (raw && submissionStmts.getByOpId.get(tournamentId, raw)) return raw;
   const key = raw ? crypto.createHash("sha256").update(raw).digest("hex") : crypto.randomUUID();
   return `entry:${tournamentId}:${key}`;
+}
+
+function entryReceiptDigest(payload) {
+  const excluded = new Set(["receipt_key", "duplicate_confirmation", "cf_turnstile_token", "submitted_at", "hp_url"]);
+  const canonical = value => Array.isArray(value) ? value.map(canonical)
+    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+  const body = Object.fromEntries(Object.entries(payload || {}).filter(([key]) => !excluded.has(key)));
+  return crypto.createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
+}
+
+function _receiptApplicantToken(key, tournamentId, opId) {
+  // 256bitの本人用キーから再現し、申込番号の平文をDBに保存せず応答喪失から復帰する。
+  let token = "", counter = 0;
+  while (token.length < 12) {
+    const bytes = crypto.createHmac("sha256", Buffer.from(key, "hex"))
+      .update(JSON.stringify(["entry-receipt-v1", tournamentId, opId, counter++])).digest();
+    for (const byte of bytes) if (byte < 248 && token.length < 12) token += _TOKEN_ALPHABET[byte % 31];
+  }
+  return token;
+}
+
+function getPublicEntryReceipt(tournamentId, opId, key, digest) {
+  if (!/^[a-f0-9]{64}$/.test(String(key || ""))) return { error: "受付結果の確認情報が正しくありません。", status: 403 };
+  const row = sqlite.prepare("SELECT * FROM entry_receipts WHERE tournament_id=? AND op_id=?").get(tournamentId, opId);
+  if (!row) {
+    if (submissionStmts.getByOpId.get(tournamentId, opId)) return { error: "この送信は受付済みです。控えメールの申込番号からご確認ください。", status: 410 };
+    return null;
+  }
+  const hash = crypto.createHash("sha256").update(key).digest("hex");
+  if (!crypto.timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(row.key_hash, "hex"))) {
+    return { error: "受付結果を確認できません。控えメールの申込番号からご確認ください。", status: 403 };
+  }
+  if (row.body_hash !== digest) return { error: "送信済みの内容と異なります。申込番号から内容を確認・修正してください。", status: 409 };
+  if (row.created_at < Date.now() - 24 * 60 * 60_000) return { error: "受付結果の確認期限を過ぎました。控えメールの申込番号からご確認ください。", status: 410 };
+  const token = _receiptApplicantToken(key, tournamentId, opId);
+  if (_submissionByToken(token)?.id !== row.submission_id) return { error: "申込の状態が変更されています。控えメールの申込番号からご確認ください。", status: 410 };
+  return { ...JSON.parse(row.result_json), applicant_token: token, receipt_state: "accepted", recovered: true, accepted_at: row.created_at };
+}
+
+function pruneEntryReceipts() {
+  return sqlite.prepare("DELETE FROM entry_receipts WHERE created_at<?").run(Date.now() - 24 * 60 * 60_000).changes;
 }
 
 function _recordEntryChange(row) {
@@ -12582,6 +12634,13 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   const intoSub = opts.into_submission ? submissionStmts.getById.get(String(opts.into_submission)) : null;
   if (opts.into_submission && (!intoSub || intoSub.tournament_id !== tournamentId)) return { error: "申込が見つかりません" };
   opId = intoSub ? "" : String(opId || formData.op_id || "").trim();
+  if (opts.receipt) {
+    if (!opId || !/^[a-f0-9]{64}$/.test(opts.receipt.key || "") || !/^[a-f0-9]{64}$/.test(opts.receipt.digest || "")) {
+      return { error: "受付結果の確認情報が正しくありません。", validation: true };
+    }
+    const accepted = getPublicEntryReceipt(tournamentId, opId, opts.receipt.key, opts.receipt.digest);
+    if (accepted) return accepted;
+  }
   if (opId) {
     const prev = submissionStmts.getByOpId.get(tournamentId, opId);
     if (prev) {
@@ -12605,6 +12664,40 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   const entries = Array.isArray(formData.entries) ? formData.entries : [];
   if (!entries.length) return { error: "出場種目を1つ以上選択してください" };
   if (entries.length > 100) return { error: "1回の申込は100件までです" };
+  if (opts.enforce) {
+    // 公開申込では空欄行も黙って読み飛ばさず、保存時の文字数上限で全行を検査する。
+    const entryText = (value, limit = 200) => String(value || "").slice(0, limit).trim();
+    const emptyRows = [];
+    entries.forEach((ent, row) => {
+      if (!ent || !entryText(ent.event, 100)) { emptyRows.push(row + 1); return; }
+      const type = ent.type || "singles";
+      const filled = type === "team"
+        ? entryText(ent.team_name || formData.team_name) ||
+          (Array.isArray(ent.members) && ent.members.slice(0, 30).some(member => entryText(member)))
+        : (type === "doubles" || type === "mixed")
+          ? entryText(ent.name1) || entryText(ent.name2)
+          : entryText(ent.name);
+      if (!filled) emptyRows.push(row + 1);
+    });
+    if (emptyRows.length) {
+      return { error: `申込の${emptyRows.map(row => `${row}行目`).join("、")}に種目または出場者・団体の記入がありません。入力内容を確認・修正してから、もう一度送信してください。`,
+        validation: true };
+    }
+    const lmsg = _enforceEntryLimits(t, entries);
+    if (lmsg) return { error: lmsg, validation: true };
+  }
+  // 一部の行だけを捨てて受付成功にしない。重複確認も含め、保存前に全行を検査する。
+  const screenedRows = [];
+  entries.forEach((ent, row) => {
+    if (!String(ent.event || "").trim()) return;
+    const screenText = [ent.name, ent.name1, ent.name2, ent.team, ent.team1, ent.team_name,
+      Array.isArray(ent.members) ? ent.members.join(" ") : ""].filter(Boolean).join(" ");
+    if (looksLikeSpamText(screenText)) screenedRows.push(row + 1);
+  });
+  if (screenedRows.length) {
+    return { error: `申込の${screenedRows.map(row => `${row}行目`).join("、")}に使用できない文字列が含まれています。入力内容を確認・修正してから、もう一度送信してください。`,
+      validation: true };
+  }
   let duplicatesConfirmed = false;
   if (!intoSub) {
     const applicant = !!(opts.reject_same_applicant &&
@@ -12675,8 +12768,6 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   if (optionPricing.error) return { error: optionPricing.error, validation: true };
 
   if (opts.enforce) {
-    const lmsg = _enforceEntryLimits(t, entries);
-    if (lmsg) return { error: lmsg, validation: true };
     const cmsg = _enforceCapacity(t, entries);
     if (cmsg) return { error: cmsg, validation: true, full: true };
     const vmsg = _enforceRequiredFields(t, formData, entries);
@@ -12689,10 +12780,10 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
     ? new Date(formData.submitted_at)
     : new Date()).toISOString().slice(0, 19).replace("T", " ");
 
-  // 自動承認(無人運用 / ユーザー方針): 通常はそのまま confirmed。明らかないたずらはスクリーニングで
-  // 黙って捨て、誤判定や事後の却下は本部が手動上書きする(承認フローは“例外時のみ”の保険に降格)。
+  // 自動承認。スクリーニングは保存前に全体を拒否し、受付後の却下は本部が手動上書きする。
   const status = "confirmed";
-  let spamSkipped = 0, dupSkipped = 0;
+  const spamSkipped = 0;
+  let dupSkipped = 0;
   const noteBase = String(formData.note || "").trim();
   // Phase4: 連絡先(PII)は note に埋め込まず、entrant の構造化列 + 申込原本に保存する。
   const contact = {
@@ -12718,6 +12809,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   const pricedEntries = [];   // 確認メール用: 実際に作成した申込のみ・権威料金(クライアント値に依存しない)
   const tpEntries = [];       // for tournament_players (status tracking)
   let token = "";
+  const receiptToken = opts.receipt ? _receiptApplicantToken(opts.receipt.key, tournamentId, opId) : "";
   let computedTotal = 0;
   let existingSubId = intoSub ? intoSub.id : "";      // 重複で見つかった既存 entrant の申込原本(併合先)
   let mergedInto = "";         // 併合した場合の既存原本 id
@@ -12743,11 +12835,6 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       const evName = String(ent.event || "").trim();
       if (!evName) continue;
       const type = ent.type || "singles";
-
-      // いたずら/spam 自動スクリーニング: 明らかなjunkは黙って捨てる(承認待ちにも残さない=無人運用)。
-      const screenText = [ent.name, ent.name1, ent.name2, ent.team, ent.team1, ent.team_name,
-        Array.isArray(ent.members) ? ent.members.join(" ") : ""].filter(Boolean).join(" ");
-      if (looksLikeSpamText(screenText)) { spamSkipped++; continue; }
 
       // 方式A: フォームは性別/カテゴリを集めないので、種目名から自動推定する。
       const gc = inferGenderCategory(evName, ent.gender, ent.category);
@@ -12898,7 +12985,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       const all = sqlite.prepare(`SELECT id, fee FROM entrants WHERE submission_id=?`).all(mergeTarget.id);
       const mergedTotal = all.reduce((s, e) => s + (e.fee || 0), 0);
       // 修正画面からの追加は申込番号を増やさない(申込者は今の番号のまま確認ページを使い続ける)
-      token = intoSub ? "" : _genApplicantToken();
+      token = intoSub ? "" : (receiptToken || _genApplicantToken());
       submissionStmts.updateTotals.run({
         id: mergeTarget.id,
         entrant_ids: JSON.stringify(all.map(e => e.id)),
@@ -12922,7 +13009,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       mergedInto = mergeTarget.id;
     } else if (createdEntrants.length > 0) {
       // 新規申込: 申込番号(トークン)発行 + 申込原本を保存。subExtra は persist 外で組み済み。
-      token = opts.skip_sheet ? "" : _genApplicantToken();
+      token = opts.skip_sheet ? "" : (receiptToken || _genApplicantToken());
       const safePayload = {
         team_name: formData.team_name || "",
         contact, note: noteBase, submitted_at: submittedAt,
@@ -12958,6 +13045,20 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
           .run(submissionId, submissionId);
       }
       if (opId) sqlite.prepare(`UPDATE entry_submissions SET ledger_keys=? WHERE id=?`).run(JSON.stringify([opId]), submissionId);
+    }
+    if (opts.receipt && createdEntrants.length) {
+      const acceptedAt = Date.now();
+      const result = {
+        ok: true, entry_count: createdEntrants.length, total_amount: computedTotal,
+        entrant_ids: createdEntrants.map(e => e.id), created_entries: pricedEntries,
+        participant_fees: participantFees(createdEntrants.map(e => _entrantToPayloadEntry(e, t, _eventCfgOf(t))), computedTotal),
+        options: optionPricing.items, options_total: optionPricing.total, merged: !!mergedInto,
+        submission_id: mergedInto || submissionId, accepted_at: acceptedAt,
+      };
+      pruneEntryReceipts();
+      sqlite.prepare(`INSERT INTO entry_receipts(tournament_id,op_id,submission_id,key_hash,body_hash,result_json,created_at)
+        VALUES(?,?,?,?,?,?,?)`).run(tournamentId, opId, result.submission_id,
+          crypto.createHash("sha256").update(opts.receipt.key).digest("hex"), opts.receipt.digest, JSON.stringify(result), acceptedAt);
     }
   });
   try { persist(); }
@@ -16919,7 +17020,7 @@ module.exports = {
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,
-  getManualSubmissionView, createManualSubmission, publicEntryOperationId,
+  getManualSubmissionView, createManualSubmission, publicEntryOperationId, entryReceiptDigest, getPublicEntryReceipt, pruneEntryReceipts,
   applicantReplaceEntrant, applicantCancelEntrant, applicantReplaceEntrantBySubmission, applicantCancelEntrantBySubmission, listEntryChanges,
   findCrossGroupDuplicates, getSubmissionEditView, editSubmission, recordAdminEntrantChange, getSubmissionList, listAdminNotifications, suggestTeams, suggestPlayers, __resetSuggestCache, buildBackupRows, recordBackupAttempt, finishBackup, getBackupState, listBackupToResend,
   copyEntrySettings, listEntrySettingSources,

@@ -104,13 +104,16 @@ test("createTeamEntry は同一(種目・氏名・所属)の重複を作らな�
   assert.strictEqual(db.getEntries(t.id).filter(e => e.name === "重複 太郎").length, 1);
 });
 
-test("全件 spam の申込はトークンを発行しない", () => {
+test("全件 spam の申込は入力エラーとなり、空成功やトークンを返さない", () => {
   const t = openTournament();
   const r = db.createTeamEntry(t.id, { team_name: "T", contact_name: "x", contact_email: "x@y.jp", entries: [
     { event: "男子シングルス", type: "singles", name: "http://spam.example.com", team: "X" },
   ] });
-  assert.strictEqual(r.entry_count, 0);
-  assert.strictEqual(r.applicant_token, "", "1件も作成されなければ申込番号は出さない");
+  assert.ok(r.error && r.validation);
+  assert.notStrictEqual(r.ok, true);
+  assert.match(r.error, /1行目/);
+  assert.ok(!r.applicant_token, "拒否した申込に番号は出さない");
+  assert.strictEqual(db.getEntries(t.id).length, 0);
 });
 
 test("admin直接追加(createEntry)は種目名から性別・カテゴリを推定する", () => {
@@ -151,15 +154,14 @@ test("bulkFixEntrantInference が推定値で不整合を一括修正する", ()
   assert.strictEqual(fixed.category, "high", "区分が種目から推定され修正");
 });
 
-test("created_entries は作成分のみ・権威料金で確認メールが台帳とズレない (review #3/#4)", () => {
+test("created_entries は重複を除く作成分のみ・権威料金で台帳と揃う (review #3/#4)", () => {
   const t = openTournament();
   const r = db.createTeamEntry(t.id, { team_name: "甲", contact_name: "x", contact_email: "x@y.jp", entries: [
     { event: "男子シングルス", type: "singles", name: "一般 太郎", team: "甲", division: "general", fee: 99999 },
     { event: "男子シングルス", type: "singles", name: "一般 太郎", team: "甲", division: "general" }, // 重複
-    { event: "男子シングルス", type: "singles", name: "http://spam.example.com", team: "X" },          // spam
   ] });
   assert.strictEqual(r.entry_count, 1);
-  assert.strictEqual(r.created_entries.length, 1, "created_entries は作成分のみ(spam/重複を除く)");
+  assert.strictEqual(r.created_entries.length, 1, "created_entries は作成分のみ(重複を除く)");
   assert.strictEqual(r.created_entries[0].fee, 700, "権威料金(クライアントの99999は無視)");
   assert.strictEqual(r.created_entries.reduce((s, e) => s + e.fee, 0), r.total_amount, "明細合計=台帳合計");
 });

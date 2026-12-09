@@ -1578,6 +1578,7 @@ ${closedReason ? "" : `<div class="form-section xl-import xl-top" id="xlTop">
 
 <p><a href="/entry/status?tournament=${encodeURIComponent(tournament.id)}" target="_top" class="st-link" style="display:inline-flex;align-items:center;min-height:44px">申込済みの方：申込番号で追加・修正する</a></p>
 <p class="st-note" style="font-size:14px;line-height:1.6;margin:0 0 12px">受付後、申込番号を控えメールでお知らせします。</p>
+<p class="st-note" style="font-size:14px;line-height:1.6">送信中の入力は、再読込に備えてこのタブに一時保存します（24時間以内）。共有端末では終了後にタブを閉じてください。</p>
 
 ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
   <h2><span class="en" aria-hidden="true">EXCEL</span>Excelで一括入力</h2>
@@ -2627,6 +2628,102 @@ function showConfirmModal(data) {
 
 // 同じ画面内の再試行では同じ鍵。鍵そのものは入力内容から推測できない乱数にする。
 let ttLastEntry = null;
+let ttPendingEntry = null;
+let ttPendingFields = [];
+let ttPendingExpiryTimer = null;
+const TT_PENDING_KEY = "ktta-entry-pending:" + TOURNAMENT_ID;
+function ttExpirePendingCopy() {
+  if (!ttPendingEntry) return;
+  clearTimeout(ttPendingExpiryTimer);
+  ttPendingExpiryTimer = setTimeout(() => { try { sessionStorage.removeItem(TT_PENDING_KEY); } catch (_) {} }, Math.max(0, ttPendingEntry.expires - Date.now()));
+}
+function ttPendingControls() {
+  return [...document.querySelectorAll('#entryForm input[name],#entryForm select[name],#entryForm textarea[name]')]
+    .filter(el => !["cf-turnstile-response", "hp_url"].includes(el.name) && el.type !== "file");
+}
+function ttPendingFieldKey(el) {
+  const row = el.closest(".entry-row");
+  const choice = ["radio", "checkbox"].includes(el.type) ? ":" + el.value : "";
+  if (!row) return "contact:" + el.name + choice;
+  const index = Number(row.closest("details[data-idx]")?.dataset.idx);
+  return JSON.stringify([EVENTS[index]?.name, [...row.parentElement.children].indexOf(row),
+    el.name.replace(/^ev\\d+_(p|pair|team)\\d+_/, "").replace(/^ttdiv\\d+$/, "division") + choice]);
+}
+function ttPendingSummary(data) {
+  let summary = document.getElementById("ttPendingSummary");
+  if (!summary) {
+    summary = document.createElement("details"); summary.id = "ttPendingSummary"; summary.className = "form-section";
+    const title = document.createElement("summary"); title.textContent = "送信した内容を確認";
+    const text = document.createElement("pre"); text.className = "summary-text";
+    summary.append(title, text); document.getElementById("entryForm").before(summary);
+  }
+  const answers = (ttPendingEntry?.fields || []).filter(field => field.sent !== false && field.type !== "hidden"
+    && field.value && (!["checkbox", "radio"].includes(field.type) || field.checked))
+    .map(field => (field.label || field.key) + ": " + field.value);
+  summary.querySelector("pre").textContent = buildSummaryText(data) + (answers.length ? "\\n\\n入力した回答（送信時）\\n" + answers.join("\\n") : "");
+}
+function ttLockPending(lock) {
+  if (!lock) { ttPendingFields.forEach(el => { el.disabled = false; }); ttPendingFields = []; return; }
+  if (ttPendingFields.length) return;
+  ttPendingFields = [...document.querySelectorAll('#entryForm input,#entryForm select,#entryForm textarea,#entryForm button')]
+    .filter(el => !el.disabled && el.id !== "submitBtn" && el.name !== "cf-turnstile-response" && !el.closest(".cf-turnstile"));
+  ttPendingFields.forEach(el => { el.disabled = true; });
+}
+function ttClearPending(keepSummary = false) {
+  clearTimeout(ttPendingExpiryTimer);
+  ttPendingEntry = null;
+  ttLockPending(false);
+  try { sessionStorage.removeItem(TT_PENDING_KEY); } catch (_) {}
+  if (!keepSummary) document.getElementById("ttPendingSummary")?.remove();
+}
+function ttKeepPending(data, opId) {
+  if (ttPendingEntry) return;
+  const copy = { ...data }; delete copy.cf_turnstile_token; delete copy.hp_url;
+  ttPendingEntry = { data: copy, opId, last: ttLastEntry, expires: Date.now() + 24 * 60 * 60_000,
+    signature: JSON.stringify([EVENTS.map(e => [e.name, e.type]), FIELD_CFG]),
+    rows: EVENTS.map((event, i) => ({ name: event.name, type: event.type, count: document.getElementById("members_" + i)?.children.length || 0 })),
+    fields: ttPendingControls().map(el => ({ key: ttPendingFieldKey(el), type: el.type, value: el.value, checked: el.checked, link: el._ttPlayerLink,
+      sent: !el.disabled, label: el.getAttribute("aria-label") || (el.id && document.querySelector('label[for="' + el.id + '"]')?.textContent.trim()) || el.placeholder || el.name })) };
+  try { sessionStorage.setItem(TT_PENDING_KEY, JSON.stringify(ttPendingEntry)); }
+  catch (_) {
+    ttPendingEntry.storageUnavailable = true;
+    showMessage("このブラウザーでは入力の一時保存ができません。受付結果が出るまで、この画面を閉じたり再読込したりしないでください。", "err");
+  }
+  ttExpirePendingCopy();
+  ttLockPending(true);
+}
+function ttRestorePending() {
+  let saved;
+  try { saved = JSON.parse(sessionStorage.getItem(TT_PENDING_KEY) || "null"); } catch (_) { return; }
+  if (!saved || saved.expires < Date.now() || !saved.data || !saved.last?.receiptKey || !saved.opId) {
+    try { sessionStorage.removeItem(TT_PENDING_KEY); } catch (_) {} return;
+  }
+  ttPendingEntry = saved; ttLastEntry = saved.last;
+  ttExpirePendingCopy();
+  if (Array.isArray(saved.rows) && Array.isArray(saved.fields)) {
+    saved.rows.forEach(savedEvent => {
+      const i = EVENTS.findIndex(e => e.name === savedEvent.name && e.type === savedEvent.type);
+      if (i < 0) return;
+      const container = document.getElementById("members_" + i);
+      if (!container) return;
+      container.replaceChildren();
+      for (let n = 0; n < Math.min(100, savedEvent.count || 0); n++) addEntry(i);
+      if (savedEvent.count) container.closest("details").open = true;
+    });
+    const controls = new Map(ttPendingControls().map(el => [ttPendingFieldKey(el), el]));
+    saved.fields.forEach(field => {
+      const el = controls.get(field.key);
+      if (!el || el.type !== field.type) return;
+      el.value = field.value; el.checked = field.checked;
+      if (field.link) el._ttPlayerLink = field.link;
+    });
+    ttFormSync(); recalcTotal();
+  }
+  if (saved.signature !== JSON.stringify([EVENTS.map(e => [e.name, e.type]), FIELD_CFG])) ttPendingSummary(saved.data);
+  ttLockPending(true);
+  // 再読込では受付確認だけを行い、申込を勝手に再送しない。
+  setTimeout(() => submitForm({ preventDefault() {}, receiptOnly: true }), 0);
+}
 // 申込の「同一性」を表す鍵。同じ内容の再送(二度押し・通信リトライ)はこれが一致し、
 // サーバ側で1件として扱われる=重複登録が起きない。
 //
@@ -2638,14 +2735,15 @@ let ttLastEntry = null;
 function ttOpId(data) {
   var copy = {};
   Object.keys(data || {}).forEach(function (k) {
-    if (k === "cf_turnstile_token" || k === "hp_url" || k === "submitted_at") return;
+    if (k === "cf_turnstile_token" || k === "hp_url" || k === "submitted_at" || k === "receipt_key" || k === "duplicate_confirmation") return;
     copy[k] = data[k];
   });
   const body = JSON.stringify(copy);
   if (!ttLastEntry || ttLastEntry.body !== body) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     const key = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
-    ttLastEntry = { body, key };
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    ttLastEntry = { body, key, receiptKey: Array.from(secret, n => n.toString(16).padStart(2, "0")).join("") };
   }
   return ttLastEntry.key;
 }
@@ -2653,6 +2751,8 @@ function ttOpId(data) {
 let ttDuplicateReview = null;
 
 function ttSubmitLabel() {
+  if (ttPendingEntry?.terminal) return "申込番号で確認";
+  if (ttPendingEntry) return ttPendingEntry.notFound ? "同じ内容で再送する" : "受付結果を確認する";
   return ttDuplicateReview ? "確認済みとして送信" : TT_ONE ? "入力内容を確認" : TT_WIZ ? "この内容で送信する" : "申込内容を送信";
 }
 function ttClearDuplicateReview() {
@@ -2704,9 +2804,9 @@ function ttConfirmDuplicate(result, targets, opId) {
   first.scrollIntoView({ block: "center" });
 }
 
-async function ttEntryRequest(data, opId, url) {
+async function ttEntryRequest(data, opId, url, timeoutMs = 25000) {
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller && setTimeout(() => controller.abort(), 25000);
+  const timer = controller && setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, {
       method: "POST",
@@ -2721,18 +2821,64 @@ async function ttEntryRequest(data, opId, url) {
   }
 }
 
+async function ttCheckReceipt(data, opId, retries = 1) {
+  const url = new URL(SUBMIT_URL, location.href); url.searchParams.set("review", "receipt");
+  let last = null;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
+    try {
+      last = await ttEntryRequest(data, opId, url, 8000);
+      if (last.resp.ok && last.result?.receipt_state === "accepted") return last;
+      if ([403, 409, 410].includes(last.resp.status)) return last;
+    } catch (_) { last = null; }
+  }
+  return last;
+}
+async function ttFreshCaptcha() {
+  if (!document.querySelector(".cf-turnstile") || !window.turnstile) return "";
+  window.turnstile.reset();
+  for (let i = 0; i < 100; i++) {
+    const token = document.querySelector('[name="cf-turnstile-response"]')?.value;
+    if (token) return token;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return "";
+}
+function ttPendingMessage(lookup) {
+  if (ttPendingEntry && [403, 409, 410].includes(lookup?.resp.status)) {
+    ttPendingEntry.terminal = true;
+    ttPendingSummary(ttPendingEntry.data);
+  }
+  if (ttPendingEntry) ttPendingEntry.notFound = lookup?.resp.ok && lookup.result?.receipt_state === "not_found";
+  const text = lookup?.result?.error || (ttPendingEntry?.notFound
+    ? "受付はまだ確認できません。同じ内容で再送できます。入力内容は保持しています。"
+    : "受付結果を確認できませんでした。入力内容は保持しています。通信が戻ったら「受付結果を確認する」を押してください。");
+  const wait = Math.max(0, Math.ceil(((ttPendingEntry?.retryAt || 0) - Date.now()) / 1000));
+  showMessage(text + (wait ? " 再送は約" + wait + "秒後にできます。" : "")
+    + (ttPendingEntry?.storageUnavailable ? " このブラウザーでは再読込後の入力復元ができないため、この画面を閉じないでください。" : ""), "err");
+  if (ttPendingEntry?.terminal) {
+    const link = document.createElement("a"); link.className = "ticket-link";
+    link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID); link.target = "_blank"; link.rel = "noopener";
+    link.textContent = "控えメールの申込番号で確認・修正する";
+    document.getElementById("messageBox").append(link);
+  }
+}
+
 async function submitForm(e) {
   e.preventDefault();
   const btn = document.getElementById("submitBtn");
   if (btn.disabled) return false;
+  if (ttPendingEntry?.terminal) { window.open("/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID), "_blank", "noopener"); return false; }
   if (TT_WIZ && !ttWizValidateAll()) return false;
   const targets = [];
-  const data = gatherFormData(targets);
+  const pending = ttPendingEntry;
+  const data = pending ? { ...pending.data } : gatherFormData(targets);
   if (data.entries.length === 0) {
     showMessage("少なくとも 1 種目に 1名以上の参加者を登録してください。", "err");
     return false;
   }
-  const opId = ttOpId(data);
+  const opId = pending ? pending.opId : ttOpId(data);
+  data.receipt_key = ttLastEntry.receiptKey;
   if (ttDuplicateReview?.opId !== opId) ttClearDuplicateReview();
   const confirmation = ttDuplicateReview?.token;
   const platform = SUBMIT_URL.includes("/submit-team-entry");
@@ -2741,7 +2887,18 @@ async function submitForm(e) {
   btn.innerHTML = '<span class="btn-spinner" role="status" aria-label="送信中"></span>';
 
   try {
-    if (!confirmation && !TT_WIZ) {
+    let response;
+    if (pending && platform) {
+      showMessage("送信後の受付結果を確認しています。入力内容は残っています。", "ok");
+      response = await ttCheckReceipt(data, opId);
+      if (response?.result?.receipt_state !== "accepted") {
+        if (e.receiptOnly || !response?.resp.ok || response.result?.receipt_state !== "not_found") { ttPendingMessage(response); return false; }
+        if (pending.retryAt > Date.now()) { ttPendingMessage(response); return false; }
+        data.cf_turnstile_token = await ttFreshCaptcha();
+        response = null;
+      }
+    }
+    if (!pending && !confirmation && !TT_WIZ) {
       if (platform) {
         const previewUrl = new URL(SUBMIT_URL, location.href);
         previewUrl.searchParams.set("review", "duplicates");
@@ -2762,11 +2919,25 @@ async function submitForm(e) {
       if (!await showConfirmModal(data)) return false;
     }
     // 確認画面を見ている間に認証トークンが更新される場合がある。
-    data.cf_turnstile_token = new FormData(document.getElementById("entryForm")).get("cf-turnstile-response") || "";
+    if (!pending) data.cf_turnstile_token = new FormData(document.getElementById("entryForm")).get("cf-turnstile-response") || "";
     if (confirmation) data.duplicate_confirmation = confirmation;
-    const { resp, result } = await ttEntryRequest(data, opId, SUBMIT_URL);
+    if (!response) {
+      if (platform) ttKeepPending(data, opId);
+      try { response = await ttEntryRequest(data, opId, SUBMIT_URL); }
+      catch (err) {
+        if (!platform) throw err;
+      }
+      const proof = response?.result && (response.result.applicant_token || response.result.already_registered || response.result.replayed);
+      if (platform && (!response || response.resp.status >= 500 || !response.result || (response.resp.ok && !(response.result.ok && proof)))) {
+        showMessage("送信後の受付結果を確認しています。入力内容は残っています。", "ok");
+        response = await ttCheckReceipt(data, opId, 3);
+        if (response?.result?.receipt_state !== "accepted") { ttPendingMessage(response); return false; }
+      }
+    }
+    const { resp, result } = response;
     const receipt = result && (result.applicant_token || result.already_registered || result.replayed);
     if (resp.ok && result?.ok === true && (!platform || receipt)) {
+      ttClearPending();
       ttClearDuplicateReview();
       // ★ 送信成功 → LINE 共有用コピーカードを表示
       const summary = buildSummaryText(result.created_entries?.length ? {
@@ -2800,6 +2971,7 @@ async function submitForm(e) {
       card.className = "success-card";
       card.innerHTML =
         '<h3>' + heading + '</h3>' +
+        (result.accepted_at ? '<p class="st-note">受付日時 ' + escapeHtml(new Date(result.accepted_at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })) + '（日本時間）</p>' : '') +
         '<div style="text-align:center;font-size:13px;color:#14532d;line-height:1.7;">' + intro + '</div>' +
         tokenBlock +
         '<div class="summary-text" id="ttSummaryText">' + escapeHtml(summary) + '</div>' +
@@ -2847,6 +3019,11 @@ async function submitForm(e) {
       };
       ttScrollTop();
     } else {
+      if (platform && (resp.status === 429 || resp.status >= 500)) {
+        if (resp.status === 429 && ttPendingEntry) ttPendingEntry.retryAt = Date.now() + Math.max(1, Number(resp.headers.get("Retry-After")) || 60) * 1000;
+        ttPendingMessage(null); return false;
+      }
+      ttClearPending(true);
       if (document.querySelector(".cf-turnstile")) {
         try { window.turnstile?.reset(); } catch (_) { /* 認証の再表示より申込結果の案内を優先する。 */ }
       }
@@ -2856,6 +3033,7 @@ async function submitForm(e) {
         : "受付できたか確認できませんでした。入力は残っています。控えを確認し、必要なら同じ内容で再送してください。", "err");
     }
   } catch (err) {
+    if (ttPendingEntry) { ttPendingMessage(null); return false; }
     const aborted = err && err.name === "AbortError";
     showMessage(aborted
       ? "通信がタイムアウトしました。電波の良い場所で、もう一度「送信」ボタンを押してください。(入力内容は保持されています)"
@@ -2871,7 +3049,7 @@ async function submitForm(e) {
 
 function showMessage(text, type) {
   const box = document.getElementById("messageBox");
-  box.innerHTML = '<div class="message ' + type + '">' + escapeHtml(text) + '</div>';
+  box.innerHTML = '<div class="message ' + type + '" role="' + (type === "err" ? "alert" : "status") + '">' + escapeHtml(text) + '</div>';
   window.scrollTo({ top: box.offsetTop - 100, behavior: "smooth" });
   if (type === "ok") setTimeout(() => box.innerHTML = "", 8000);
 }
@@ -4016,6 +4194,7 @@ try {
   recalcTotal();
   if (TT_ONE) ttOneBuild(); else if (!ttWizBuild()) ttBuildRail();
   ttFormSync();
+  ttRestorePending();
 } catch (e) {
   if (window.__ttShowFatal) window.__ttShowFatal(e && e.message);
   else throw e;
