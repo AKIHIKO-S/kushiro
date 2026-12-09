@@ -69,3 +69,42 @@ test("再送信の拒否・確認APIの出力・本人の自己除外", async t 
   const others = await call("/api/applicant/check-duplicate", { event: F, name: "架空 花子" }, { Cookie: cookie, Origin: base });
   assert.deepEqual(await others.json(), { duplicate: true }, "他の申込の出場は数える");
 });
+
+test("重複確認は書き込まず、同じ内容の確認済み送信だけを一度受け付ける", async t => {
+  const tour = db.createTournament({ name: "架空確認大会", date: "2099-05-01" });
+  const event = "男子シングルス";
+  db.updateEntrySettings(tour.id, { entries_open: 1, event_config: [{ name: event, type: "singles", fee: 500 }] });
+  const form = { team_name: "架空クラブ", contact_name: "検証 担当", contact_tel: "000-0000-0000", contact_email: "duplicate@example.invalid",
+    entries: [{ event, name: "架空 太郎", furigana: "かくう たろう", team: "架空クラブ" }] };
+  assert.ok(db.createTeamEntry(tour.id, structuredClone(form)).ok);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/public/tournaments/' + tour.id + '/submit-team-entry';
+  const post = (payload, review = false, opId = 'duplicate-confirm-fixture') => fetch(url + (review ? '?review=duplicates' : ''), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Op-Id': opId },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(5000),
+  });
+  const draft = await post(form, true);
+  assert.equal(draft.status, 400);
+  const warning = await draft.json();
+  assert.deepEqual(warning.duplicate_review, { applicant: true, fields: [{ row: 0, slot: 0 }] });
+  assert.ok(warning.duplicate_confirmation);
+  assert.equal(db.getEntries(tour.id).length, 1);
+  const confirmed = { ...form, duplicate_confirmation: warning.duplicate_confirmation };
+  assert.equal((await post({ ...confirmed, contact_tel: '000-0000-0001' })).status, 400, '入力変更後は確認し直す');
+  assert.equal(db.getEntries(tour.id).length, 1);
+  const accepted = await post(confirmed);
+  assert.equal(accepted.status, 201);
+  assert.equal((await accepted.json()).entry_count, 1);
+  assert.equal(db.getEntries(tour.id).length, 2);
+  const replay = await (await post(confirmed)).json();
+  assert.equal(replay.replayed, true);
+  assert.equal(db.getEntries(tour.id).length, 2);
+  db.updateEntrySettings(tour.id, { entries_open: 1, event_config: [{ name: event, type: "singles", fee: 500, capacity: 2 }] });
+  const fullWarning = await (await post(form, true, 'duplicate-full-fixture')).json();
+  const rejected = await post({ ...form, duplicate_confirmation: fullWarning.duplicate_confirmation }, false, 'duplicate-full-fixture');
+  assert.equal(rejected.status, 400);
+  assert.match((await rejected.json()).error, /定員|満員/);
+  assert.equal(db.getEntries(tour.id).length, 2);
+});

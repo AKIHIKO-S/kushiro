@@ -12403,42 +12403,44 @@ function _feeResolver(t) {
   return { resolveFee, feeQtyOf, hasEvent: (n) => !!feeMap[String(n)] };
 }
 
-// 公開フォームの受付前チェック: 同じ種目に同じ選手がすでに申し込まれていたら受け付けない(オーナー指示 2026-11-19)。
-// 照合は氏名だけ(空白・旧字を畳む)。所属違いでも止める=別団体からの二重申込を入口で防ぐ。
-// 同姓同名の別人だった場合は大会本部が管理画面から登録する(エラー文で案内)。
-// 返すのは申込者が自分で書いた氏名だけ(相手側の団体名などは出さない)。
+// 応答には申込者が入力した行の位置だけを使い、先に登録した側の情報は返さない。
 function _alreadyEnteredConflicts(tournamentId, entries) {
-  const nk = (n) => _foldNameVariants(_normName(n));
-  const rows = sqlite.prepare(`SELECT event, name, partner_name, is_doubles, team_members, note FROM entrants
+  const rows = sqlite.prepare(`SELECT event, name, partner_name, team, is_doubles, team_members, note FROM entrants
     WHERE tournament_id=? AND COALESCE(status,'confirmed') NOT IN ('cancelled','rejected')`).all(tournamentId);
-  const taken = {};
-  rows.forEach(e => {
-    const set = taken[e.event] = taken[e.event] || new Set();
-    const mem = entrantMembers(e);
-    const names = (mem && mem.length) ? mem : [e.name, e.is_doubles ? e.partner_name : ""];
-    names.forEach(n => { const k = nk(n); if (k.length >= 2) set.add(k); });
-  });
-  const hits = [];
-  const seen = {};
-  (entries || []).forEach(ent => {
+  const taken = new Set();
+  const seen = new Map();
+  const conflicts = new Map();
+  const key = (event, name, team = false) => JSON.stringify([event, team, team ? _teamKey(name) : _playerNameKey(name)]);
+  for (const e of rows) {
+    const members = entrantMembers(e);
+    if (members.length || e.team_members) taken.add(key(e.event, e.team || e.name, true));
+    const names = members.length ? members : [e.name, e.is_doubles ? e.partner_name : ""];
+    for (const name of names) if (name) taken.add(key(e.event, name));
+  }
+  const mark = (hit) => conflicts.set(hit.row + ":" + hit.slot, hit);
+  entries.forEach((ent, row) => {
     if (!ent) return;
-    const ev = String(ent.event || "").trim();
-    if (!ev) return;
-    const type = ent.type || "singles";
-    const names = type === "team" ? (Array.isArray(ent.members) ? ent.members : [])
-      : (type === "doubles" || type === "mixed") ? [ent.name1, ent.name2] : [ent.name];
-    const mine = seen[ev] = seen[ev] || new Set();
-    names.forEach(n => {
-      const raw = String(n || "").trim();
-      const k = nk(raw);
-      if (k.length < 2) return;
-      const label = ev + " " + raw;
-      if ((taken[ev] && taken[ev].has(k)) && !hits.includes(label)) hits.push(label);
-      else if (mine.has(k) && !hits.includes(label + "(同じ申込の中で重複)")) hits.push(label + "(同じ申込の中で重複)");
-      mine.add(k);
-    });
+    const event = String(ent.event || "").trim();
+    if (!event) return;
+    const kind = ent.type || "singles";
+    const names = kind === "team" ? (Array.isArray(ent.members) ? ent.members.slice(0, 30) : [])
+      : (kind === "doubles" || kind === "mixed") ? [ent.name1, ent.name2] : [ent.name];
+    const check = (name, slot) => {
+      name = String(name || "").trim();
+      if (!name) return;
+      const id = key(event, name, slot === -1);
+      const hit = { row, slot, label: event + " " + name };
+      if (taken.has(id)) mark(hit);
+      if (seen.has(id)) {
+        mark({ ...seen.get(id), repeated: true });
+        mark({ ...hit, repeated: true });
+      }
+      else seen.set(id, hit);
+    };
+    names.forEach(check);
+    if (kind === "team") check(ent.team_name, -1);
   });
-  return hits;
+  return [...conflicts.values()].sort((a, b) => a.row - b.row || a.slot - b.slot);
 }
 
 // 団体名の比較用の形(全角半角・空白・大文字小文字のゆれを吸収)
@@ -12543,24 +12545,28 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
 
   const entries = Array.isArray(formData.entries) ? formData.entries : [];
   if (!entries.length) return { error: "出場種目を1つ以上選択してください" };
-  // 公開フォームの二重送信の防止: 同じ団体・同じ申込者の有効な申込が既にあれば受け付けない(修正は申込番号から)
-  if (opts.reject_same_applicant && !intoSub && findSameApplicantSubmission(tournamentId, formData.team_name, formData.contact_name)) {
-    return { error: "この団体・申込者の申込は既にあります。内容の変更・追加は、控えメールの申込番号から行ってください。",
-      validation: true, duplicate_applicant: true };
-  }
-  if (opts.reject_registered && !intoSub) {
-    const hits = _alreadyEnteredConflicts(tournamentId, entries);
-    if (hits.length) {
-      return { error: "次の選手は、同じ種目にすでに申込があります。\n" + hits.slice(0, 10).join("\n")
-        + "\n申込内容の修正・追加は、控えメールの申込番号から行ってください。別人(同姓同名)の場合は大会本部へご連絡ください。",
-        validation: true, already_entered: hits };
+  if (entries.length > 100) return { error: "1回の申込は100件までです" };
+  let duplicatesConfirmed = false;
+  if (!intoSub) {
+    const applicant = !!(opts.reject_same_applicant &&
+      findSameApplicantSubmission(tournamentId, formData.team_name, formData.contact_name));
+    const hits = opts.reject_registered ? _alreadyEnteredConflicts(tournamentId, entries) : [];
+    if (applicant || hits.length) {
+      const review = { applicant, fields: hits.map(({ row, slot }) => ({ row, slot })) };
+      duplicatesConfirmed = !opts.review_only && opts.confirm_duplicates?.(review) === true;
+      if (!duplicatesConfirmed) {
+        return {
+          error: applicant ? "この団体・申込者の申込は既にあります。内容の変更・追加は、控えメールの申込番号から行ってください。"
+            : "次の選手は、同じ種目で重複している可能性があります。\n" + [...new Set(hits.map(hit =>
+              hit.label + (hit.repeated ? "（同じ申込の中で重複）" : "（すでに申込があります）")))].slice(0, 10).join("\n")
+              + "\n申込内容の修正・追加は、控えメールの申込番号から行ってください。",
+          validation: true, duplicate_applicant: applicant, already_entered: hits.length > 0, duplicate_review: review,
+        };
+      }
     }
   }
+  if (opts.review_only) return { review_ok: true };
 
-  // ── 入力制限 (DoS / スパム / 巨大データ投入 対策) ──
-  if (entries.length > 100) {
-    return { error: "1回の申込は100件までです" };
-  }
   const clip = (s, n) => String(s == null ? "" : s).slice(0, n);
   // 各文字列フィールドを安全な長さに切り詰め (200字)
   for (const ent of entries) {
@@ -12645,7 +12651,8 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   // 同一(大会・種目・氏名・所属・相方)の重複作成を防ぐ(冪等)。createEntry と同じ方針。
   // 既存 entrant の submission_id も取り、部分再送を既存申込へ併合する手掛かりにする。
   const dupStmt = sqlite.prepare(
-    `SELECT id, submission_id FROM entrants WHERE tournament_id=? AND event=? AND name=? AND team=? AND partner_name=? LIMIT 1`);
+    `SELECT id, submission_id FROM entrants WHERE tournament_id=? AND event=? AND name=? AND team=? AND partner_name=?
+      ${opts.confirm_duplicates ? "AND COALESCE(status,'confirmed') NOT IN ('cancelled','rejected')" : ""} LIMIT 1`);
 
   const createdEntrants = [];
   const matchQueue = [];   // 保存後に選手DBと照合する entrant(個人戦・ダブルスのみ)
@@ -12771,7 +12778,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       }
 
       // 重複チェック(createEntrant が実際に保存する正規化名で判定)。
-      if (canDedup) {
+      if (canDedup && !duplicatesConfirmed) {
         const nm = buildEntrantNames(data);
         const exists = dupStmt.get(tournamentId, evName, nm.name, normalizeName(data.team), nm.partner_name || "");
         if (exists) {
