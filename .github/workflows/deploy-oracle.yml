@@ -47,6 +47,12 @@ jobs:
         run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
       - name: 依存インストール
         run: npm ci --no-audit --no-fund
+      - name: 申込統計の配布ファイルがソースと一致することを確認
+        if: matrix.node == 22
+        run: |
+          npm ci --prefix tools/entry-statistics-ui --no-audit --no-fund
+          npm run build --prefix tools/entry-statistics-ui
+          git diff --exit-code -- public/admin/entry-statistics-ui.js
       - name: 回帰テスト
         run: npm test
 

@@ -272,3 +272,21 @@
 }
 .es-page .es-source { font-size: 13px; line-height: 1.7; color: #07516b; font-weight: 700; margin-block: 4px; }
 .es-page .es-records .es-actions { margin: 8px 0; }
+
+/* 大会・団体検索とチーム別前年比。HeroUIのテーマは部品の中だけで使う。 */
+.es-page .es-controls { grid-template-columns: minmax(0,1fr) auto; }
+.es-page .es-controls > .es-button { grid-column: 2; grid-row: 1; }
+.es-page .es-ui-slot { min-width: 0; }
+.es-page .es-ui-slot > [hidden] { display: none; }
+.es-filter-fields { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,.85fr) minmax(0,1.15fr); gap: 12px 16px; }
+.es-page .es-team-report { padding-top: 14px; }
+.es-page .es-team-report h2 {
+  display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline;
+  gap: 3px 12px; padding-bottom: 8px; border-bottom: 2px solid var(--st-navy); color: var(--st-navy);
+}
+.es-team-report h2 span { font-size: 13px; color: var(--st-mute); }
+.es-page .es-team-detail { margin-top: 12px; }
+@media (max-width: 680px) {
+  .es-page .es-controls, .es-filter-fields { grid-template-columns: minmax(0,1fr); }
+  .es-page .es-controls > .es-button { grid-column: 1; grid-row: 2; justify-self: end; }
+}

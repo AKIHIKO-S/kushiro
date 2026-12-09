@@ -1,0 +1,91 @@
+@import "tailwindcss" source(none);
+@import "@heroui/styles";
+@source "./ui.jsx";
+
+:host {
+  display: block;
+  color-scheme: light;
+  color: var(--st-ink);
+  font-family: var(--st-jp);
+  --background: var(--st-paper);
+  --foreground: var(--st-ink);
+  --surface: var(--st-paper);
+  --surface-foreground: var(--st-ink);
+  --overlay: var(--st-paper);
+  --overlay-foreground: var(--st-ink);
+  --muted: var(--st-mute);
+  --field-background: var(--st-paper);
+  --field-border: var(--st-line);
+  --field-foreground: var(--st-ink);
+  --field-placeholder: var(--st-mute);
+  --accent: var(--st-navy);
+  --accent-foreground: var(--st-paper);
+  --focus: var(--st-blue);
+  --border: var(--st-line);
+  --separator: var(--st-line);
+  --radius: var(--st-radius);
+}
+:host([hidden]) { display: none; }
+.filters { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,.85fr) minmax(0,1.15fr); gap: 12px 16px; }
+.field-label { font-size: 13px; color: var(--st-navy); font-weight: 700; }
+.picker, .year-field { display: grid; gap: 5px; min-width: 0; align-content: start; }
+.picker-input, .year-field select {
+  width: 100%; min-height: var(--st-tap); min-width: 0; font-size: 16px;
+  border: var(--st-hair); border-radius: var(--st-radius); background: var(--st-paper); color: var(--st-ink);
+  box-shadow: none;
+}
+.picker .picker-input { padding-inline-start: 12px; padding-inline-end: 46px; }
+.picker .combo-box__trigger { color: var(--st-navy); inline-size: 44px; min-block-size: 44px; }
+.year-field select { appearance: auto; padding-inline: 10px 4px; }
+.picker-popover { border: var(--st-hair); border-radius: var(--st-radius); z-index: 20; }
+.picker-popover [data-slot="list-box-item"] { min-height: 44px; font-size: 15px; overflow-wrap: anywhere; }
+.picker-empty { padding: 9px 12px; color: var(--st-mute); }
+.scope { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; }
+.scope-name { font-size: 16px; color: var(--st-navy); font-weight: 700; overflow-wrap: anywhere; }
+.scope-years { font-size: 13px; color: var(--st-mute); }
+.reset { min-height: 44px; color: var(--st-navy); font-weight: 700; border-radius: var(--st-radius); }
+.totals { display: grid; grid-template-columns: minmax(0,1.15fr) repeat(2,minmax(0,1fr)); margin: 12px 0 14px; background: var(--st-sky); }
+.totals > div { padding: 12px clamp(10px,2vw,24px) 14px; min-width: 0; }
+.totals > div + div { border-left: var(--st-hair); }
+.totals dt { color: var(--st-navy); font-size: 13px; font-weight: 700; }
+.totals dd { margin: 3px 0 0; color: var(--st-navy); font: 700 clamp(25px,4.3vw,43px)/1.18 var(--st-num); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.totals dd small { margin-inline-start: 3px; font: 700 13px var(--st-jp); }
+.totals dd .missing { display: inline-block; font: 700 13px/1.45 var(--st-jp); }
+.up { color: var(--st-ok); }
+.down { color: var(--st-dup); }
+.flat, .missing { color: var(--st-mute); }
+.missing, .amount-note { font-family: var(--st-jp); font-weight: 600; font-size: 12px; }
+.amount-note { display: block; color: var(--st-warn); margin-top: 3px; }
+.comparison-note, .table-note { color: var(--st-mute); font-size: 12px; }
+.comparison-note { margin-block: 0 7px; }
+.table-note { text-align: right; margin-block: 0 6px; }
+.year-table { border-block: var(--st-hair); }
+.year-table .table__content { table-layout: fixed; width: 100%; min-width: 0; border-spacing: 0; }
+.year-table .table__column { height: 46px; border-radius: 0 !important; background: var(--st-wash); color: var(--st-navy); font-size: 13px; }
+.year-table :is(.table__column,.table__cell) { padding: 6px 12px; border-bottom: var(--st-hair); }
+.year-table .table__row:last-child .table__cell { border-bottom: 0; }
+.year-table .table__cell { min-width: 0; vertical-align: middle; overflow-wrap: anywhere; }
+.year-table .name-col { width: 43%; }
+.year-table .value-col { text-align: right; }
+.year-table .value-col .table__sortable-column-header { justify-content: flex-end; }
+.year-table .table__cell.value-col { color: var(--st-navy); font: 700 19px/1.3 var(--st-num); font-variant-numeric: tabular-nums; }
+.year-table .team-link { display: inline-flex; min-height: 44px; padding: 4px 0; max-width: 100%; color: var(--st-navy); font-weight: 700; text-align: left; white-space: normal; overflow-wrap: anywhere; justify-content: flex-start; box-shadow: none; }
+.year-table .team-link:is([data-hovered],:hover) { text-decoration: underline; background: transparent; }
+:where(button,input,select,[role="columnheader"]):focus-visible { outline: 2px solid var(--st-blue); outline-offset: 2px; }
+@media (max-width: 680px) {
+  .filters { grid-template-columns: minmax(0,1fr); gap: 9px; }
+  .totals > div { padding: 9px 7px 11px; }
+  .totals dt, .totals dd .missing { font-size: 12px; }
+  .totals dd { font-size: clamp(22px,6vw,30px); }
+  .totals dd small { font-size: 11px; }
+  .year-table .name-col { width: 36%; }
+  .year-table :is(.table__column,.table__cell) { padding-inline: 4px; }
+  .year-table .table__column { font-size: 12px; }
+  .year-table .table__cell.value-col { font-size: 16px; }
+  .year-table .table__sortable-column-header { column-gap: 1px; white-space: nowrap; }
+  .year-table .table__sortable-column-indicator { width: 9px; height: 9px; }
+  .year-table .team-link { font-size: 13px; line-height: 1.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

@@ -21,7 +21,15 @@
   const SOURCE_LABEL = "集計表からの参加記録";
   const fromRecords = m => !!m && m.origin === "participation";
   const NOT_RECORDED = { entries: true, known_fee: true, saved_fee: true, estimated_fee: true, unknown_fee_entries: true, unmatched_players: true };
-  let generation = 0;
+  const assetVersion = doc.currentScript ? new URL(doc.currentScript.src, root.location.href).search : "";
+  let generation = 0, disposeWidgets, uiModule;
+  function loadUI() {
+    if (!uiModule) uiModule = import("/admin/entry-statistics-ui.js" + assetVersion).catch(error => {
+      uiModule = null;
+      throw error;
+    });
+    return uiModule;
+  }
   function h(tag, attrs, ...children) {
     const el = doc.createElement(tag);
     Object.entries(attrs || {}).forEach(([key, value]) => {
@@ -43,12 +51,20 @@
         h("thead", {}, h("tr", {}, headings.map(label => h("th", { scope: "col" }, label)))),
         h("tbody", {}, rows.map(row => h("tr", {}, row.map(cell => h("td", {}, cell)))))));
   }
-  function stop() { generation++; }
+  function stop() {
+    generation++;
+    if (disposeWidgets) disposeWidgets();
+    disposeWidgets = null;
+  }
   function mount(options) {
-    const token = ++generation;
+    stop();
+    const token = generation;
+    const widgets = [];
+    const clearWidgets = () => widgets.splice(0).forEach(dispose => dispose());
+    disposeWidgets = clearWidgets;
     const query=new URLSearchParams(root.location.search);
     const S = { tid: options.tournamentId || "", mode:query.get("stats")==="annual"?"annual":"tournament",
-      annualYear:/^\d{4}$/.test(query.get("fy") || "")?query.get("fy"):"", requestId:0, pendingEdit:null, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null };
+      annualYear:/^\d{4}$/.test(query.get("fy") || "")?query.get("fy"):"", requestId:0, pendingEdit:null, data: null, tab: "overview", metric: "unique_players", group: "all", day: null, saving: false, preview: null, teamSort: null, teamDetails: false };
     function rememberMode() {
       const url=new URL(root.location.href);
       if(S.mode==="annual") {url.searchParams.set("stats","annual");url.searchParams.set("fy",S.annualYear);}
@@ -57,6 +73,23 @@
     }
     const box = h("section", { class: "es-page", "aria-label": "申込統計", "aria-busy": "true" }, text("統計を読み込んでいます…", "es-loading"));
     const alive = () => token === generation && box.isConnected;
+    function withHero(fallback, component, props) {
+      const slot = h("div", { class: "es-ui-slot" }, fallback);
+      loadUI().then(ui => {
+        if (!alive() || !box.contains(slot)) return;
+        const view = h("div", { class: "es-hero-widget", hidden: true });
+        slot.append(view);
+        try {
+          widgets.push(ui[component](view, props));
+          fallback.hidden = true;
+          view.hidden = false;
+        } catch (error) {
+          view.remove();
+          throw error;
+        }
+      }).catch(() => { /* 端末で追加部品を読み込めない場合も、既存の操作欄を使える。 */ });
+      return slot;
+    }
     const path = tail => "/api/admin/entry-statistics/" + encodeURIComponent(S.tid) + tail;
     const currentGroup = () => S.group === "all" ? null : S.data.groups.find(g => g.id === S.group);
     const current = () => currentGroup() ? currentGroup().current : S.data.selected;
@@ -68,6 +101,7 @@
     async function load() {
       const requestId = ++S.requestId;
       box.setAttribute("aria-busy", "true");
+      if (S.mode === "tournament") loadUI().catch(() => {});
       try {
         const data = await root.TT.api.get("/api/admin/entry-statistics" + (S.mode === "annual" ? "?scope=annual" + (S.annualYear ? "&year=" + encodeURIComponent(S.annualYear) : "") : S.tid ? "?tournament_id=" + encodeURIComponent(S.tid) : ""));
         if (!alive() || requestId !== S.requestId) return;
@@ -79,24 +113,38 @@
         S.preview = null; render();
       } catch (e) {
         if (!alive() || requestId !== S.requestId) return;
+        clearWidgets();
         box.replaceChildren(h("h1", {}, "申込・参加費の統計"), text(e.message || "通信できませんでした。", "es-warning"), button("もう一度読み込む", load, { class: "es-button" }));
       } finally { if (alive()) box.setAttribute("aria-busy", "false"); }
     }
     function controls() {
       const data = S.data;
       const selectedSeries = data.series.find(s => s.key === data.selected_series);
-      const seriesSelect = h("select", { id: "es-series-select", onchange: e => {
-        const chosen = data.series.find(s => s.key === e.target.value);
-        if (chosen) root.location.hash = "#statistics/" + encodeURIComponent(chosen.tournaments[0].id);
-      } }, data.series.map(s => h("option", { value: s.key, selected: s.key === data.selected_series }, s.name + "（" + s.tournaments.length + "回）")));
-      const yearSelect = h("select", { id: "es-tournament", onchange: e => { root.location.hash = "#statistics/" + encodeURIComponent(e.target.value); } },
-        (selectedSeries ? selectedSeries.tournaments : []).map(t => h("option", { value: t.id, selected: t.id === S.tid },
-          (t.year ? t.year + "年度" : "年度不明") + (t.date ? " · " + Number(t.date.slice(5, 7)) + "月" + Number(t.date.slice(8, 10)) + "日" : "") +
-          (selectedSeries.tournaments.filter(x => x.year === t.year && x.date === t.date).length > 1 ? " · " + t.name : ""))));
-      const groupSelect = h("select", { id: "es-group", disabled: S.tab === "cumulative", onchange: e => { S.group = e.target.value; render(); } },
-        h("option", { value: "all", selected: S.group === "all" }, "全体"),
-        data.groups.map(g => h("option", { value: g.id, selected: g.id === S.group }, g.name)));
-      return h("div", { class: "es-controls" }, h("label", { for: "es-series-select" }, "大会名", seriesSelect), h("label", { for: "es-tournament" }, "年度・開催回", yearSelect), h("label", { for: "es-group" }, fromRecords(data.selected) ? "所属（集計表）" : "申込団体", groupSelect),
+      const series = data.series.map(s => ({ id: s.key, name: s.name + "（" + s.tournaments.length + "回）" }));
+      const editions = selectedSeries ? selectedSeries.tournaments : [];
+      const years = editions.map(t => ({ id: t.id,
+        name: (t.year ? t.year + "年度" : "年度不明") + (t.date ? " · " + Number(t.date.slice(5, 7)) + "月" + Number(t.date.slice(8, 10)) + "日" : "") +
+          (editions.filter(x => x.year === t.year && x.date === t.date).length > 1 ? " · " + t.name : "") }));
+      const onYear = id => { if (id && id !== S.tid) root.location.hash = "#statistics/" + encodeURIComponent(id); };
+      const onSeries = key => {
+        const chosen = data.series.find(s => s.key === key);
+        if (chosen) onYear(chosen.tournaments[0].id);
+      };
+      const groupLabel = fromRecords(data.selected) ? "所属（集計表）" : "申込団体";
+      const groups = data.groups.map(({id,name}) => ({id,name}));
+      const groupDisabled = S.tab === "cumulative" || !groups.length;
+      const allGroups = [{ id: "all", name: "すべてのチーム" }, ...groups];
+      const filterGroup = id => selectGroup(id === "all" ? null : id, true);
+      const options = (items, selected) => items.map(item => h("option", { value: item.id, selected: item.id === selected }, item.name));
+      const fallback = h("div", { class: "es-filter-fields" },
+        h("label", { for: "es-series-select" }, "大会名", h("select", { id: "es-series-select", onchange: e => onSeries(e.target.value) }, options(series, data.selected_series))),
+        h("label", { for: "es-tournament" }, "年度・開催回", h("select", { id: "es-tournament", onchange: e => onYear(e.target.value) }, options(years, S.tid))),
+        h("label", { for: "es-group" }, groupLabel, h("select", { id: "es-group", disabled: groupDisabled,
+          onchange: e => filterGroup(e.target.value) }, options(allGroups, S.group))));
+      return h("div", { class: "es-controls" }, withHero(fallback, "mountFilters", {
+        series, seriesId: data.selected_series, onSeries, years, yearId: S.tid, onYear, groups: allGroups,
+        groupId: S.group === "all" ? null : S.group, onGroup: filterGroup, groupLabel, groupDisabled,
+      }),
         h("div", { class: "es-metrics", role: "group", "aria-label": "集計する指標" }, Object.keys(METRICS).map(key => button(METRIC_BUTTONS[key], () => { S.metric = key; render(); }, { "aria-pressed": S.metric === key, disabled: S.tab === "cumulative" && key === "person_slots", title: S.tab === "cumulative" && key === "person_slots" ? "延べ出場の受付推移は記録されていません" : null }))),
         button("再読み込み", load, { class: "es-button" }));
     }
@@ -134,20 +182,63 @@
           h("b", {}, value(m) + (known ? unit() : ""))), text(fromRecords(m) ? SOURCE_LABEL : m.data_status === "complete" ? "原資料確認済み" : (DATA_STATUS[m.data_status] || "原資料未確認"), fromRecords(m) ? "es-source" : m.data_status === "complete" ? "es-note" : "es-warn-text"), S.metric === "known_fee" && m.unknown_fee_entries > 0 ? text("金額不明 " + int(m.unknown_fee_entries) + "件。既知分だけを表示。", "es-warn-text") : null);
       })), text("人数と参加費は同じ大会・年度の軸で表示します。未確認の年を最高記録と判定しません。"));
     }
-    function selectGroup(g) { S.group = g.id; S.tab = "teams"; render(); box.querySelector("#es-team-title").focus(); }
+    function selectGroup(id, keepTab = false) {
+      if (!alive()) return;
+      S.group = id || "all";
+      if (id && !keepTab) S.tab = "teams";
+      render();
+      if (S.tab === "teams") box.querySelector("#es-team-title")?.focus();
+      else box.querySelector(".es-subnav [aria-current]")?.focus({ preventScroll: true });
+    }
     function teamList() {
       return h("section", {}, h("h2", {}, "チーム別の比較"), h("ul", { class: "es-team-list" }, S.data.groups.filter(g => S.group === "all" || g.id === S.group).map(g =>
-        h("li", {}, button(h("span", {}, h("b", {}, g.name), h("small", {}, g.comparisons[S.metric] && number(g.comparisons[S.metric].rate) ? rate(g.comparisons[S.metric].rate) + "（増減率）" : "比較保留")), () => selectGroup(g), { class: "es-team-link" }), h("strong", {}, value(g.current) + (number(g.current[S.metric]) ? unit() : ""))))), text(S.data.groups.some(g => fromRecords(g.current)) ? SOURCE_LABEL + "は、集計表の所属で分けています（申込団体ではありません）。" : "団体を選ぶと名簿・申込・参加費の内訳を下部で確認できます。"));
+        h("li", {}, button(h("span", {}, h("b", {}, g.name), h("small", {}, g.comparisons[S.metric] && number(g.comparisons[S.metric].rate) ? rate(g.comparisons[S.metric].rate) + "（増減率）" : "比較保留")), () => selectGroup(g.id), { class: "es-team-link" }), h("strong", {}, value(g.current) + (number(g.current[S.metric]) ? unit() : ""))))), text(S.data.groups.some(g => fromRecords(g.current)) ? SOURCE_LABEL + "は、集計表の所属で分けています（申込団体ではありません）。" : "団体を選ぶと名簿・申込・参加費の内訳を下部で確認できます。"));
     }
     function teams() {
-      const groups = S.data.groups.filter(g => S.group === "all" || g.id === S.group);
+      const data = S.data;
+      const groups = data.groups.filter(g => S.group === "all" || g.id === S.group);
       const comp = (g, key, field) => g.comparisons[key] ? g.comparisons[key][field] : null;
-      return h("section", {}, h("h2", { id: "es-team-title", tabindex: "-1" }, "団体ごとの人数・参加費"),
-        text(fromRecords(S.data.selected) ? SOURCE_LABEL + "の所属で集計します。申込件数と参加費は記録にありません。" : "申込団体で集計します。出場所属とは別です。団体別の実人数は全体へ足し合わせません。"),
-        h("div", { class: "es-team-desktop" }, table("団体別の前年との比較", ["申込団体", "実人数", "前年実人数", "人数増減率", "申込件数", "件数増減率", "保存額", "算出額", "既知額", "前年既知額", "参加費増減率", "不明"], groups.map(g => [button(g.name, () => selectGroup(g)), value(g.current, "unique_players"), value(g.previous, "unique_players"), rate(comp(g, "unique_players", "rate")), value(g.current, "entries"), rate(comp(g, "entries", "rate")), amount(g.current, "saved_fee"), amount(g.current, "estimated_fee"), amount(g.current, "known_fee"), value(g.previous, "known_fee"), rate(comp(g, "known_fee", "rate")), amount(g.current, "unknown_fee_entries")]))),
-        h("div", { class: "es-team-mobile" }, groups.map(g => h("article", {}, h("h3", {}, button(g.name, () => selectGroup(g))), h("dl", {}, [
+      const selected = currentGroup();
+      const groupHeading = fromRecords(data.selected) ? "所属" : "申込団体";
+      function metricCell(summary) {
+        if (!summary) return { value: null, label: "—", note: "" };
+        const raw = summary[S.metric];
+        const unknown = S.metric === "known_fee" ? summary.unknown_fee_entries : 0;
+        if (unknown > 0 && unknown === summary.entries) return { value: null, label: "金額不明", note: "" };
+        return { value: number(raw) ? raw : null, label: value(summary), note: unknown > 0 ? "不明 " + int(unknown) + "件" : "" };
+      }
+      function reportRow(g) {
+        const current = metricCell(g.current), previous = metricCell(g.previous);
+        const comparison = g.comparisons[S.metric];
+        const rate = number(comparison?.rate) ? comparison.rate : null;
+        return { id: g.id, name: g.name, current: current.value, previous: previous.value, rate,
+          currentLabel: current.label, previousLabel: previous.label, currentNote: current.note, previousNote: previous.note,
+          rateLabel: !g.previous ? "比較なし" : previous.value === 0 && number(comparison?.delta) ? "前年0" : "比較保留",
+          reason: comparison?.reason || "" };
+      }
+      const rows = groups.map(reportRow);
+      const summary = reportRow(selected || { name: "全体", current: data.selected, previous: data.previous, comparisons: data.comparisons });
+      const fallback = h("div", {}, table("団体別前年比", [groupHeading, "今年度", "前年度", "前年比"], rows.map(row =>
+        [button(row.name, () => selectGroup(row.id)), row.currentLabel, row.previousLabel, row.rate === null ? row.rateLabel : rate(row.rate)])));
+      const details = h("details", { class: "es-team-detail", open: S.teamDetails }, h("summary", {}, "人数・参加費の詳しい内訳"));
+      details.addEventListener("toggle", () => {
+        if (!box.contains(details)) return;
+        S.teamDetails = details.open;
+        if (!details.open || details.children.length > 1) return;
+        details.append(
+        h("div", { class: "es-team-desktop" }, table("団体別の前年との比較", ["申込団体", "実人数", "前年実人数", "人数増減率", "申込件数", "件数増減率", "保存額", "算出額", "既知額", "前年既知額", "参加費増減率", "不明"], groups.map(g => [button(g.name, () => selectGroup(g.id)), value(g.current, "unique_players"), value(g.previous, "unique_players"), rate(comp(g, "unique_players", "rate")), value(g.current, "entries"), rate(comp(g, "entries", "rate")), amount(g.current, "saved_fee"), amount(g.current, "estimated_fee"), amount(g.current, "known_fee"), value(g.previous, "known_fee"), rate(comp(g, "known_fee", "rate")), amount(g.current, "unknown_fee_entries")]))),
+        h("div", { class: "es-team-mobile" }, groups.map(g => h("article", {}, h("h3", {}, button(g.name, () => selectGroup(g.id))), h("dl", {}, [
           ["実人数／前年", value(g.current, "unique_players") + "／" + value(g.previous, "unique_players") + "人"], ["人数増減率", rate(comp(g, "unique_players", "rate"))], ["申込件数／前年", fromRecords(g.current) ? "記録なし" : value(g.current, "entries") + "／" + value(g.previous, "entries") + "件"], ["件数増減率", rate(comp(g, "entries", "rate"))], ["延べ出場", int(g.current.person_slots) + "人"], ["保存額", amount(g.current, "saved_fee", "円")], ["算出額", amount(g.current, "estimated_fee", "円")], ["参加費既知額／前年", fromRecords(g.current) ? "記録なし" : int(g.current.known_fee) + "／" + value(g.previous, "known_fee") + "円"], ["参加費増減率", rate(comp(g, "known_fee", "rate"))], ["金額不明", amount(g.current, "unknown_fee_entries", "件")]
-        ].map(([label, n]) => [h("dt", {}, label), h("dd", {}, n)]))))),
+        ].map(([label, n]) => [h("dt", {}, label), h("dd", {}, n)]))))));
+      });
+      const years = [data.selected.year, data.previous?.year].filter(number).map(year => year + "年度").join("／");
+      return h("section", { class: "es-team-report" },
+        h("h2", { id: "es-team-title", tabindex: "-1" }, "チーム別前年比", h("span", {}, METRICS[S.metric][0])),
+        text(fromRecords(data.selected) ? SOURCE_LABEL + "の所属で集計します。申込件数と参加費は記録にありません。" : "申込団体ごとの集計です。前年比は前年度からの増減率です。"),
+        withHero(fallback, "mountComparison", { groups: rows, summary, selectedGroup: !!selected,
+          unit: unit(), groupHeading, years, onGroup: selectGroup, initialSort: S.teamSort,
+          onSort: sort => { S.teamSort = sort; } }),
+        details,
         S.group !== "all" ? h("section", {}, h("h3", {}, currentGroup().name + "の年度別推移"), table("団体の参加者数・参加費の年度推移", ["年度", "実人数", "申込件数", "延べ出場", "保存額", "算出額", "金額不明"], history().map(m => [m.year || m.name, value(m, "unique_players"), amount(m, "entries"), int(m.person_slots), amount(m, "saved_fee"), amount(m, "estimated_fee"), amount(m, "unknown_fee_entries")]))) : null);
     }
     function cumulative() {
@@ -366,6 +457,7 @@
       return panel;
     }
     function render() {
+      clearWidgets();
       const data = S.data;
       const switcher = h("div", { class:"es-mode", role:"group", "aria-label":"統計の範囲" },
         button("大会別", () => { if(S.mode !== "tournament") { S.mode="tournament"; load(); } }, { "aria-pressed":S.mode === "tournament" }),
