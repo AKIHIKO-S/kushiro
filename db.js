@@ -983,10 +983,13 @@ try {
     }
   } catch (e) { console.error("entry_changes migration error:", e.message); }
   const mailCols = sqlite.prepare("PRAGMA table_info(entry_change_mail_jobs)").all();
-  for (const name of ["applicant_sent", "admin_sent"]) {
+  for (const name of ["applicant_sent", "admin_sent", "applicant_sent_at", "admin_sent_at"]) {
     if (!mailCols.some(c => c.name === name)) {
       sqlite.exec(`ALTER TABLE entry_change_mail_jobs ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`);
     }
+  }
+  if (!sqlite.prepare("PRAGMA table_info(entry_mail_jobs)").all().some(c => c.name === "sent_at")) {
+    sqlite.exec("ALTER TABLE entry_mail_jobs ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0");
   }
 } catch (e) { console.error("migration error:", e.message); }
 
@@ -10010,9 +10013,9 @@ function getEntryChangeMailContent(job) {
 
 function finishEntryChangeRecipient(job, recipient, now = Date.now()) {
   if (!["applicant", "admin"].includes(recipient)) return false;
-  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET ${recipient}_sent=1
+  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET ${recipient}_sent=1,${recipient}_sent_at=?
     WHERE id=? AND state='sending' AND attempts=? AND due_at=? AND due_at>?`)
-    .run(job.id, job.attempts, job.due_at, now).changes > 0;
+    .run(now, job.id, job.attempts, job.due_at, now).changes > 0;
 }
 
 function finishEntryChangeMail(job, ok, now = Date.now()) {
@@ -10048,9 +10051,9 @@ function claimEntryMail(submissionId = null, now = Date.now()) {
 
 function finishEntryMail(job, ok, now = Date.now(), skipped = false) {
   const state = skipped ? "skipped" : ok ? "sent" : job.attempts >= 3 ? "failed" : "pending";
-  sqlite.prepare(`UPDATE entry_mail_jobs SET state=?, due_at=?
+  sqlite.prepare(`UPDATE entry_mail_jobs SET state=?, due_at=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END
     WHERE submission_id=? AND recipient=? AND state='sending' AND attempts=?`)
-    .run(state, state === "pending" ? now + job.attempts * 60000 : 0, job.submission_id, job.recipient, job.attempts);
+    .run(state, state === "pending" ? now + job.attempts * 60000 : 0, state, now, job.submission_id, job.recipient, job.attempts);
 }
 
 function retryEntryMail(id, recipient) {
@@ -11444,12 +11447,12 @@ function getEntryDesk(tournamentId) {
   if (!t) return { error: "大会が見つかりません" };
   const subs = submissionStmts.listByTournament.all(t.id);
   const mailBy = new Map();
-  for (const job of sqlite.prepare(`SELECT j.submission_id, j.recipient, j.state, j.attempts FROM entry_mail_jobs j
+  for (const job of sqlite.prepare(`SELECT j.submission_id, j.recipient, j.state, j.attempts, j.sent_at FROM entry_mail_jobs j
     JOIN entry_submissions s ON s.id=j.submission_id WHERE s.tournament_id=?`).all(t.id)) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id, []);
     mailBy.get(job.submission_id).push(job);
   }
-  for (const job of sqlite.prepare(`SELECT j.submission_id,'change' AS recipient,j.state,j.attempts,j.id AS notice_id,j.created_at,j.applicant_sent,j.admin_sent
+  for (const job of sqlite.prepare(`SELECT j.submission_id,'change' AS recipient,j.state,j.attempts,j.id AS notice_id,j.created_at,j.applicant_sent,j.admin_sent,j.applicant_sent_at,j.admin_sent_at
     FROM entry_change_mail_jobs j JOIN entry_submissions s ON s.id=j.submission_id
     WHERE s.tournament_id=? ORDER BY j.created_at DESC,j.rowid DESC`).all(t.id)) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id,[]);
@@ -11543,7 +11546,8 @@ function getEntryDesk(tournamentId) {
           zendo: _deskZendo(e), pair_wish: _isPairWish(e), status: e.status || "confirmed",
         };
       }),
-      issues, mail: mail.map(({ recipient, state, created_at, applicant_sent, admin_sent }) => ({ recipient, state, created_at, applicant_sent, admin_sent })),
+      issues, mail: mail.map(({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at }) =>
+        ({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at })),
     };
   }).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));
   const sumAll = summarizeEntries(all);

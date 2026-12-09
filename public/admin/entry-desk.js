@@ -66,6 +66,25 @@
     if (n === 0) return "今日まで";
     return "";
   }
+  function jpDateTime(value) {
+    if (!value) return "日時未記録";
+    const raw = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw.replaceAll("-", "/") + "（時刻未記録）";
+    // SQLiteのlocaltime保存値は日本時間。閲覧端末のタイムゾーンでは解釈しない。
+    const local = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw);
+    const date = new Date(typeof value === "number" ? value : local ? raw.replace(" ", "T") + "+09:00" : raw);
+    if (!Number.isFinite(date.getTime())) return "日時未記録";
+    return new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", year:"numeric", month:"2-digit", day:"2-digit",
+      hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"}).format(date);
+  }
+
+  function mailDateText(mail) {
+    if (mail.recipient === "change" && (mail.applicant_sent || mail.admin_sent || mail.state !== "sent")) {
+      return "（申込者：" + (mail.applicant_sent ? "送信済み " + jpDateTime(mail.applicant_sent_at) : "未送信") +
+        "／事務局：" + (mail.admin_sent ? "送信済み " + jpDateTime(mail.admin_sent_at) : "未送信") + "）";
+    }
+    return mail.state === "sent" ? "（" + jpDateTime(mail.sent_at) + "）" : "";
+  }
 
   // ── 状態 ──
   const S = { view: "", tid: "", data: null, q: "", only: "all", picked: "", sort: "", dir: 1, ev: "", lq: "", lsort: "", lstate: "all", drawer: null, backBar: null, root: null, main: null, listBox: null, sel: new Set() };
@@ -949,11 +968,11 @@
     const t = tournamentObj();
     const live = r.players.filter(p => p.status !== "cancelled");
     return [
-      h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDate(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
+      h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDateTime(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
-        (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（" + m.created_at + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
+        (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
         ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認") +
-        (m.recipient === "change" && m.state !== "sent" ? "（申込者：" + (m.applicant_sent ? "送信済み" : "未送信") + "／事務局：" + (m.admin_sent ? "送信済み" : "未送信") + "）" : ""))),
+        mailDateText(m))),
       r.issues.map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,
         i.type === "mail" ? h("div", {}, h("button", { class: "ed-btn", type: "button", onclick: (e) => resend(r, i, e.currentTarget) }, "このメールを再送")) : null)),
