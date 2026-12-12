@@ -3302,8 +3302,7 @@ function createManualMatch(playerId, data) {
 }
 
 // 選手の試合一覧 (手動戦績の編集用)
-function getPlayerMatchesForEdit(playerId) {
-  const profile = getPlayer(playerId);
+function getPlayerMatchesForEdit(playerId, profile = getPlayer(playerId)) {
   const real = (profile?.matches || []).map(m => ({
     ...m, is_manual: m.tournament_id === MANUAL_TID, withdrew: false,
   }));

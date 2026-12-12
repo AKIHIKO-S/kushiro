@@ -2561,6 +2561,32 @@ app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");
   res.json(db.getPlayerMatchesForEdit(req.params.id));
 });
+app.get("/api/players/:id/match-report", requireAdmin, async (req, res, next) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" });
+  const report = require("./lib/player-match-report");
+  const { output, fields, q = "" } = req.query;
+  const selected = typeof fields === "string" ? fields.split(",") : fields === undefined ? report.fields : [];
+  if ((output !== "pdf" && output !== "print") || typeof q !== "string" || q.length > 160) {
+    return res.status(400).json({ error: "出力形式と検索条件を確認してください" });
+  }
+  if (!selected.length || selected.some(field => !report.fields.includes(field))) {
+    return res.status(400).json({ error: "出力する項目を選んでください" });
+  }
+  try {
+    const player = db.getPlayer(req.params.id);
+    if (!player) return res.status(404).json({ error: "選手が見つかりません" });
+    const teams = selected.includes("team") ? [...new Set(db.currentAffiliations(player.id).map(a => a.team).filter(Boolean))] : [];
+    const matches = selected.includes("summary") || selected.includes("matches") ? db.getPlayerMatchesForEdit(player.id, player) : [];
+    const document = report.makeReport(player, teams, matches, new Set(selected), q.trim());
+    if (output === "pdf") {
+      const buffer = await report.renderPdf(document);
+      return res.type("pdf").attachment("player-history.pdf").send(buffer);
+    }
+    const nonce = crypto.randomBytes(18).toString("base64");
+    res.set("Content-Security-Policy", `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'`);
+    return res.type("html").send(report.renderHtml(document, nonce));
+  } catch (error) { next(error); }
+});
 // 手動で試合戦績を追加
 // body: { won, opponent_name, opponent_team, my_score, opp_score, event, date }
 app.post("/api/players/:id/match-records", requireAdmin, (req, res) => {

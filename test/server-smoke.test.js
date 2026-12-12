@@ -75,6 +75,36 @@ test("役員登録は共用回線から複数人が申し込め、同じメー�
   assert.strictEqual((await register("another@example.invalid")).status, 202);
 });
 
+test("選手戦績のPDFと印刷は管理者専用で、選んだ項目・戦績だけを出す", async () => {
+  const player = await adminPost("/api/players", { name: "試験 戦績", team: "試験所属", note: "内部メモ帳票外" });
+  assert.ok(player.id);
+  const records = `/api/players/${player.id}/match-records`;
+  assert.ok((await adminPost(records, { won: true, event: "選考会ダブルス", opponent_name: "試験 相手", my_score: 3, opp_score: 1 })).id);
+  assert.ok((await adminPost(records, { won: false, event: "対象外シングルス", opponent_name: "試験 別相手", my_score: 0, opp_score: 3 })).id);
+  const report = BASE + `/api/players/${player.id}/match-report`;
+  const search = new URLSearchParams({ output: "print", fields: "summary,matches", q: "選考会" });
+  const denied = await fetch(report + "?" + search);
+  assert.strictEqual(denied.status, 401);
+
+  const print = await fetch(report + "?" + search, { headers: akhead });
+  assert.strictEqual(print.status, 200);
+  assert.match(print.headers.get("cache-control"), /no-store/);
+  const html = await print.text();
+  assert.match(html, /勝敗集計　1勝 0敗/);
+  assert.match(html, /選考会ダブルス/);
+  assert.match(html, /3－1/);
+  assert.doesNotMatch(html, /試験 戦績|試験所属|内部メモ帳票外|対象外シングルス/);
+
+  const invalid = await fetch(report + "?output=pdf&fields=note", { headers: akhead });
+  assert.strictEqual(invalid.status, 400);
+  const pdf = await fetch(report + "?output=pdf&fields=name,team,summary,matches", { headers: akhead });
+  assert.strictEqual(pdf.status, 200);
+  assert.match(pdf.headers.get("content-type"), /application\/pdf/);
+  assert.match(pdf.headers.get("content-disposition"), /^attachment/);
+  const bytes = Buffer.from(await pdf.arrayBuffer());
+  assert.ok(bytes.subarray(0, 5).equals(Buffer.from("%PDF-")));
+});
+
 test("(a) 公開レスポンスに秘密フィールド(referee_token/passcode)が露出しない (sanitize契約)", async () => {
   const t = await adminPost("/api/tournaments", { name: "smoke", date: "2027-01-01" });
   assert.ok(t.id, "大会作成");

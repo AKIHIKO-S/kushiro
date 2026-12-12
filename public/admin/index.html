@@ -301,6 +301,12 @@
  }
  .match-rec { min-width: 0; }
  .match-rec-tools { display: grid; grid-template-columns: minmax(0, 28rem) auto; align-items: center; gap: 8px 16px; margin: 8px 0 12px; }
+ .match-rec-export { margin: 0 0 12px; }
+ .match-rec-export summary { width: fit-content; padding: 10px 0; cursor: pointer; color: var(--st-navy); font-weight: 700; }
+ .match-rec-export fieldset { border: 1px solid var(--st-line); margin: 0 0 8px; padding: 6px 10px; }
+ .match-rec-export-options, .match-rec-export-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+ .match-rec-export-options label { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+ .match-rec-export-actions .btn { min-height: 44px; }
  .player-appearances summary { cursor:pointer; padding:12px 0; font-weight:700; }
  .player-appearances dl, .player-appearances dd { margin:0; }
  .player-appearances dl > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; padding:8px 0; border-top:1px solid var(--border); }
@@ -1698,6 +1704,7 @@ html body .toast { z-index: 100001; }
 <script src="/admin/session-guard.js?v=20261203h"></script>
 <script src="/admin/login-security.js?v=20261204a"></script>
 <script src="/shared/player-search.js"></script>
+<script src="/shared/player-match-records.js"></script>
 <script src="/admin/entry-desk.js?v=20261213b"></script>
 <script src="/admin/entry-statistics.js?v=20261203g"></script>
 <script src="/admin/participation.js?v=20261203f"></script>
@@ -9746,12 +9753,36 @@ const A = {
  },
  // ─── 個別戦績 (試合) ヘルパー ───
  _matchHistoryField(playerId, term) {
+   const search = h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・相手・ペア",
+     maxlength:160, "aria-label":"過去の戦績を検索", "aria-controls":"matchRecList"});
+   const options = [["name","氏名"], ["team","現在の所属"], ["summary","勝敗集計"], ["matches","対戦明細"]];
+   const checks = options.map(([key]) => h("input", {type:"checkbox", value:key, checked:true}));
+   const output = format => {
+     const selected = checks.filter(input => input.checked).map(input => input.value);
+     if (!selected.length) {
+       toast("出力する項目を選んでください", "err");
+       checks[0].focus();
+       return;
+     }
+     const params = new URLSearchParams({ output:format, fields:selected.join(",") });
+     if (search.value.trim()) params.set("q", search.value.trim());
+     const url = "/api/players/" + encodeURIComponent(playerId) + "/match-report?" + params;
+     if (format === "pdf") return A.downloadAuthedFile(url, "選手戦績.pdf");
+     window.open(url, "_blank", "noopener");
+   };
    return h("section", {className:"field match-rec", "aria-labelledby":"matchRecTitle"},
      h("h3", {className:"field-label", id:"matchRecTitle"}, "過去の戦績"),
      h("div", {className:"match-rec-tools"},
-       h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・相手・ペア",
-         "aria-label":"過去の戦績を検索", "aria-controls":"matchRecList"}),
+       search,
        h("p", {className:"match-rec-count", id:"matchRecCount", role:"status"}, "読込中…")),
+     h("details", {className:"match-rec-export"},
+       h("summary", {}, "戦績をPDF・印刷"),
+       h("fieldset", {}, h("legend", {}, "掲載する項目"),
+         h("div", {className:"match-rec-export-options"}, options.map(([, label], i) => h("label", {}, checks[i], label)))),
+       h("div", {className:"match-rec-export-actions"},
+         h("button", {type:"button", className:"btn btn-sm", onClick:()=>output("pdf")}, "PDFをダウンロード"),
+         h("button", {type:"button", className:"btn btn-sm btn-ghost", onClick:()=>output("print")}, "印刷プレビュー")),
+       h("p", {className:"text-xs text-sub"}, "検索欄に入力すると、該当する戦績だけが出力されます。")),
      h("div", {id:"matchRecList", dataset:{playerId}}));
  },
  async _loadMatchRecords(playerId) {
@@ -9768,8 +9799,7 @@ const A = {
      let limit = 40;
      const render = () => {
        const term = normalizePlayerSearch(search.value);
-       const filtered = term ? matches.filter(m=>[m.tournament_label,m.event,m.round,m.winner_name,m.loser_name,
-         m.winner_partner_name,m.loser_partner_name,m.opp_team].some(s=>normalizePlayerSearch(s).includes(term))) : matches;
+       const filtered = filterPlayerMatchRecords(matches, search.value);
        const groups = new Map();
        const visible = filtered.slice(0,limit);
        visible.forEach(m => {
@@ -9810,24 +9840,11 @@ const A = {
    }
  },
  _renderMatchRecItem(playerId, m) {
-   const won = m.winner_id === playerId || m.winner_partner_id === playerId;
-   const wo = !!m.is_walkover;   // 棄権・不戦勝: 勝敗数・セット数には入れず履歴にだけ出す
-   const oppMain = won ? (m.loser_main_name || m.loser_name || "不明") : (m.winner_main_name || m.winner_name || "不明");
-   const oppPartner = won ? m.loser_partner_name : m.winner_partner_name;
-   const oppName = oppPartner ? oppMain + "・" + oppPartner : oppMain;
-   const mateName = won
-     ? (m.winner_id === playerId ? m.winner_partner_name : m.winner_main_name)
-     : (m.loser_id === playerId ? m.loser_partner_name : m.loser_main_name);
-   const myS = won ? m.winner_sets : m.loser_sets;
-   const oppS = won ? m.loser_sets : m.winner_sets;
-   // セットの数字が無い試合は「0-0」を出さない
-   const hasScore = !wo && (m.winner_sets || 0) > (m.loser_sets || 0);
-   const oppTeam = m.opp_team || (won ? m.loser_team : m.winner_team) || "所属不明";
+   const {won, walkover, result, score, opponent:oppName, opponentTeam:oppTeam, partner:mateName} = describePlayerMatch(playerId, m);
    return h("tr", {role:"row", tabindex:"-1"},
-     h("td", {role:"cell"}, h("span", {className:"match-rec-flag" + (wo ? "" : won ? " win" : " loss")},
-       wo ? (won ? "不戦勝" : "棄権") : won ? "勝" : "敗")),
-     h("td", {role:"cell", "aria-label":hasScore ? myS + "対" + oppS : "ゲーム数の記録なし"}, h("span", {className:"match-rec-score"},
-       hasScore ? myS + "–" + oppS : "―")),
+     h("td", {role:"cell"}, h("span", {className:"match-rec-flag" + (walkover ? "" : won ? " win" : " loss")}, result)),
+     h("td", {role:"cell", "aria-label":score ? score.join("対") : "ゲーム数の記録なし"},
+       h("span", {className:"match-rec-score"}, score ? score.join("–") : "―")),
      h("td", {role:"cell"}, h("strong", {}, oppName), h("span", {className:"match-rec-sub"}, oppTeam)),
      h("td", {role:"cell"}, m.event || "種目不明", m.round ? h("span", {className:"match-rec-sub"}, m.round) : null,
        m.is_manual && m.played_at ? h("span", {className:"match-rec-sub"}, m.played_at) : null),
