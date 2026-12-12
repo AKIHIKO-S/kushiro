@@ -12926,9 +12926,10 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   const screenedRows = [];
   entries.forEach((ent, row) => {
     if (!String(ent.event || "").trim()) return;
-    const screenText = [ent.name, ent.name1, ent.name2, ent.team, ent.team1, ent.team_name,
-      Array.isArray(ent.members) ? ent.members.join(" ") : ""].filter(Boolean).join(" ");
-    if (looksLikeSpamText(screenText)) screenedRows.push(row + 1);
+    // 年号などの数字が別々の氏名・所属に含まれても、一つの長い数字列と見なさない。
+    const fields = [ent.name, ent.name1, ent.name2, ent.team, ent.team1, ent.team2, ent.team_name,
+      ...(Array.isArray(ent.members) ? ent.members : [])];
+    if (fields.some(looksLikeSpamText)) screenedRows.push(row + 1);
   });
   if (screenedRows.length) {
     return { error: `申込の${screenedRows.map(row => `${row}行目`).join("、")}に使用できない文字列が含まれています。入力内容を確認・修正してから、もう一度送信してください。`,

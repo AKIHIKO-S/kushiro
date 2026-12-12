@@ -2778,13 +2778,16 @@ function ttRestorePending() {
 // 「同じ申込」と判定され、前回の内容のまま「受け付けました」と返っていた
 // (申込者は直ったと思い、本部には古い内容が残る)。
 // そこで送信内容そのものを鍵にする。毎回変わる値(Turnstileトークン)だけ除く。
-function ttOpId(data) {
+function ttEntryBody(data) {
   var copy = {};
   Object.keys(data || {}).forEach(function (k) {
     if (k === "cf_turnstile_token" || k === "hp_url" || k === "submitted_at" || k === "receipt_key" || k === "duplicate_confirmation") return;
     copy[k] = data[k];
   });
-  const body = JSON.stringify(copy);
+  return JSON.stringify(copy);
+}
+function ttOpId(data) {
+  const body = ttEntryBody(data);
   if (!ttLastEntry || ttLastEntry.body !== body) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     const key = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
@@ -2809,12 +2812,20 @@ function ttClearDuplicateReview() {
   document.querySelectorAll(".tt-dup-target").forEach(el => el.classList.remove("tt-dup-target"));
   document.getElementById("submitBtn").textContent = ttSubmitLabel();
 }
-function ttConfirmDuplicate(result, targets, opId) {
+function ttConfirmDuplicate(result, targets, opId, data, restored) {
   ttClearDuplicateReview();
   const review = result.duplicate_review;
   if (!review || !result.duplicate_confirmation) { showDuplicateEntryMessage(result.error); return; }
-  ttDuplicateReview = { token: result.duplicate_confirmation, opId };
-  document.body.classList.add("duplicate-review");
+  let sameForm = true;
+  if (restored) {
+    targets.length = 0;
+    sameForm = ttEntryBody(gatherFormData(targets)) === ttEntryBody(data);
+    if (!sameForm) targets.length = 0;
+  }
+  if (sameForm) {
+    ttDuplicateReview = { token: result.duplicate_confirmation, opId };
+    document.body.classList.add("duplicate-review");
+  }
   const message = "重複の可能性があります。この欄を確認してください。問題がなければ「確認済みとして送信」を押してください。";
   const inputs = review.fields.map(({ row, slot }) => {
     const target = targets[row];
@@ -2824,9 +2835,23 @@ function ttConfirmDuplicate(result, targets, opId) {
     if (input.type !== "hidden") return input;
     return [...target.row.querySelectorAll("[data-join]")].find(el => el.dataset.join === input.name);
   }).filter(Boolean);
-  if (review.applicant) inputs.push(document.querySelector('#entryForm [name="contact_name"]'));
+  if (sameForm && review.applicant) inputs.push(document.querySelector('#entryForm [name="contact_name"]'));
   const fields = [...new Set(inputs.filter(Boolean))];
-  if (!fields.length) { showDuplicateEntryMessage(message); return; }
+  if (!fields.length) {
+    // 復旧した送信には現在の入力欄と対応しない種目がある。送信時の明細から表示する。
+    const labels = review.fields.map(({ row, slot }) => {
+      const entry = data.entries[row];
+      if (!entry) return "";
+      const name = slot === -1 ? entry.team_name : entry.members?.[slot] ||
+        (slot === 1 ? entry.name2 : entry.name || entry.name1);
+      return name ? entry.event + "：" + name : "";
+    }).filter(Boolean);
+    if (review.applicant) labels.push("申込者：" + (data.contact_name || data.team_name || ""));
+    const intro = sameForm ? "重複の可能性があります。対象を確認し、問題がなければ「確認済みとして送信」を押してください。"
+      : "前回送信時の次の明細に重複の可能性があります。現在の入力内容を確認し直してください。";
+    showDuplicateEntryMessage(labels.length ? intro + " " + [...new Set(labels)].join("、") : result.error);
+    return;
+  }
   for (const field of fields) {
     field.classList.add("tt-dup-target");
     for (let el = field.parentElement; el; el = el.parentElement) if (el.tagName === "DETAILS") el.open = true;
@@ -2925,11 +2950,6 @@ async function submitForm(e) {
   const targets = [];
   const pending = ttPendingEntry;
   const needsReview = !pending || pending.reviewOnly;
-  if (pending?.reviewOnly) {
-    // データは保存済みの原本を使い、現在の欄は重複確認の移動先だけを取得する。
-    ttLockPending(false);
-    try { gatherFormData(targets); } finally { ttLockPending(true); }
-  }
   const data = pending ? { ...pending.data } : gatherFormData(targets);
   if (data.entries.length === 0) {
     showMessage("少なくとも 1 種目に 1名以上の参加者を登録してください。", "err");
@@ -2973,7 +2993,7 @@ async function submitForm(e) {
         }
         if (preview.result?.code === "duplicate_entry") {
           ttClearPending(true);
-          ttConfirmDuplicate(preview.result, targets, opId);
+          ttConfirmDuplicate(preview.result, targets, opId, data, !!pending);
           return false;
         }
         if (!preview.resp.ok || !preview.result?.review_ok) {
@@ -3000,16 +3020,16 @@ async function submitForm(e) {
       catch (err) {
         if (!platform) throw err;
       }
-      const proof = response?.result && (response.result.applicant_token || response.result.already_registered || response.result.replayed);
-      if (platform && (!response || response.resp.status >= 500 || !response.result || (response.resp.ok && !(response.result.ok && proof)))) {
+      if (platform && response?.resp.status === 429) { ttPendingMessage(response); return false; }
+      if (platform && (!response || response.resp.status >= 500 || !response.result || response.result.captcha ||
+          (response.resp.ok && !ttHasReceiptProof(response.result)))) {
         showMessage("送信後の受付結果を確認しています。入力内容は残っています。", "ok");
         response = await ttCheckReceipt(data, opId, 3);
         if (response?.result?.receipt_state !== "accepted") { ttPendingMessage(response); return false; }
       }
     }
     const { resp, result } = response;
-    const receipt = result && (result.applicant_token || result.already_registered || result.replayed);
-    if (resp.ok && result?.ok === true && (!platform || receipt)) {
+    if (resp.ok && result?.ok === true && (!platform || ttHasReceiptProof(result))) {
       ttClearPending();
       ttClearDuplicateReview();
       // ★ 送信成功 → LINE 共有用コピーカードを表示
@@ -3099,7 +3119,7 @@ async function submitForm(e) {
       if (document.querySelector(".cf-turnstile")) {
         try { window.turnstile?.reset(); } catch (_) { /* 認証の再表示より申込結果の案内を優先する。 */ }
       }
-      if (result?.code === "duplicate_entry") ttConfirmDuplicate(result, targets, opId);
+      if (result?.code === "duplicate_entry") ttConfirmDuplicate(result, targets, opId, data, !!pending);
       else showMessage(result?.error
         ? "送信できませんでした: " + result.error
         : "受付できたか確認できませんでした。入力は残っています。控えを確認し、必要なら同じ内容で再送してください。", "err");
@@ -3118,11 +3138,17 @@ async function submitForm(e) {
   return false;
 }
 
+function ttHasReceiptProof(result) {
+  return result?.ok === true && ((result.receipt_state === "accepted" && !!result.applicant_token) || result.already_registered === true);
+}
 function showMessage(text, type) {
   const box = document.getElementById("messageBox");
   box.innerHTML = '<div class="message ' + type + '" role="' + (type === "err" ? "alert" : "status") + '">' + escapeHtml(text) + '</div>';
   window.scrollTo({ top: box.offsetTop - 100, behavior: "smooth" });
-  if (type === "ok") setTimeout(() => box.innerHTML = "", 8000);
+  if (type === "ok") {
+    const notice = box.firstElementChild;
+    setTimeout(() => notice?.remove(), 8000);
+  }
 }
 function showDuplicateEntryMessage(text) {
   showMessage(text, "err");
@@ -4276,6 +4302,101 @@ try {
 }
 
 // 申込集計モードの公開の入口。閲覧画面を閉じている間、直打ち・古いリンクの行き先になる。
+function buildEntryUnavailableHTML(tournamentId, nonce) {
+  const statusUrl = "/entry/status?tournament=" + encodeURIComponent(tournamentId);
+  return `<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>大会申込の確認</title>
+<style>
+  ${siteTone.rootCss("")}
+  body { color: var(--st-ink); background: var(--st-paper); font-family: system-ui, "Hiragino Sans", "Meiryo", sans-serif; line-height: 1.6; }
+  main { max-width: 38rem; margin: 3rem auto; padding: 0 1rem; }
+  a { color: var(--st-navy); }
+  #check { min-height: 44px; padding: .5rem 1rem; font: inherit; border: 1px solid var(--st-navy); border-radius: 4px; color: var(--st-navy); background: var(--st-white); }
+  #receipt { color: var(--st-navy); font-size: 1.4rem; font-weight: 700; overflow-wrap: anywhere; }
+</style></head><body><main>
+<h1>大会申込の確認</h1>
+<p id="unavailable">公開されている申込フォームが見つかりません。</p>
+<p id="outcome" role="status"></p><p id="receipt" aria-live="polite" hidden></p>
+<button type="button" id="check" hidden>送信済みの受付結果を確認する</button>
+<p><a href="${escapeHtml(statusUrl)}">申込番号で確認・修正する</a></p>
+<script nonce="${escapeHtml(nonce)}">
+  (function () {
+    const id = ${jsonForScript(tournamentId)};
+    const key = "ktta-entry-pending:" + id;
+    let pending;
+    try { pending = JSON.parse(sessionStorage.getItem(key) || "null"); } catch (_) { return; }
+    if (!pending?.data?.receipt_key || !pending.opId) return;
+    const outcome = document.getElementById("outcome");
+    const receipt = document.getElementById("receipt");
+    const button = document.getElementById("check");
+    let expiry;
+    let waitTimer;
+    function clearPending() {
+      clearTimeout(expiry);
+      clearTimeout(waitTimer);
+      pending = null;
+      button.hidden = true;
+      try { sessionStorage.removeItem(key); } catch (_) {}
+    }
+    function expire() {
+      clearPending();
+      outcome.textContent = "受付結果を確認できる時間を過ぎました。控えメールまたは事務局でご確認ください。";
+    }
+    if (!(pending.expires > Date.now())) { expire(); return; }
+    expiry = setTimeout(expire, pending.expires - Date.now());
+    if (pending.reviewOnly) return;
+    function applyWait() {
+      if (!pending) return;
+      const wait = Math.max(0, (Number(pending.retryAt) || 0) - Date.now());
+      button.disabled = wait > 0;
+      if (wait) {
+        outcome.textContent = Math.ceil(wait / 1000) + "秒待ってから、受付結果を確認してください。";
+        waitTimer = setTimeout(() => {
+          if (!pending) return;
+          outcome.textContent = "受付結果を確認できます。";
+          button.disabled = false;
+        }, wait);
+      }
+    }
+    button.hidden = false;
+    applyWait();
+    button.onclick = async function () {
+      if (!pending) return;
+      if (pending.expires <= Date.now()) { expire(); return; }
+      if (Date.now() < (Number(pending.retryAt) || 0)) return;
+      button.disabled = true;
+      outcome.textContent = "保存済みの受付結果を確認しています。申込は再送しません。";
+      try {
+        const response = await fetch("/api/public/tournaments/" + encodeURIComponent(id) + "/submit-team-entry?review=receipt", {
+          method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8", "X-Op-Id": pending.opId },
+          body: JSON.stringify(pending.data), signal: AbortSignal.timeout(8000)
+        });
+        const result = await response.json().catch(() => null);
+        if (!pending) return;
+        if (response.ok && result?.receipt_state === "accepted" && result.applicant_token) {
+          document.getElementById("unavailable").hidden = true;
+          outcome.textContent = "申込は受け付け済みです。申込番号を控えてください。";
+          receipt.textContent = "申込番号：" + result.applicant_token;
+          receipt.hidden = false;
+          clearPending();
+        } else if (response.status === 429) {
+          const seconds = Math.max(1, Number(response.headers.get("Retry-After")) || Number(result?.retry_after_seconds) || 60);
+          pending.retryAt = Date.now() + seconds * 1000;
+          try { sessionStorage.setItem(key, JSON.stringify(pending)); } catch (_) {}
+        } else {
+          outcome.textContent = result?.error || "受付済みか確認できません。控えメールまたは事務局でご確認ください。";
+        }
+      } catch (_) {
+        if (pending) outcome.textContent = "受付結果を確認できませんでした。通信が戻ってからお試しください。";
+      } finally {
+        applyWait();
+      }
+    };
+  })();
+</script></main></body></html>`;
+}
+
 function buildEntryLandingHTML(tournaments) {
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const jpDate = (d) => {
@@ -4928,6 +5049,7 @@ ${renderParticipantFees.toString()}
 }
 
 module.exports = {
+  buildEntryUnavailableHTML,
   buildEntryFormHTML,
   buildApplicantStatusHTML,
   buildEntryLandingHTML,

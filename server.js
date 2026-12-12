@@ -1695,19 +1695,26 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       const opId = db.publicEntryOperationId(req.params.id, requestId);
       const receiptKey = payload.receipt_key;
       const receiptDigest = db.entryReceiptDigest(payload);
+      const lookupReceipt = () => db.getPublicEntryReceipt(req.params.id, opId, receiptKey, receiptDigest);
+      const sendReceipt = receipt => res.status(receipt.error ? receipt.status : req.query.review === "receipt" ? 200 : 201)
+        .json(receipt.error ? { error: receipt.error } : receipt);
       if (receiptKey !== undefined || req.query.review === "receipt") {
         if (!requestId || !/^[a-f0-9]{64}$/.test(String(receiptKey || ""))) {
           return res.status(400).json({ error: "受付結果の確認情報が正しくありません。" });
         }
-        const receipt = db.getPublicEntryReceipt(req.params.id, opId, receiptKey, receiptDigest);
-        if (receipt?.error) return res.status(receipt.status).json({ error: receipt.error });
-        if (receipt) return res.status(req.query.review === "receipt" ? 200 : 201).json(receipt);
+        const receipt = lookupReceipt();
+        if (receipt) return sendReceipt(receipt);
         if (req.query.review === "receipt") return res.json({ receipt_state: "not_found" });
       }
       // 受付結果の確認は本人用キーで検証済みなので、使用済みの認証を再消費しない。
       if (isHoneypotTripped(payload)) return res.status(400).json({ error: "自動入力された項目を確認してください。申込はまだ受け付けていません。" });
       if (!reviewOnly) {
         const ts = await verifyTurnstile(payload.cf_turnstile_token, clientIp(req));
+        if (receiptKey) {
+          // 認証の待ち時間中に、同じ内容を先に保存したリクエストがある場合は受付番号を返す。
+          const receipt = lookupReceipt();
+          if (receipt) return sendReceipt(receipt);
+        }
         if (!ts.ok) return res.status(403).json({ error: "認証に失敗しました。認証をやり直してから送信してください。", captcha: true });
       }
       const { duplicate_confirmation: confirmation, cf_turnstile_token: _captcha, submitted_at: _time, receipt_key: _receiptKey, ...reviewBody } = payload;
@@ -1736,9 +1743,12 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       if (created) { scheduleEntryMail(r.submission_id); backupSubmission(r.submission_id, "新規"); }
 
       const { contact: _contact, ...base } = r;
-      const receipt = receiptKey && created ? db.getPublicEntryReceipt(req.params.id, opId, receiptKey, receiptDigest) : null;
-      res.status(201).json({ ...base, accepted_at: receipt?.accepted_at, receipt_state: receipt ? "accepted" : undefined,
-        mail: created ? { queued: true } : null });
+      if (receiptKey && created) {
+        const receipt = lookupReceipt();
+        if (!receipt || receipt.error) return res.status(503).json({ error: "保存後の受付結果を確認できませんでした。受付結果を確認してください。" });
+        return res.status(201).json({ ...base, ...receipt, recovered: false, mail: { queued: true } });
+      }
+      res.status(201).json({ ...base, mail: created ? { queued: true } : null });
     } catch (e) {
       recordError(e, req, res, 500);
       res.status(500).json({ error: "申込処理に失敗しました。受付状況を確認してください" });
@@ -6293,14 +6303,21 @@ app.get("/api/public/tournaments/:id/suggest/players", suggestRateLimit, require
   res.json({ items: db.suggestPlayers(String(req.query.q || "").slice(0, 40), String(req.query.team || "").slice(0, 60)) });
 });
 
-app.get("/entry/:id", requireOpenEntryOrAdmin, (req, res) => {
+app.get("/entry/:id", (req, res) => {
   try {
-    const tournament = req.entryTournament;
+    const tournament = db.getTournament(req.params.id);
+    const nonce = crypto.randomBytes(18).toString("base64");
+    if (!tournament || (!tournament.entries_open && !isAdminAuthed(req))) {
+      // 新規申込の設定は公開せず、同じタブに残っている送信の照合だけを可能にする。
+      res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow",
+        "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'nonce-" +
+          nonce + "'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'" });
+      return res.status(404).type("html").send(entryForm.buildEntryUnavailableHTML(req.params.id, nonce));
+    }
     const events = _resolveEvents(tournament);
     // 設定がない会場サーバーは相対URLを使う。Hostヘッダから送信先を生成しない。
     const origin = configuredLinkBase()?.origin || "";
     const postUrl = origin + "/api/public/tournaments/" + encodeURIComponent(tournament.id) + "/submit-team-entry";
-    const nonce = crypto.randomBytes(18).toString("base64");
     const challenge = process.env.TURNSTILE_SITEKEY ? " https://challenges.cloudflare.com" : "";
 
     const html = entryForm.buildEntryFormHTML(tournament, events, {

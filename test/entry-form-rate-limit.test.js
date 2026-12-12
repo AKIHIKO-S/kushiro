@@ -88,6 +88,60 @@ test("送信429は同じop_id・キー・自由回答を保持し、期限まで
   assert.equal(f.calls[3].data.custom_answer, saved.data.custom_answer);
 });
 
+test("プロキシのHTML 429でも受付照合を始めずRetry-Afterと入力を保持する", async () => {
+  const f = fixture([response(200, { review_ok: true }),
+    new Response("<html>busy</html>", { status: 429, headers: { "Retry-After": "19" } })]);
+  await f.submit();
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.run("ttPendingEntry.retryAt"), 119_000);
+  assert.equal(f.run("ttPendingEntry.data.custom_answer"), f.answer.value);
+  assert.equal(f.button.disabled, true);
+});
+
+test("本人用キーで見た確定情報がなければ新規の受付成功と判定しない", () => {
+  const f = fixture([]);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, applicant_token:"test"})'), false);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, replayed:true})'), false);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, receipt_state:"accepted", applicant_token:"test"})'), true);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, already_registered:true})'), true);
+});
+
+test("再開時に明細が変わっていれば元の重複対象を示し、現在の別選手欄に紐づけない", () => {
+  const f = fixture([]);
+  const result = f.run(`let duplicateMessage;
+    function showDuplicateEntryMessage(text) { duplicateMessage = text; }
+    ttConfirmDuplicate({duplicate_review: {fields: [{row: 0, slot: 1}]}, duplicate_confirmation: "fixture"},
+      [{inputs: []}], "fixture", {entries: [{event: "合成ダブルス", name1: "合成 甲", name2: "合成 乙"}]}, true);
+    [duplicateMessage, ttDuplicateReview, document.getElementById("submitBtn").textContent];`);
+  assert.match(result[0], /合成ダブルス：合成 乙/);
+  assert.match(result[0], /確認し直して/);
+  assert.equal(result[1], null);
+  assert.doesNotMatch(result[2], /確認済みとして送信/);
+});
+
+test("確認中の通知タイマーで後から表示された申込番号やエラーを消さない", () => {
+  const show = html.slice(html.indexOf("function showMessage(text, type)"), html.indexOf("function showDuplicateEntryMessage(text)"));
+  let child, expire;
+  const box = {
+    set innerHTML(value) {
+      const notice = { value, remove() { if (child === notice) child = null; } };
+      child = notice;
+    },
+    get firstElementChild() { return child; },
+  };
+  const context = vm.createContext({
+    document: { getElementById: () => box }, window: { scrollTo() {} },
+    escapeHtml: value => value, setTimeout: fn => { expire = fn; },
+  });
+  vm.runInContext(show + 'showMessage("確認中", "ok")', context);
+  box.innerHTML = "受付済みの申込番号";
+  expire();
+  assert.equal(box.firstElementChild.value, "受付済みの申込番号");
+  vm.runInContext('showMessage("確認中", "ok")', context);
+  expire();
+  assert.equal(box.firstElementChild, null);
+});
+
 test("送信前確認429は受付未保存と断定せず、期限後も確認を飛ばさず同じ操作で再開する", async () => {
   const f = fixture([limited(9), limited(3)]);
   await f.submit();

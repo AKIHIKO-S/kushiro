@@ -224,3 +224,16 @@ test("締切未設定の大会は開催日翌日の日本時間0時に公開受�
     contact: { team_name: "架空クラブ" }, add: [entrant("検証 本部")],
   }, "past-event-fixture").submission_id);
 });
+
+test("年号を含むダブルスの所属を数字過多で誤拒否せず、相方の明白な無効値は全体を拒否する", () => {
+  const event = "男子ダブルス";
+  const item = tournament("架空 ダブルス", { event_config: [{ name: event, type: "doubles", fee: 1000 }] });
+  const pair = { event, type: "doubles", name1: "検証 甲", name2: "検証 乙",
+    team: "卓球2026", team1: "卓球2026", team2: "卓球2026" };
+  const invalid = db.createTeamEntry(item.id, form([pair, { ...pair, team2: "https://example.invalid" }]), "invalid-pair", { enforce: true });
+  assert.match(invalid.error, /2行目/);
+  assert.equal(db.getEntrants(item.id).length, 0);
+  const valid = db.createTeamEntry(item.id, form([pair]), "valid-pair", { enforce: true });
+  assert.equal(valid.entry_count, 1, valid.error);
+  assert.equal(db.getEntrants(item.id)[0].partner_name, "検証 乙");
+});

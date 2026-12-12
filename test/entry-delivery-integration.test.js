@@ -53,6 +53,7 @@ mock.method(require("../lib/sheets-backup"), "create", () => ({
 const { app, __test__ } = require("../server");
 let server, base, sequence = 0;
 const event = "男子シングルス";
+const doublesEvent = "男子ダブルス";
 
 before(async () => {
   server = app.listen(0, "127.0.0.1");
@@ -144,8 +145,19 @@ function assertLimited(result, seconds) {
   assertCors(result);
 }
 
-test("同じ実IPから100申込を並行処理し、各2回の確認と照合・原本と両outboxを全件保存する", { timeout: 20_000 }, async () => {
+test("同じ実IPから100申込・1,200出場枠を並行処理し、原本・受付番号・両配送待ちを全件保存する", { timeout: 20_000 }, async () => {
   const t = fixture(), applications = Array.from({ length: 100 }, (_, n) => application(n));
+  db.updateEntrySettings(t.id, { entries_open: 1, event_config: [
+    { name: event, type: "singles", fee: 700 }, { name: doublesEvent, type: "doubles", fee: 1000 },
+  ] });
+  for (const item of applications) {
+    const first = item.body.entries[0];
+    item.body.entries = [
+      ...Array.from({ length: 8 }, (_, i) => ({ ...first, name: first.name + "単" + i })),
+      ...Array.from({ length: 4 }, (_, i) => ({ event: doublesEvent, type: "doubles",
+        name1: first.name + "複甲" + i, name2: first.name + "複乙" + i, team1: first.team, team2: first.team })),
+    ];
+  }
   const results = await Promise.all(applications.map(async item => {
     for (let n = 0; n < 2; n++) {
       const review = await post(t.id, item, "duplicates");
@@ -155,8 +167,8 @@ test("同じ実IPから100申込を並行処理し、各2回の確認と照合�
     const result = await post(t.id, item);
     assert.equal(result.status, 201, JSON.stringify(result.data));
     assertCors(result);
-    assert.equal(result.data.entry_count, 1);
-    assert.equal(result.data.total_amount, 700);
+    assert.equal(result.data.entry_count, 12);
+    assert.equal(result.data.total_amount, 9600);
     assert.equal(result.data.mail.queued, true);
     assert.ok(result.data.applicant_token);
     for (let n = 0; n < 2; n++) {
@@ -165,17 +177,19 @@ test("同じ実IPから100申込を並行処理し、各2回の確認と照合�
       assert.equal(receipt.data.receipt_state, "accepted");
       assert.equal(receipt.data.submission_id, result.data.submission_id);
       assert.equal(receipt.data.applicant_token, result.data.applicant_token);
+      assert.equal(receipt.data.created_entries.length, 12);
     }
     return result.data;
   }));
   assert.equal(new Set(results.map(r => r.submission_id)).size, 100);
   assert.equal(new Set(results.map(r => r.applicant_token)).size, 100);
-  assert.deepEqual(counts(t.id), { submissions: 100, entries: 100, receipts: 100, sheets: 100, mail: 200 });
+  assert.deepEqual(counts(t.id), { submissions: 100, entries: 1200, receipts: 100, sheets: 100, mail: 200 });
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM entrants WHERE tournament_id=? AND event=? AND partner_name<>''").get(t.id, doublesEvent).n, 400);
   for (const row of raw.prepare(`SELECT s.id,COUNT(m.recipient) AS n,MIN(m.state) AS state,MAX(m.attempts) AS attempts
     FROM entry_submissions s JOIN entry_mail_jobs m ON m.submission_id=s.id WHERE s.tournament_id=? GROUP BY s.id`).all(t.id)) {
     assert.equal(row.n, 2); assert.equal(row.state, "pending"); assert.equal(row.attempts, 0);
   }
-  assert.equal(db.getEntryDesk(t.id).totals.entries, 100);
+  assert.equal(db.getEntryDesk(t.id).totals.entries, 1200);
   for (let n = 0; n < 30 && db.getBackupState(t.id).ok < 100; n++) await deliver(t.id);
   assert.equal(db.getBackupState(t.id).ok, 100);
   const calls = sheetCalls.filter(c => c.rows[0][3] === t.name);

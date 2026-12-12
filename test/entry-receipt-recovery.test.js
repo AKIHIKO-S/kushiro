@@ -10,10 +10,12 @@ process.env.SMTP_PASS = "";
 process.env.TURNSTILE_SECRET = "synthetic-only";
 const nativeFetch = global.fetch;
 let verifications = 0;
+let verifyFixture = null;
 global.fetch = async (url, init) => {
   if (String(url).startsWith("https://challenges.cloudflare.com/turnstile/")) {
     verifications++;
-    return new Response(JSON.stringify({ success: new URLSearchParams(init.body).get("response") === "fresh" }), { headers: { "Content-Type": "application/json" } });
+    const token = new URLSearchParams(init.body).get("response");
+    return Response.json(verifyFixture ? await verifyFixture(token) : { success: token === "fresh" });
   }
   return nativeFetch(url, init);
 };
@@ -72,6 +74,55 @@ test("受付結果と原本は同時保存され、期限後・個人情報削�
   db.deleteSubmissionPII(result.submission_id);
   assert.ok(!db.getPublicEntryReceipt(t.id, opId, body.receipt_key, digest)?.applicant_token);
   assert.equal(db.getPublicEntryReceipt(t.id, opId, body.receipt_key, digest).status, 410);
+});
+
+test("同じ認証の並行送信は後発にも保存済みの同じ番号を返し、受付停止後も照合できる", { timeout: 5000 }, async t => {
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  const base = "http://127.0.0.1:" + server.address().port, tournament = fixture();
+  const body = form(), op = crypto.randomUUID();
+  const endpoint = base + "/api/public/tournaments/" + tournament.id + "/submit-team-entry";
+  let unblock, secondArrived;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  const verifyingSecond = new Promise(resolve => { secondArrived = resolve; });
+  let attempts = 0;
+  verifyFixture = async () => {
+    if (++attempts === 1) {
+      await verifyingSecond;
+      return { success: true };
+    }
+    secondArrived();
+    await gate;
+    return { success: false, "error-codes": ["timeout-or-duplicate"] };
+  };
+  t.after(async () => {
+    secondArrived(); unblock(); verifyFixture = null;
+    await new Promise(resolve => server.close(resolve));
+  });
+  const post = (query = "") => nativeFetch(endpoint + query, { method: "POST",
+    headers: { "Content-Type": "application/json", "X-Op-Id": op }, body: JSON.stringify(body), signal: AbortSignal.timeout(4000) });
+  const a = post(), b = post();
+  const first = await Promise.race([a,b]);
+  unblock();
+  assert.equal(first.status, 201);
+  const receipt = await first.json();
+  assert.equal(attempts, 2);
+  for (const response of await Promise.all([a,b])) {
+    assert.equal(response.status, 201);
+    if (!response.bodyUsed) assert.equal((await response.json()).applicant_token, receipt.applicant_token);
+  }
+  assert.equal(db.getEntryDesk(tournament.id).totals.submissions, 1);
+  db.updateEntrySettings(tournament.id, { entries_open: 0 });
+  const stopped = await nativeFetch(base + "/entry/" + tournament.id);
+  assert.equal(stopped.status, 404);
+  assert.equal(stopped.headers.get("Cache-Control"), "no-store");
+  const page = await stopped.text();
+  assert.match(page, /送信済みの受付結果を確認する/);
+  assert.doesNotMatch(page, /合成受付確認|男子シングルス|id="entryForm"/);
+  const recovered = await post("?review=receipt");
+  assert.equal(recovered.status, 200);
+  assert.equal((await recovered.json()).applicant_token, receipt.applicant_token);
+  assert.equal(db.getEntryDesk(tournament.id).totals.submissions, 1);
 });
 
 test("受付内容の識別は項目順と認証の更新に左右されず、選手変更は区別する", () => {
