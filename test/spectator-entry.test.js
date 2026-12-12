@@ -25,13 +25,10 @@ function render(entryOnly) {
   return all;
 }
 
-test("現在の受付ナビから観戦トライアルを開ける", () => {
+test("申込集計の主ナビには観戦タブを出さず、観戦トライアルのURLは維持する", () => {
   const all = render(true);
   const nav = all.find(e => e.tag === "nav");
-  const link = nav.children.find(e => e.attrs.href === "#spectator-trial");
-  assert.ok(link);
-  assert.equal(link.attrs["aria-current"], "page");
-  assert.equal(link.children[0].text, "観戦");
+  assert.deepEqual(nav.children.map(e => e.children[0].text), ["大会", "受付", "統計", "選手DB"]);
   assert.ok(all.some(e => e.tag === "h1" && e.children[0].text === "観戦トライアル"));
 });
 

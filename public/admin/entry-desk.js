@@ -109,8 +109,7 @@
       : [h("a", { href: "#list", "aria-current": active === "list" ? "page" : null }, "大会"),
          h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付"),
          h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計"),
-         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB"),
-         h("a", { href: "#spectator-trial", "aria-current": active === "spectator-trial" ? "page" : null, title: "観戦トライアル" }, "観戦")];
+         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB")];
     return h("header", { class: "ed-top" },
       h("a", { class: "ed-top__brand", href: "#list" },
         h("img", { class: "ed-top__logo", src: "/shared/assets/ktta-logo-256.png", alt: "" }),
