@@ -60,11 +60,11 @@
       for(const [n,value] of stored?.draft||[])draft.set(n,value);
       for(const n of stored?.holds||[])holds.add(n);
     } catch {}
-    const names=s=>[s?.name,s?.partner_name].filter(Boolean).join("・");
+    const names=s=>s?.display_name || [s?.name,s?.partner_name].filter(Boolean).join("・");
     const teams=s=>[...new Set([s?.team,s?.partner_team].filter(Boolean))].join(" / ");
     const matchNames=(m,side)=>{
       const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
-      return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;
+      return m[side+"_display_name"] || (p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n);
     };
     const notice=(text,isError=false)=>{
       $("batchNotice").textContent=text;

@@ -848,6 +848,52 @@ test("出場枠台帳がない種目も登録済みの原本結果を表示す�
   assert.equal(store.addMatch("test-cup",event,matchData("決勝",1,2),"owner").error,"先にこの種目の出場枠を登録してください");
 });
 
+test("回戦まとめ入力はID照合直後の名簿氏名を表示でき、原本氏名と既存の結果を変えない", () => {
+  const tid=db.createTournament({name:"回戦の氏名表示検証"}).id;
+  const event="検証男子シングルス", team="検証団体";
+  const first=db.createPlayer({name:"見本 正式名",team});
+  const second=db.createPlayer({name:"見本 対戦相手",team});
+  assert.ok(!store.seedRoster(tid,event,[
+    {slot:1,name:"見本",team}, {slot:2,name:"相手 旧名",team,player_id:second.id}, {slot:3,name:"原本 選手",team},
+  ],[candidate("準決勝",1,2),candidate("決勝",1,3)]).error);
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,loser_id,player1_name,player2_name,winner_sets,loser_sets,public_player_history)
+    VALUES('display-names',?,?,'準決勝',6,'completed','historical_pdf','見本','相手 旧名',?, ?, ?,'見本','相手 旧名',3,1,1)`)
+    .run(tid,event,team,team,second.id);
+  const original = store.getLedger(tid,event);
+  assert.equal(original.slots[0].display_name,"見本");
+  assert.equal(original.matches[0].winner_display_name,"見本");
+  const linked=store.setIdentity(tid,event,{slot:1,number:first.player_no},"owner");
+  assert.equal(linked.error,undefined);
+  assert.deepEqual(linked.slots.map(s=>[s.name,s.display_name,s.identity_pending]),[
+    ["見本",first.name,false],["相手 旧名",second.name,false],["原本 選手","原本 選手",true],
+  ]);
+  const m=linked.matches[0];
+  assert.deepEqual([m.winner_name,m.loser_name,m.winner_display_name,m.loser_display_name,m.winner_sets,m.loser_sets],
+    ["見本","相手 旧名",first.name,second.name,3,1]);
+  assert.equal(sql.prepare("SELECT public_player_history FROM matches WHERE id='display-names'").get().public_player_history,1);
+  assert.deepEqual(linked.candidates,original.candidates);
+  assert.deepEqual(linked.issues,[]);
+  db.updatePlayer(first.id,{name:"見本 改姓後"});
+  assert.equal(store.getLedger(tid,event).matches[0].winner_display_name,"見本 改姓後");
+});
+
+test("ダブルスは両選手の表示を独立して変え、相方未照合や旧取込の原本表記も保持する", () => {
+  const tid=db.createTournament({name:"ダブルス氏名の表示検証"}).id;
+  const event="混合ダブルス", team="検証団体";
+  const [a,b,c]=["見本 甲","見本 乙","見本 丙"].map(name=>db.createPlayer({name,team}));
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,winner_id,loser_id,
+    historical_winner_partner_name,historical_winner_partner_id,historical_loser_partner_name)
+    VALUES('display-pair',?,?,'決勝',7,'completed','historical_pdf','甲・乙','丙・丁',?,?,'乙',?,'丁'),
+    ('display-legacy',?,?,'準決勝',6,'completed','historical_pdf','甲・乙','丙・丁',?,?,'',NULL,'')`)
+    .run(tid,event,a.id,c.id,b.id,tid,event,a.id,c.id);
+  const { matches }=store.getLedger(tid,event);
+  assert.deepEqual(matches.map(m=>[m.winner_name,m.loser_name,m.winner_display_name,m.loser_display_name,m.identity_pending]),[
+    ["甲・乙","丙・丁","甲・乙","丙・丁",true],
+    ["甲・乙","丙・丁",a.name+"・"+b.name,c.name+"・丁",true],
+  ]);
+});
+
 test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の戦績だけをまとめて保存する", () => {
   const event="一括ダブルス", r=linkedRoster(event,8,true);
   r[5].partner_player_id=null;

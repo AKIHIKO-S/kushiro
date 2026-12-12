@@ -742,12 +742,34 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     if (!event || event.length > 100) return error("種目を指定してください");
     const slots = slotsFor.all(tid, event);
     const allMatches = matchesFor.all(tid, event);
+    // 原本の氏名は枠の照合・勝敗の検証に使うため変えず、まとめ入力用の表示だけを作る。
+    const registeredNames = new Map();
+    const registeredName = id => {
+      if (!id) return "";
+      if (!registeredNames.has(id)) {
+        const row = player.get(id);
+        registeredNames.set(id, row?.merged_into === null ? row.name : "");
+      }
+      return registeredNames.get(id);
+    };
+    const displaySide = (m, side) => {
+      const first = ownRole(m, side), partner = ownRole(m, side, true);
+      const current = registeredName(first.id), currentPartner = registeredName(partner.id);
+      if (!isDoubles(m)) return current || first.name;
+      if (current && currentPartner) return [current,currentPartner].join("・");
+      // 旧取込の連結表記で相方を切り出せない場合は、分かっている名前を削らない。
+      if (!partner.name) return first.name || current || currentPartner;
+      const printedFirst = partner.name && first.name.endsWith("・"+partner.name)
+        ? first.name.slice(0,-(partner.name.length+1)) : first.name;
+      return [current || printedFirst,currentPartner || partner.name].filter(Boolean).join("・");
+    };
     const view=historicalRoundView(sql,tid);
     const presentation={event_label:view.eventInfo(event).label,round_options:roundChoices(view,event),
       round_labels:Object.fromEntries([...new Set([...ROUNDS.keys(),...allMatches.map(m=>m.round)])]
         .map(round=>[round,view.roundLabel(event,round)]))};
     const fullMatch = sql.prepare("SELECT * FROM matches WHERE id=?");
     const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m),
+      ...(historic(m) && individual(m) ? {winner_display_name:displaySide(m,"winner"),loser_display_name:displaySide(m,"loser")} : {}),
       identity_bulk:!canEdit(m) && bulkEligible(m) && !!bulkMatchPeople(fullMatch.get(m.id),slots)});
     const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
     const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
@@ -780,6 +802,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     if (finals.length > 1 || (finals.length === 1 && !champion)) issues.push("決勝の勝者を一意に確認できません");
     const pairedEvent=isDoubles({event}) || slots.some(s=>s.partner_name);
     const reviewedSlots = slots.map(s => ({ ...s,
+      display_name: [registeredName(s.player_id) || s.name, registeredName(s.partner_player_id) || s.partner_name].filter(Boolean).join("・"),
       wins: wins.get(s.slot) || 0,
       identity_pending: !active(s.player_id) || (pairedEvent && (!s.partner_name || !active(s.partner_player_id))),
       result: losses.has(s.slot) ? "敗戦確認済" : s.slot === champion ? "優勝" : s.disposition === "absent" ? "欠場・取消" : "要確認",
