@@ -331,7 +331,7 @@
     const names = s => [s?.name,s?.partner_name].filter(Boolean).join("・");
     const teams = s => [...new Set([s.team,s.partner_team].filter(Boolean))].join(" / ");
     const slotByNumber = number => ledger?.slots.find(s=>s.slot===Number(number));
-    const roundPriority = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","準々決勝","準決勝","決勝"];
+    const roundPriority = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","5回戦","準々決勝","準決勝","決勝"];
     const matchNames = (m,side) => {
       const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
       return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;

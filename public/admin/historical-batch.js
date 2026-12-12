@@ -1,6 +1,6 @@
 (function (root) {
   "use strict";
-  const fallbackOrder = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","準々決勝","準決勝","決勝"];
+  const fallbackOrder = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","5回戦","準々決勝","準決勝","決勝"];
 
   function readRedHints(image, calibration, pairs) {
     const {width,height,data}=image;
