@@ -894,7 +894,7 @@
       if (doc.querySelector(".ed-sheet")) return;
       if (e.key==="Escape") { closeDrawer();return; }
       if (e.key!=="Tab" || isPC()) return;
-      const nodes=[...box.querySelectorAll("button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled)")]
+      const nodes=[...box.querySelectorAll("button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),details > summary")]
         .filter(el=>el.getClientRects().length>0);
       const first=nodes[0],last=nodes.at(-1),active=doc.activeElement;
       if (!box.contains(active) || (e.shiftKey ? active===first : active===last)) {
@@ -924,22 +924,42 @@
     root.setTimeout(done, 400);
   }
 
-  // 出場者を種目ごとにまとめる。見出しは「種目名」と人数(個人=名・ダブルス=組・団体=チーム)。
-  // 団体戦はチーム名と人数を見出し直下に置き、メンバーを続ける。種目の並びは要項の順。
-  function groupPlayers(entry, teamEntry) {
-    const people = entry.people || (teamEntry ? (entry.members || []).map(name => ({ name }))
+  function entryPeople(entry) {
+    return entry.people || (entry.kind === "team" ? (entry.members || []).map(name => ({ name }))
       : [{ name: entry.label, kana: entry.kana }]);
+  }
+  function unmatchedPlayers(entries) {
+    const rows = entries.filter(entry => !["cancelled", "rejected"].includes(entry.status)).flatMap(entry =>
+      entryPeople(entry).filter(person => person.name?.trim() && !person.player_id)
+        .map(person => ({ ...person, event: entry.event })));
+    if (!rows.length) return null;
+    return h("details", { class: "ed-fold ed-unmatched", open: true },
+      h("summary", {}, h("b", {}, "選手ID未照合"), h("span", {}, rows.length + "枠")),
+      h("ul", {}, rows.map(person => h("li", { class: "ed-person__line" },
+        h("b", {}, person.name),
+        h("span", { class: "ed-person__team" }, [person.event, person.team].filter(Boolean).join("・"))))));
+  }
+  // ペアやチームの並びは変えず、出場者ごとに登録済みの選手台帳へ案内する。
+  function groupPlayers(entry, teamEntry) {
+    const people = entryPeople(entry);
     const summary = [entry.pair_wish ? "ペア希望" : "",
       !teamEntry && S.data.tournament.zendo_enabled ? "全道出場 " + (entry.zendo || "未回答") : "",
       entry.status === "cancelled" ? "取り消し済み" : "", entry.status === "pending" ? "承認待ち" : ""].filter(Boolean).join("・");
     return [
       teamEntry ? [h("b", {}, entry.team_label || entry.label), people.length ? h("small", {}, people.length + "名") : null] : null,
       people.map(person => h("div", { class: "ed-person" },
-        h("div", { class: "ed-person__line" },
-          h("b", {}, person.name || "氏名未記入"),
-          h("span", { class: "ed-person__team" + (person.team ? "" : " is-unknown") },
-            person.team ? "所属 " + person.team : "所属未記入")),
-        person.kana || !teamEntry ? h("small", {}, person.kana || "ふりがな空欄") : null)),
+        h("div", { class: "ed-person__text" },
+          h("div", { class: "ed-person__line" },
+            h("b", {}, person.name || "氏名未記入"),
+            h("span", { class: "ed-person__team" + (person.team ? "" : " is-unknown") },
+              person.team ? "所属 " + person.team : "所属未記入")),
+          person.kana || !teamEntry ? h("small", {}, person.kana || "ふりがな空欄") : null),
+        person.player_id ? h("a", {
+          class: "ed-btn ed-person__link",
+          href: "/admin/#players/" + encodeURIComponent(person.player_id) + "/" + encodeURIComponent(S.data.tournament.id),
+          target: "_blank", rel: "noopener",
+          "aria-label": person.name + "の選手DBを開く（別タブ）",
+        }, "選手DBを開く") : person.name?.trim() ? h("span", { class: "ed-person__unmatched" }, "ID未照合") : null)),
       summary ? h("small", { class: "ed-person__status" }, summary) : null,
     ];
   }
@@ -969,6 +989,7 @@
     const live = r.players.filter(p => p.status !== "cancelled");
     return [
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDateTime(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
+      unmatchedPlayers(r.players),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
         (m.state === "pending" && m.wait_reason === "quota"

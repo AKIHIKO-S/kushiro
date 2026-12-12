@@ -114,6 +114,41 @@ test("大会一覧は 受付中 → 受付前 → 終了 の順で、出場数�
   assert.strictEqual(items.find(x => x.id === before.id).state, "before");
 });
 
+test("受付台帳は選手単位の確定済みIDだけを返す。ペアと団体で未照合枠を推測しない", () => {
+  const t = tournament("選手台帳リンク検証大会", true, "2099-11-20");
+  const club = "合成受付クラブ";
+  db.updateEntrySettings(t.id, {
+    entries_open: 1, entry_deadline: "2099-11-20",
+    event_config: [...EVENTS, { name: "男子団体戦", type: "team", fee: 1000, per_team: 3, per_team_min: 2 }],
+  });
+  const addPlayer = name => db.createPlayer({ name, team: club });
+  const solo = addPlayer("見本 単一");
+  const p1 = addPlayer("見本 一組");
+  addPlayer("見本 二組"); // 同名・同所属でも、IDを確定させた申込ではない
+  const member = addPlayer("見本 団一");
+  const retired = addPlayer("見本 旧姓");
+  const current = addPlayer("見本 新姓");
+  const sub = apply(t, club, [
+    { event: "一般男子シングルス", type: "singles", name: solo.name, team: club, player_id: solo.id },
+    { event: "男子ダブルス", type: "doubles", name1: p1.name, name2: "見本 二組", team1: club, team2: club, player_id1: p1.id },
+    { event: "男子団体戦", type: "team", team_name: club, members: [member.name, retired.name, "見本 団三"],
+      members_detail: [{ name: member.name, team: club, player_id: member.id }, { name: retired.name, team: club, player_id: retired.id },
+        { name: "見本 団三", team: club }] },
+  ]);
+  const before = db.getEntryDesk(t.id).rows.find(r => r.submission_id === sub);
+  const people = (row, kind) => row.players.find(entry => entry.kind === kind).people;
+  assert.deepStrictEqual(people(before, "singles").map(p => p.player_id), [solo.id]);
+  assert.deepStrictEqual(people(before, "doubles").map(p => p.player_id), [p1.id, undefined]);
+  assert.deepStrictEqual(people(before, "team").map(p => p.player_id), [member.id, retired.id, undefined]);
+
+  const result = db.mergePlayers(current.id, retired.id);
+  assert.ok(!result.error, result.error);
+  const after = db.getEntryDesk(t.id).rows.find(r => r.submission_id === sub);
+  assert.deepStrictEqual(people(after, "team").map(p => [p.name, p.player_id]), [
+    [member.name, member.id], [retired.name, current.id], ["見本 団三", undefined],
+  ]);
+});
+
 test("存在しない大会は error", () => {
   assert.ok(db.getEntryDesk("nope").error);
 });

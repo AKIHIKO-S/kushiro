@@ -11694,7 +11694,11 @@ function _deskLabel(e) {
   if (e.is_doubles && e.partner_name) return `${normalizeName(e.name)}・${normalizeName(e.partner_name)}`;
   return e.display_name || normalizeName(e.name || "");
 }
-function _deskPeople(e, members, teamEntry) {
+function _deskPeople(e, members, teamEntry, activePlayerId) {
+  const slot = (name, team, kana, id) => {
+    const playerId = name && activePlayerId(id);
+    return { name, team, kana, ...(playerId ? { player_id: playerId } : {}) };
+  };
   if (teamEntry) {
     const saved = _parseObj(e.extra_json).members;
     const details = Array.isArray(saved) ? saved : [];
@@ -11704,12 +11708,15 @@ function _deskPeople(e, members, teamEntry) {
       const same = person => person && key(person.name) === key(name);
       const matches = details.filter(same);
       const person = same(details[i]) ? details[i] : matches.length === 1 ? matches[0] : null;
-      return { name, team: person?.team || "", kana: person?.furigana || "" };
+      // 詳細がずれた旧申込では、同名だけで選手DBへのリンクを引き継がない。
+      const id = matches.length === 1 && members.filter(n => key(n) === key(name)).length === 1
+        ? person?.player_id : null;
+      return slot(name, person?.team || "", person?.furigana || "", id);
     });
   }
-  const people = [{ name: e.name || "", team: e.team || "", kana: e.furigana || "" }];
+  const people = [slot(e.name || "", e.team || "", e.furigana || "", e.player_id)];
   if (e.is_doubles && e.partner_name) {
-    people.push({ name: e.partner_name, team: e.partner_team || "", kana: e.partner_furigana || "" });
+    people.push(slot(e.partner_name, e.partner_team || "", e.partner_furigana || "", e.partner_player_id));
   }
   return people;
 }
@@ -11748,6 +11755,15 @@ function getEntryDesk(tournamentId) {
     if (!mail.some(j=>j.recipient==="change") || ["pending","failed"].includes(job.state)) mail.push(job);
   }
   const all = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=?`).all(t.id);
+  const playerIds = new Map();
+  function activePlayerId(id) {
+    if (typeof id !== "string" || !id) return null;
+    if (!playerIds.has(id)) {
+      const player = stmts.getPlayer.get(resolvePlayerId(id));
+      playerIds.set(id, player && !player.merged_into ? player.id : null);
+    }
+    return playerIds.get(id);
+  }
   let cross = {};
   try { cross = findCrossGroupDuplicates(t.id); } catch (err) { console.error("desk cross dup:", err.message); }
   let data = [];
@@ -11829,7 +11845,7 @@ function getEntryDesk(tournamentId) {
           entrant_id: e.id, event: e.event, label: _deskLabel(e),
           kind: teamEntry ? "team" : (e.is_doubles && e.partner_name ? "doubles" : "singles"),
           team_label: teamEntry ? String(e.display_name || e.name || e.team || "") : "",
-          members, people: _deskPeople(e, members, teamEntry),
+          members, people: _deskPeople(e, members, teamEntry, activePlayerId),
           kana: e.is_doubles && e.partner_name ? [e.furigana || "", e.partner_furigana || ""].filter(Boolean).join("・") : (e.furigana || ""),
           zendo: _deskZendo(e), pair_wish: _isPairWish(e), status: e.status || "confirmed",
         };
