@@ -1084,11 +1084,17 @@ app.delete("/api/auth/admin/trusted-devices", requireAccount, (req, res) => {
   res.json({ ok: true });
 });
 // 役員の自己登録。メールアドレス・氏名・パスワードを送ると「承認待ち」で作られ、オーナーが承認するまでログインできない。
-// 既に登録のあるアドレスは、はっきり断る(オーナー指示 2026-11-20)。アドレスの登録有無が分かってしまう代わりに、
-// 迷惑登録・総当たりは回数制限(IP別1時間5回)と承認待ちの上限(30件)で抑える。
+// 既に登録のあるアドレスは、はっきり断る(オーナー指示 2026-11-20)。
+// 共用回線で複数人が申し込めるよう回線全体の枠を確保し、同じ回線・メールの連続試行は別に抑える。
 // 隠し欄(website)に値があればボットとみなし、受け付けたふりをして捨てる。
-const operatorRegisterIpLimit = rateLimit({ windowMs: 60 * 60_000, max: 5, message: "登録の申込が多すぎます。しばらくしてからお試しください。" });
-app.post("/api/auth/admin/register", requireSameOrigin, operatorRegisterIpLimit, async (req, res, next) => {
+const operatorRegisterIpLimit = rateLimit({ windowMs: 60 * 60_000, max: 60, message: "同じ回線からの登録申込が多すぎます。時間をおいて再度お試しください。" });
+const operatorRegisterEmailLimit = rateLimit({
+  windowMs: 60 * 60_000,
+  max: 5,
+  message: "このメールアドレスでの登録申込が多すぎます。時間をおいて再度お試しください。",
+  keyFor: req => clientIp(req) + ":" + crypto.createHash("sha256").update(normalizeEmail(req.body.email)).digest("hex"),
+});
+app.post("/api/auth/admin/register", requireSameOrigin, operatorRegisterIpLimit, (req, res, next) => {
   res.set("Cache-Control", "no-store");
   const b = req.body || {};
   const email = normalizeEmail(b.email), name = normalizeName(b.name);
@@ -1098,17 +1104,17 @@ app.post("/api/auth/admin/register", requireSameOrigin, operatorRegisterIpLimit,
   if (b.password !== b.password2) return res.status(400).json({ error: "パスワードと確認用のパスワードが一致しません" });
   const accepted = { ok: true, message: "登録を受け付けました。オーナーが承認すると、ログインできるようになります。" };
   if (b.website) return res.status(202).json(accepted);
-  try {
-    const r = await db.operatorAccounts.register(email, name, b.password);
-    if (r.busy) return res.status(429).json({ error: "時間をおいて、もう一度お試しください" });
-    if (r.full) return res.status(503).json({ error: "いまは登録を受け付けられません。オーナーにご連絡ください" });
-    if (!r.created) return res.status(409).json({ error: "このメールアドレスは既に登録されています。ログインするか、パスワードを忘れた場合は「パスワードを忘れた場合」からお手続きください。" });
-    res.status(202).json(accepted);
-    if (r.created) {
+  operatorRegisterEmailLimit(req, res, async () => {
+    try {
+      const r = await db.operatorAccounts.register(email, name, b.password);
+      if (r.busy) return res.status(429).json({ error: "時間をおいて、もう一度お試しください" });
+      if (r.full) return res.status(503).json({ error: "いまは登録を受け付けられません。オーナーにご連絡ください" });
+      if (!r.created) return res.status(409).json({ error: "このメールアドレスは既に登録されています。ログインするか、パスワードを忘れた場合は「パスワードを忘れた場合」からお手続きください。" });
+      res.status(202).json(accepted);
       db.logOwnerAction({ action: "運営アカウント:登録申請 " + accountAuditCode(db.operatorAccounts.list().find(a => a.email === email)?.id || "") });
       if (mailer.isEnabled()) mailer.sendOperatorRegistrationNotice({ name, email }).catch(() => {});
-    }
-  } catch (error) { next(error); }
+    } catch (error) { next(error); }
+  });
 });
 // パスワードを忘れた本人が、登録メールアドレス宛てに再設定リンクを受け取る。オーナーの操作は要らない。
 // 登録の有無を推測させないため、形式が正しいアドレスには常に同じ応答をすぐ返し、送信は応答の後に行う。

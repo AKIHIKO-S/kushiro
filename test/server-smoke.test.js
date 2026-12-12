@@ -35,7 +35,7 @@ async function playerSession(playerId) {
 before(async () => {
   srv = spawn(process.execPath, ["server.js"], {
     cwd: path.join(__dirname, ".."),
-    env: { ...process.env, PORT: String(PORT), ADMIN_KEY: KEY, DB_PATH: DB, NODE_ENV: "test", SSE_MAX: "10", OWNER_KEY: "smoke-owner-key-2468" },
+    env: { ...process.env, PORT: String(PORT), ADMIN_KEY: KEY, DB_PATH: DB, NODE_ENV: "test", SSE_MAX: "10", OWNER_KEY: "smoke-owner-key-2468", PUBLIC_BASE_URL: BASE, SMTP_USER: "", SMTP_PASS: "" },
     stdio: "ignore",
   });
   for (let i = 0; i < 80; i++) {
@@ -48,6 +48,31 @@ before(async () => {
 after(() => {
   if (srv) try { srv.kill("SIGKILL"); } catch (e) {}
   for (const ext of ["", "-wal", "-shm"]) try { fs.rmSync(DB + ext, { force: true }); } catch (e) {}
+});
+
+test("役員登録は共用回線から複数人が申し込め、同じメールの連続試行は制限する", async () => {
+  const register = async (email, password = "Fixture-pass1") => {
+    const r = await fetch(BASE + "/api/auth/admin/register", {
+      method: "POST",
+      headers: { ...jhead, Origin: BASE },
+      body: JSON.stringify({ email, name: "試験 担当", password, password2: password }),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  for (let i = 0; i < 5; i++) {
+    assert.strictEqual((await register("operator0@example.invalid", "short")).status, 400);
+  }
+  for (let i = 0; i < 6; i++) {
+    const result = await register(`operator${i}@example.invalid`);
+    assert.strictEqual(result.status, 202, result.body.error);
+  }
+  for (let i = 0; i < 4; i++) {
+    assert.strictEqual((await register("  OPERATOR0@example.invalid  ")).status, 409);
+  }
+  const limited = await register("operator0@example.invalid");
+  assert.strictEqual(limited.status, 429);
+  assert.match(limited.body.error, /メールアドレス/);
+  assert.strictEqual((await register("another@example.invalid")).status, 202);
 });
 
 test("(a) 公開レスポンスに秘密フィールド(referee_token/passcode)が露出しない (sanitize契約)", async () => {
