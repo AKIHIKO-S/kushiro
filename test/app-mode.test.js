@@ -203,6 +203,38 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[],first_number:"",partner_number:"",
     registration:{first:{allowed:true,review:""},partner:{allowed:false,review:""}}});
   assert.strictEqual((await fetch(suggestionURL.replace(/slot=1$/,"slot=2.5"),{headers:own})).status,404);
+  const lookupEvent = "男子ダブルス・氏名検索";
+  const lookupHeaders = {...own,Origin:BASE};
+  assert.strictEqual((await fetch(ledgerURL+"/roster",{method:"POST",headers:lookupHeaders,body:JSON.stringify({
+    event:lookupEvent,roster:[{slot:163,name:"氏名要確認（枠163）",team:"架空北",partner_name:"氏名要確認（相方）",partner_team:"架空南"},
+      {slot:164,name:"氏名要確認（枠164）",team:"架空東",partner_name:"氏名要確認（別の相方）",partner_team:"架空東"}]
+  })})).status,201);
+  const lookup = (query, role="first", headers=lookupHeaders, event=lookupEvent, slot=163) => fetch(ledgerURL+"/identity-candidates", {
+    method:"POST",headers,body:JSON.stringify({event,slot,role,query}),
+  });
+  const people = [];
+  for (const [name,furigana,team] of [["森 架空","もり かくう","架空北"],["森 架空","もり かくう","架空南"],["泉 例示","いずみ れいじ","架空南"]]) {
+    people.push(await fetch(BASE+"/api/players",{method:"POST",headers:adm,body:JSON.stringify({name,furigana,team})}).then(r=>r.json()));
+  }
+  assert.ok([401,403].includes((await lookup("森","first",{...adm,Origin:BASE})).status));
+  assert.equal((await lookup("森","first",{...lookupHeaders,Origin:"https://example.com"})).status,403);
+  assert.equal((await lookup("森","partner",lookupHeaders,event,1)).status,404);
+  assert.deepEqual(await lookup("　 ").then(r=>r.json()),{items:[]});
+  const lookupResponse=await lookup("森");
+  assert.equal(lookupResponse.headers.get("cache-control"),"no-store");
+  assert.deepEqual((await lookupResponse.json()).items,people.slice(0,2).map(p=>({
+    number:p.player_no,name:p.name,furigana:p.furigana,team:p.team,
+  })));
+  assert.equal((await lookup("イズミ","partner").then(r=>r.json())).items[0].number,people[2].player_no);
+  const readLookupLedger=()=>fetch(ledgerURL+"?"+new URLSearchParams({event:lookupEvent}),{headers:own}).then(r=>r.json());
+  assert.equal((await readLookupLedger()).slots[0].identity_pending,true);
+  const identity={event:lookupEvent,slot:163,number:people[0].player_no,partner_number:people[2].player_no};
+  const saveLookup=(data)=>fetch(ledgerURL+"/identity",{method:"POST",headers:lookupHeaders,body:JSON.stringify(data)}).then(r=>r.json());
+  assert.deepEqual((await saveLookup({...identity,preview:true})).partner,{name:people[2].name,team:people[2].team});
+  assert.equal((await readLookupLedger()).slots[0].identity_pending,true);
+  const linked=(await saveLookup(identity)).slots[0];
+  assert.deepEqual([linked.player_id,linked.partner_player_id],[people[0].id,people[2].id]);
+  assert.deepEqual(await lookup("森").then(r=>r.json()),{items:[]});
   const all = await Promise.all(["戦績確認甲","戦績確認乙"].map(name=>fetch(BASE+"/api/players",{
     method:"POST",headers:adm,body:JSON.stringify({name})
   }).then(r=>r.json())));

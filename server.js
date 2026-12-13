@@ -2727,6 +2727,21 @@ app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (
   if (!slot) return res.status(404).json({error:"出場枠が見つかりません"});
   res.json({...db.historicalSlotRegistrationOptions(slot),first_number:slot.number,partner_number:slot.partner_number});
 });
+// 氏名をURLに残さず、候補の参照も出場枠の照合と同じ権限に限定する。
+app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOrigin, requireOwner, (req,res) => {
+  res.set("Cache-Control", "no-store");
+  const {event, slot: number, role, query} = req.body || {};
+  if (typeof event !== "string" || !event || event.length > 100 ||
+      !Number.isInteger(number) || !["first","partner"].includes(role) || typeof query !== "string" || query.length > 60) {
+    return res.status(400).json({error:"種目・選手の検索条件を確認してください"});
+  }
+  const slot = historicalReviewStore().getIdentitySlot(req.params.id,event,number);
+  if (!slot || (role === "partner" && !slot.partner_name)) return res.status(404).json({error:"出場枠が見つかりません"});
+  const linked = role === "partner" ? slot.partner_player_id : slot.player_id;
+  const team = role === "partner" ? slot.partner_team : slot.team;
+  const items = linked ? [] : db.suggestPlayers(query,team,5,{requireNumber:true});
+  res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
+});
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const store = historicalReviewStore(), data = req.body || {};

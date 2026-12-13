@@ -97,6 +97,7 @@
  "POST /api/admin/export-log",
  "POST /api/admin/historical-ledgers/:id/decisions",
  "POST /api/admin/historical-ledgers/:id/identity",
+ "POST /api/admin/historical-ledgers/:id/identity-candidates",
  "POST /api/admin/historical-ledgers/:id/matches",
  "POST /api/admin/historical-ledgers/:id/matches/:matchId/review",
  "POST /api/admin/historical-ledgers/:id/matches/:matchId/void",
