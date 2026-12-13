@@ -56,19 +56,20 @@ test("2つのPDFをJST日付名で返し、保存済み申込詳細と参考徴�
   const before = structuredClone(opts);
   const attachments = await buildEntryMailAttachments(opts);
   assert.equal(attachments.length, 2);
-  assert.deepEqual(attachments.map(a => a.filename), ["20261209_申込控え.pdf", "20261209_参考徴収額.pdf"]);
+  assert.deepEqual(attachments.map(a => a.filename), ["20261209_申込控え.pdf", "20261209_個人別参加費明細_参考.pdf"]);
   const [receipt, fees] = await Promise.all(attachments.map(extract));
-  for (const word of ["架空検証大会", "架空体育館", "受付台帳ID: 4321", "2026/12/09 01:02:03 JST", "2026/12/09 00:59:58 JST", "最新保存状態"]) {
+  for (const word of ["架空検証大会", "架空体育館", "受付台帳ID: 4321", "2026/12/09 01:02:03 JST", "2026/12/09 00:59:58 JST", "最新保存状態", "釧路卓球協会", "powerd by KTTA Platform"]) {
     assert.ok(receipt.text.includes(word), word);
     assert.ok(fees.text.includes(word), word);
   }
   for (const word of ["試験 甲", "試験 乙", "試験 丙", "試験 丁", "試験 戊", "架空西クラブ", "架空南クラブ", "しけん おつ", "しけん ぼ", "中2", "高1", "小6", "中学の部", "受付済", "昼食希望: はい", "昼食希望: いいえ", "同伴数: 0", "交通手段: 貸切バス", "合成通信欄末尾", "synthetic@example.invalid", "試験 引率", "試験 顧問", "試験 指導"]) {
     assert.ok(receipt.text.includes(word), word);
   }
-  for (const word of ["参考", "領収書", "入金記録", "種目別", "選手別", "1,202円", "500円", "334円", "333円", "600円", "3,302円", "合成弁当"]) assert.ok(fees.text.includes(word), word);
+  for (const word of ["参考", "領収書", "入金記録", "個人別の内訳", "ダブルスの分け方", "1,202円", "500円", "334円", "333円", "600円", "3,302円", "合成弁当"]) assert.ok(fees.text.includes(word), word);
   for (const doc of [receipt, fees]) {
     for (const secret of ["2080-04-19", "2081-05-21", "INTERNAL-ID", "SECRET-TOKEN", "ANSWER-SECRET", "非選択回答", "99,999円"]) assert.ok(!doc.text.includes(secret), secret);
   }
+  assert.ok(!fees.text.includes("synthetic@example.invalid"), "集金用PDFから連絡先を除く");
   assert.deepEqual(opts, before, "入力を変更しない");
 });
 
@@ -165,7 +166,7 @@ test("長文・多数選手は切れずに改ページし、各ページに見�
     for (const [i, page] of doc.pages.entries()) {
       assert.ok(page.text.includes("受付台帳ID: 4321"));
       assert.ok(page.text.includes(`${i + 1} / ${doc.pages.length} ページ`));
-      assert.ok(/項目\s*内容|種目|選手|項目\s*数量/.test(page.text), "表見出しを繰り返す");
+      assert.ok(/項目\s*内容|種目|選手|申込回答|氏名|費用の内訳|申込合計との照合/.test(page.text), "表見出しを繰り返す: " + page.text.slice(0, 350));
       if (page.text.includes("通信欄")) assert.ok(page.items.some(item => /^[長文検証あいうえお。]+/.test(item.str)), "通信欄の見出しだけを前ページに残さない");
       for (const item of page.items.filter(item => item.str.trim())) {
         const x = item.transform[4], y = item.transform[5];
