@@ -1322,3 +1322,28 @@ test("出場枠の個別照合の所属選択は、確認後に選手DBの所属
   assert.equal(result.slots[0].team,"大会卓球部");
   assert.equal(db.getPlayer(a.id).team,"大会卓球部");
 });
+
+test("中学生の過去大会は学校の略称を正式名で表示し、原本の表記を照合キーとして保持する", () => {
+  const t = db.createTournament({name:"合成中学新人戦",date:"2025-11-24"});
+  const general = db.createTournament({name:"合成一般大会",date:"2025-11-24"});
+  const event="男子シングルス";
+  const first=db.createPlayer({name:"架空 星一",team:"架空星見中学校"});
+  const second=db.createPlayer({name:"架空 海一",team:"架空海見中学校"});
+  const roster=[
+    {slot:1,name:first.name,team:"架空星見",player_id:first.id},
+    {slot:2,name:second.name,team:"架空海見中",player_id:second.id},
+  ];
+  for(const tournament of [t,general]){
+    assert.ok(!store.seedRoster(tournament.id,event,roster).error);
+    const scored=store.addMatch(tournament.id,event,{round:"1回戦",winner_slot:1,loser_slot:2,kind:"played",
+      winner_sets:3,loser_sets:1,evidence:"合成原本照合"},"test");
+    assert.ok(!scored.error,scored.error);
+  }
+  const ledger=store.getLedger(t.id,event);
+  assert.deepEqual(ledger.slots.map(s=>s.team),["架空星見","架空海見中"]);
+  assert.deepEqual(ledger.slots.map(s=>s.display_team),["架空星見中学校","架空海見中学校"]);
+  assert.deepEqual([ledger.matches[0].winner_display_team,ledger.matches[0].loser_display_team],["架空星見中学校","架空海見中学校"]);
+  assert.equal(ledger.matches[0].loser_team,"架空海見中");
+  assert.equal(ledger.slots[1].result,"敗戦確認済");
+  assert.deepEqual(store.getLedger(general.id,event).slots.map(s=>s.display_team),["架空星見","架空海見中"]);
+});

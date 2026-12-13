@@ -764,7 +764,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
         .map(round=>[round,view.roundLabel(event,round)]))};
     const fullMatch = sql.prepare("SELECT * FROM matches WHERE id=?");
     const withIdentity = m=>({...m,identity_pending:missingIdentity(m),identity_editable:historic(m) && !!canEdit(m),
-      ...display.match(m,t.date),
+      ...display.match(m,t.date,tid),
       identity_bulk:!canEdit(m) && bulkEligible(m) && !!bulkMatchPeople(fullMatch.get(m.id),slots)});
     const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
     const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
