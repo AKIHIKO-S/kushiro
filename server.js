@@ -2078,7 +2078,7 @@ app.get("/api/players/jtta-summary", requireAdmin, (req, res) => {
 });
 app.get("/api/players/:id/jtta", requireAdmin, (req, res) => {
   const id = db.resolvePlayerId ? db.resolvePlayerId(req.params.id) : req.params.id;
-  if (!db.getPlayer(id)) return res.status(404).json({ error: "選手が見つかりません" });
+  if (!db.getPlayerRecord(id)) return res.status(404).json({ error: "選手が見つかりません" });
   res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   res.json({ jtta: db.playerJtta.get(id) });
 });
@@ -2197,6 +2197,15 @@ app.post("/api/players", requireAdmin, (req, res) => {
   }
 });
 app.put("/api/players/:id", requireAdmin, (req, res) => {
+  if (req.query.view === "ledger") {
+    res.set("Cache-Control", "no-store");
+    const cur = db.getPlayerRecord(req.params.id);
+    if (!cur || cur.id !== req.params.id) return res.status(404).json({ error: "選手一覧を更新してください" });
+    if (occStale(cur, req.body)) return res.status(409).json({ error: "選手情報が更新されました。一覧を再読み込みしてください" });
+    const r = db.savePlayerLedger(cur.id, req.body || {}, jttaVerifier(req));
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    return res.json(r);
+  }
   const cur = db.getPlayer(req.params.id);
   if (!cur) return res.status(404).json({ error: "選手が見つかりません" });
   if (occStale(cur, req.body)) return sendConflict(res, cur);
@@ -2634,6 +2643,26 @@ app.post("/api/affiliations/backfill", requireOwner, (req, res) => {
 // 選手の試合一覧 (編集用・手動フラグ付き)
 app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");
+  // 台帳では選手情報と戦績を一度に読む。通常の編集用の応答形式は変えない。
+  if (req.query.view === "ledger") {
+    const p = db.getPlayer(req.params.id);
+    if (!p || p.id !== req.params.id) return res.status(404).json({ error: "選手一覧を更新してください" });
+    const { id, player_no, name, furigana, team, branch, gender, category, affiliations } = p;
+    // ID照合済みの過去結果は表示用の氏名・所属を優先し、取込原文や照合メモは送らない。
+    const matches = db.getPlayerMatchesForEdit(id, p).map(m => ({
+      id: m.id, tournament_id: m.tournament_id, tournament_date: m.tournament_date, tournament_label: m.tournament_label,
+      event: m.event, round: m.round, is_manual: m.is_manual, is_walkover: m.is_walkover, opp_team: m.opp_team,
+      winner_id: m.winner_id, winner_partner_id: m.winner_partner_id, winner_sets: m.winner_sets,
+      winner_name: m.winner_display_name ?? m.winner_name, winner_team: m.winner_display_team ?? m.winner_team,
+      winner_main_name: m.winner_display_main_name ?? m.winner_main_name,
+      winner_partner_name: m.winner_display_partner_name ?? m.winner_partner_name,
+      loser_id: m.loser_id, loser_partner_id: m.loser_partner_id, loser_sets: m.loser_sets,
+      loser_name: m.loser_display_name ?? m.loser_name, loser_team: m.loser_display_team ?? m.loser_team,
+      loser_main_name: m.loser_display_main_name ?? m.loser_main_name,
+      loser_partner_name: m.loser_display_partner_name ?? m.loser_partner_name,
+    }));
+    return res.json({ player: { id, player_no, name, furigana, team, branch, gender, category }, affiliations, matches });
+  }
   res.json(db.getPlayerMatchesForEdit(req.params.id));
 });
 app.get("/api/players/:id/match-report", requireAdmin, async (req, res, next) => {

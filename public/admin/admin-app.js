@@ -371,7 +371,8 @@ Object.assign(A, {
  },
  async showPlayers() {
    const firstLoad = !A.loadedLists.has("players");
-   const list = document.getElementById("playerList");
+   // 台帳が既定。非表示の従来一覧に再読込ボタンを入れると直接リンクから復帰できない。
+   const list = document.getElementById(A.playerMode === "legacy" ? "playerList" : "playerLedger");
    if (firstLoad) list.replaceChildren(h("div", { className: "empty-state", role: "status" }, "選手を読み込んでいます…"));
    const loaded = await A.loadList("players");
    if (A.activeTab !== "players") return;

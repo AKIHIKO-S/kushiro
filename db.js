@@ -2501,6 +2501,45 @@ function updatePlayer(id, data) {
   return getPlayer(id);
 }
 
+// 戦績台帳の確認画面1回分を同時に保存する。変更日は旧所属の終了日（当日は含まない）。
+const savePlayerLedger = sqlite.transaction((id, data, actor) => {
+  const p = stmts.getPlayer.get(id);
+  if (!p || p.merged_into) return { error: "選手一覧を更新してください", status: 404 };
+  const changes = {};
+  for (const k of ["name", "furigana", "team", "branch", "gender", "category"]) {
+    if (data[k] === undefined) continue;
+    if (typeof data[k] !== "string" || (k === "name" && !data[k].trim())) return { error: "選手情報を確認してください" };
+    changes[k] = data[k].trim();
+  }
+  const next = changes.team, date = data.effective;
+  const transfer = next !== undefined && next !== (p.team || "");
+  const history = transfer ? listAffiliations(id) : [];
+  const previous = history.filter(a => !a.end_date && a.team === p.team);
+  if (transfer && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
+      previous.some(a => a.start_date > date))) {
+    return { error: "所属の変更日には現在の所属の開始日以降の日付を指定してください" };
+  }
+  let warnings = [];
+  if (data.membership) {
+    const m = data.membership, cur = playerJtta.get(id);
+    if (cur.jtta_id !== m.base_id || cur.verified !== m.base_verified) {
+      return { error: "会員情報が更新されました。一覧を再読み込みしてください", status: 409 };
+    }
+    const r = playerJtta.set(id, { jtta_id: m.jtta_id, verified: m.verified }, actor);
+    if (r.error) return r;
+    warnings = r.warnings;
+  }
+  if (transfer) {
+    // 兼籍先と過去の記録は残す。履歴が無かった旧データは開始日不明で補う。
+    for (const a of previous) endAffiliation(a.id, date);
+    if (p.team?.trim() && !history.some(a => a.team === p.team)) addAffiliation(id, { team: p.team, end_date: date });
+    if (next && !history.some(a => !a.end_date && a.team === next)) addAffiliation(id, { team: next, start_date: date });
+  }
+  if (Object.keys(changes).length) updatePlayer(id, changes);
+  return { ok: true, warnings };
+});
+
 function deletePlayer(id) {
   const p = stmts.getPlayer.get(id);
   if (p && p.merged_into) {
@@ -17397,10 +17436,10 @@ module.exports = {
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
   getAllBest8,
-  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments, getDirectoryHistoricalMatches, getDirectoryPlayers, getDirectoryTournaments, getDirectoryMatchSides,
+  getPlayers, getPlayer, getPlayerRecord, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments, getDirectoryHistoricalMatches, getDirectoryPlayers, getDirectoryTournaments, getDirectoryMatchSides,
   mergePlayers, unmergePlayers, listPlayerMerges, resolvePlayerId, findDuplicatePlayerCandidates,
   // 所属履歴 (#298)
-  listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,
+  listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations, savePlayerLedger,
   // 監督・顧問モード (#285)
   createCoachAccount, getCoachAccount, listCoachAccounts, updateCoachAccount,
   regenerateCoachCode, setCoachCode, deleteCoachAccount, coachByCode, coachByCodeAsync,

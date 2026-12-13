@@ -34,7 +34,9 @@
     return s;
   }
   // 状態は色だけに頼らない: 確認済=チェック+文字 / 未確認=文字
+  const playerNumber = p => p.player_no || "未付与";
   function jttaMark(ok) {
+    if (ok == null) return h("span", { className: "jtta" }, "JTTA 取得中");
     return h("span", { className: "jtta" + (ok ? " checked" : "") }, ok ? icon("check") : null, "JTTA" + (ok ? "確認済" : "未確認"));
   }
   const fiscalYear = (d) => {
@@ -52,21 +54,21 @@
   // ── 戦績の整形(1試合=1行) ──
   function toGame(pid, m, i) {
     const d = root.describePlayerMatch(pid, m);
-    const unresolved = !d.walkover && !m.winner_id;
+    const unresolved = !d.won && m.loser_id !== pid && m.loser_partner_id !== pid || !d.walkover && !m.winner_id;
     const date = m.tournament_date || "";
     return {
       id: String(m.id || m.match_id || (m.tournament_id + ":" + i)),
-      tid: String(m.tournament_id || ""), date, year: fiscalYear(date),
+      tid: String(m.tournament_id || ""), manual: !!m.is_manual, date, year: fiscalYear(date),
       name: m.tournament_label || "大会名不明", event: m.event || "種目不明", round: m.round || "",
       order: i, opponent: d.opponent, club: d.opponentTeam, pair: d.partner || "",
       team: (d.won ? m.winner_display_team ?? m.winner_team : m.loser_display_team ?? m.loser_team) || "",
-      score: d.score ? d.score.join("–") : "",
+      score: !unresolved && d.score ? d.score.join("–") : "",
       result: unresolved ? "r" : d.walkover ? (d.won ? "wo" : "wl") : (d.won ? "w" : "l"),
     };
   }
   // 確定した勝敗だけを母数にする。不戦と未確定は除く。得点記録が無くても勝敗が確定していれば数える。
   function totals(rows) {
-    const t = { wins: 0, losses: 0, walkovers: 0, unresolved: 0, appearances: new Set(rows.map(g => g.tid)).size };
+    const t = { wins: 0, losses: 0, walkovers: 0, unresolved: 0, appearances: new Set(rows.filter(g => g.tid && !g.manual && g.result !== "r").map(g => g.tid)).size };
     for (const g of rows) {
       if (g.result === "r") t.unresolved++;
       else if (g.result === "w") t.wins++;
@@ -105,7 +107,7 @@
     const mobile = root.matchMedia ? root.matchMedia("(max-width: 790px)") : { matches: false, addEventListener() {} };
     const st = {
       q: "", jtta: "all", shown: PAGE, sel: "", tab: "matches", year: null, mq: "", event: "", outcome: "", filters: false,
-      pane: "list", summary: { verified: new Set(), linked: new Set() },
+      pane: "list", summary: null, summaryError: false,
       cache: new Map(),   // playerId -> { full, games, jtta, affiliations }
       status: new Map(),  // playerId -> loading | error
       listY: 0,
@@ -121,8 +123,10 @@
     const rosterForm = h("div", { className: "pl-rosterform" });
     const hits = h("span", { className: "pl-hits", role: "status" });
     const rosterEl = h("div", { className: "pl-roster" });
+    // 狭い画面では名簿を探す間だけ整備用の操作を畳む。従来の一覧への切替は残す。
+    const mobileTools = h("details", { className: "pl-mobile-tools" }, h("summary", {}, "追加・管理"));
     const listEl = h("aside", { className: "pl-list", "aria-label": "選手一覧" },
-      h("div", { className: "rail-head" }, h("h2", {}, "選手一覧"), hits), rosterForm, rosterEl);
+      h("div", { className: "rail-head" }, h("h2", {}, "選手一覧"), hits, mobileTools), rosterForm, rosterEl);
     const detailEl = h("article", { className: "pl-detail", "aria-label": "選手情報" });
     const mainEl = h("div", { className: "pl-main", "data-pane": "list" }, listEl, detailEl);
     const toolbar = h("div", { className: "pl-toolbar" });
@@ -131,8 +135,14 @@
     document.querySelectorAll(".pl-paperonly").forEach(n => n.remove());
     document.body.appendChild(paperOnly);
 
-    const players = () => (A.state.players || []).filter(p => !p.merged_into);
-    const isOk = (id) => st.summary.verified.has(id);
+    let roster = [], dup = new Map();
+    function indexRoster() {
+      roster = (A.state.players || []).filter(p => !p.merged_into)
+        .sort((a, b) => String(a.furigana || a.name).localeCompare(String(b.furigana || b.name), "ja"));
+      dup.clear();
+      for (const p of roster) { const k = nameKey(p.name); dup.set(k, (dup.get(k) || 0) + 1); }
+    }
+    const isOk = (id) => st.summary?.has(id);
     const cur = () => st.cache.get(st.sel);
     const games = () => (cur() ? cur().games : []);
     const years = () => [...new Set(games().map(g => g.year).filter(Boolean))].sort((a, b) => b - a);
@@ -152,56 +162,59 @@
       dialog.scrollTop = 0;
     }
 
+    let summaryRequest = 0;
     async function loadSummary() {
-      try {
-        const r = await api.get("/api/players/jtta-summary");
-        if (r && !r.error) st.summary = { verified: new Set(r.verified || []), linked: new Set(r.linked || []) };
-      } catch (_) { /* 取れなくても台帳は使える(全員未確認の表示になる) */ }
+      const request = ++summaryRequest;
+      let result;
+      try { result = await api.get("/api/players/jtta-summary"); } catch (_) { /* 再試行を表示する */ }
+      if (request !== summaryRequest) return;
+      st.summary = Array.isArray(result?.verified) ? new Set(result.verified) : null;
+      st.summaryError = !st.summary;
+      jSel.disabled = !st.summary;
+      if (st.summaryError) st.jtta = jSel.value = "all";
+      summaryRetry.hidden = !st.summaryError;
     }
-    // 選手を選んだときだけ詳細を取る。失敗は「0件」や「未確認」にせず、エラーと再試行を出す。
+    // 選手を選んだときだけ戦績を一度取得。別の選手へ戻った際も旧い応答を適用しない。
+    let detailRequest = 0;
     async function loadDetail(id, force) {
+      const request = ++detailRequest;
       if (!force && st.cache.has(id)) return;
+      st.cache.delete(id);
       st.status.set(id, "loading");
       try {
-        const [full, matches, jtta, aff] = await Promise.all([
-          api.get("/api/players/" + id),
-          api.get("/api/players/" + id + "/match-records"),
+        const [rec, member] = await Promise.all([
+          api.get("/api/players/" + id + "/match-records?view=ledger"),
           api.get("/api/players/" + id + "/jtta"),
-          api.get("/api/players/" + id + "/affiliations"),
         ]);
-        if (!full || full.error) throw new Error((full && full.error) || "選手を読み込めませんでした");
-        if (!Array.isArray(matches)) throw new Error((matches && matches.error) || "戦績を読み込めませんでした");
-        if (jtta && jtta.error) throw new Error(jtta.error);
-        st.cache.set(id, {
-          full, games: matches.map((m, i) => toGame(full.id || id, m, i)),
-          jtta: jtta ? (jtta.jtta || null) : null,
-          affiliations: Array.isArray(aff) ? aff : (aff && aff.affiliations) || [],
-        });
+        if (request !== detailRequest) return;
+        if (rec?.player?.id !== id || !Array.isArray(rec.matches) || !Array.isArray(rec.affiliations) ||
+            !member || !("jtta" in member)) throw new Error("選手を読み込めませんでした");
+        st.cache.set(id, { full: rec.player, games: rec.matches.map((m, i) => toGame(id, m, i)),
+          jtta: member.jtta, affiliations: rec.affiliations });
+        if (st.cache.size > 8) st.cache.delete(st.cache.keys().next().value);
         st.status.delete(id);
-      } catch (e) { st.status.set(id, "error"); }
+      } catch (_) { if (request === detailRequest) st.status.set(id, "error"); }
     }
 
     // ── 名簿 ──
     function filtered() {
       const raw = st.q.trim(), q = norm(st.q), ql = nameKey(st.q);
-      let list = players();
+      let list = roster;
       if (q) list = list.filter(p => String(p.id) === raw || String(p.player_no || "") === raw ||
         [p.name, p.furigana, p.team, p.branch, p.name_aliases].some(v => norm(v).includes(q) || nameKey(v).includes(ql)));
       if (st.jtta === "ok") list = list.filter(p => isOk(p.id));
       if (st.jtta === "none") list = list.filter(p => !isOk(p.id));
-      return list.sort((a, b) => String(a.furigana || a.name).localeCompare(String(b.furigana || b.name), "ja"));
+      return list;
     }
     function renderRoster() {
       const list = filtered();
-      const dup = new Map();
-      for (const p of players()) { const k = nameKey(p.name); dup.set(k, (dup.get(k) || 0) + 1); }
       hits.textContent = list.length + " 名";
       const rows = list.slice(0, st.shown).map(p => {
         const same = dup.get(nameKey(p.name)) || 0;
         return h("button", { type: "button", className: "person", "data-person": p.id, "aria-current": p.id === st.sel ? "true" : null },
           h("span", { className: "person-name" }, p.name, same > 1 ? h("small", {}, " 同姓同名 " + same + "名") : null),
           h("span", { className: "person-team" }, [p.team, p.branch].filter(Boolean).join("・") || "所属未登録"),
-          h("span", { className: "person-meta" }, "ID " + p.id, jttaMark(isOk(p.id))),
+          h("span", { className: "person-meta" }, "ID " + playerNumber(p), st.summaryError ? null : jttaMark(isOk(p.id))),
           h("span", { className: "attends" }, (p.appearances || 0) + "大会"),
           h("span", { className: "pointer", "aria-hidden": "true" }));
       });
@@ -215,7 +228,11 @@
     const jSel = h("select", { "aria-label": "JTTA Park登録で絞り込む" },
       [["all", "JTTA: すべて"], ["ok", "JTTA: 確認済のみ"], ["none", "JTTA: 未確認のみ"]].map(([v, l]) => h("option", { value: v }, l)));
     jSel.addEventListener("change", () => { st.jtta = jSel.value; st.shown = PAGE; renderRoster(); });
-    rosterForm.append(h("label", { className: "search" }, icon("search"), rosterInput), h("div", { className: "pl-jfilter" }, jSel));
+    jSel.disabled = true;
+    const summaryRetry = h("button", { type: "button", hidden: "", onClick: async () => {
+      await loadSummary(); renderRoster();
+    } }, "JTTA情報を再取得");
+    rosterForm.append(summaryRetry, h("label", { className: "search" }, icon("search"), rosterInput), h("div", { className: "pl-jfilter" }, jSel));
 
     // ── 選択 ──
     const dirty = () => { const f = pageEl.querySelector(".pl-editform"); return !!(f && f.__changed && f.__changed()); };
@@ -227,6 +244,7 @@
           h("button", { type: "button", onClick: () => { dialog.close(); action(); } }, "保存せず移動"))));
     }
     async function select(id, o) {
+      mobileTools.open = false;
       const switched = id !== st.sel;
       st.sel = id; st.pane = "detail"; st.status.delete(id);
       if (switched || st.tab === "edit") {
@@ -239,7 +257,7 @@
       root.scrollTo(0, 0);
       if (o && o.keyboard) { const b = rosterEl.querySelector("[data-person='" + id + "']"); if (b) b.focus({ preventScroll: true }); }
       await loadDetail(id);
-      if (st.sel !== id) return;   // 別の選手へ切り替わった後に戻ってきた応答は捨てる
+      if (st.sel !== id || st.pane !== "detail") return;   // 別の選手へ切り替わった後に戻ってきた応答は捨てる
       renderDetail();
       if (mobile.matches) { const t = detailEl.querySelector("h1"); if (t) t.focus({ preventScroll: true }); }
     }
@@ -256,12 +274,12 @@
         h("div", { className: "profile" },
           h("div", { className: "meta-line" },
             h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"),
-            h("span", {}, "選手ID ", h("b", {}, p.id || "")), jttaMark(!!(rec.jtta && rec.jtta.verified))),
+            h("span", {}, "選手ID ", h("b", {}, playerNumber(p))), jttaMark(!!(rec.jtta && rec.jtta.verified))),
           h("div", { className: "name" }, h("h1", { tabindex: "-1" }, p.name || ""), h("span", {}, p.furigana || "")),
           h("div", { className: "team" }, h("strong", {}, p.team || "所属未登録"),
             p.branch ? h("span", {}, p.branch) : null,
             p.category ? h("span", {}, ({ general: "一般", elementary: "小学生", junior: "中学生", high: "高校生", student: "学生" })[p.category] || p.category) : null,
-            h("span", {}, totals(games()).appearances + "大会出場"))),
+            h("span", {}, t.appearances + "大会出場"))),
         h("div", { className: "season" },
           h("div", { className: "won" }, h("span", {}, periodLabel()),
             h("strong", {}, h("b", {}, t.wins), "勝 ", h("b", {}, t.losses), "敗")),
@@ -279,7 +297,7 @@
     function tools() {
       const all = years();
       const shown = all.slice(0, mobile.matches ? 2 : 3);
-      if (st.year && !shown.includes(+st.year) && all.includes(+st.year)) shown.push(+st.year);
+      if (st.year && !shown.includes(+st.year) && all.includes(+st.year)) shown[shown.length - 1] = +st.year;
       shown.sort((a, b) => b - a);
       const older = all.filter(y => !shown.includes(y));
       const n = Number(!!st.event) + Number(!!st.outcome);
@@ -354,6 +372,7 @@
     }
     function setYear(y) {
       st.year = String(y || "");
+      if (st.event && !periodGames().some(g => g.event === st.event)) st.event = "";
       if (st.tab === "edit") st.tab = "matches";
       renderDetail();
       const b = detailEl.querySelector("[data-year='" + st.year + "']"); if (b) b.focus({ preventScroll: true });
@@ -482,7 +501,7 @@
           try { await commit(rec, v, keys, before); dialog.close(); }
           catch (err) { save.disabled = false; toast("保存失敗: " + (err.message || err), "err"); }
         });
-        modal("変更内容の確認", h("div", {}, h("p", { className: "diff-person" }, p.name + "　選手ID " + p.id), list,
+        modal("変更内容の確認", h("div", {}, h("p", { className: "diff-person" }, p.name + "　選手ID " + playerNumber(p)), list,
           h("p", {}, "変更を履歴に追加します。"),
           h("div", { className: "form-actions" }, h("button", { type: "button", "data-close": "" }, "入力に戻る"), save)));
       });
@@ -491,30 +510,27 @@
     }
     async function commit(rec, v, keys, before) {
       const p = rec.full;
-      if (keys.some(k => k !== "jtta" && k !== "verified")) {
-        const r = await api.put("/api/players/" + p.id, { name: v.name, furigana: v.furigana, team: v.team, branch: v.branch, gender: v.gender, category: v.category,
-          base_fields: { name: p.name || "", furigana: p.furigana || "", team: p.team || "", branch: p.branch || "", gender: p.gender || "", category: p.category || "", note: p.note || "", appearances: p.appearances || 0 } });
-        if (r && r.error) throw new Error(r.error);
-        // 所属を変えたときは所属履歴にも残す(過去の対戦当時の所属は変わらない)。
-        if (v.team !== before.team) {
-          for (const a of rec.affiliations.filter(x => !x.end_date && x.team !== v.team)) await api.post("/api/affiliations/" + a.id + "/end", { end_date: v.effective });
-          if (!rec.affiliations.some(x => !x.end_date && x.team === v.team)) await api.post("/api/players/" + p.id + "/affiliations", { team: v.team, start_date: v.effective });
+      const changes = { base_fields: {} };
+      for (const k of keys) {
+        if (k === "jtta" || k === "verified") {
+          changes.membership = { jtta_id: v.jtta, verified: v.verified, base_id: before.jtta, base_verified: before.verified };
+        } else {
+          changes[k] = v[k];
+          changes.base_fields[k] = p[k] || "";
         }
       }
-      let warn = "";
-      if (keys.some(k => k === "jtta" || k === "verified")) {
-        const r = await api.put("/api/players/" + p.id + "/jtta", { jtta_id: v.jtta, verified: v.verified });
-        if (r && r.error) throw new Error(r.error);
-        const w = (r.warnings || []).map(x => x.type === "duplicate_id" ? "同じ会員IDが他の選手にも登録されています" : x.type === "format" ? "会員IDの形式が違います(9桁の半角数字)" : "").filter(Boolean);
-        if (w.length) warn = w.join("。") + "。確認してください。";
-      }
+      if (keys.includes("team")) changes.effective = v.effective;
+      const r = await api.put("/api/players/" + p.id + "?view=ledger", changes);
+      if (!r?.ok) throw new Error(r?.error || "保存結果を確認できませんでした");
+      const w = (r.warnings || []).map(x => x.type === "duplicate_id" ? "同じ会員IDが他の選手にも登録されています" : x.type === "format" ? "会員IDの形式が違います(9桁の半角数字)" : "").filter(Boolean);
+      const warn = w.length ? w.join("。") + "。確認してください。" : "";
       toast("保存しました。変更を履歴に追加しました。" + warn, "ok");
       const row = (A.state.players || []).find(x => x.id === p.id);
-      if (row) Object.assign(row, { name: v.name, furigana: v.furigana, team: v.team, branch: v.branch, gender: v.gender, category: v.category });
-      await loadSummary();
-      await loadDetail(p.id, true);
+      await Promise.all([changes.membership && loadSummary(), loadDetail(p.id, true)]);
+      if (row && st.cache.has(p.id)) Object.assign(row, st.cache.get(p.id).full);
+      if (p.id !== st.sel) return;
       st.tab = "overview";
-      renderRoster(); markCurrent(p.id); renderDetail(); root.scrollTo(0, 0);
+      indexRoster(); renderRoster(); markCurrent(p.id); renderDetail(); root.scrollTo(0, 0);
     }
 
     // ── 試合の詳細 ──
@@ -535,7 +551,7 @@
       const limited = !!(st.mq.trim() || st.event || st.outcome);
       const scope = periodLabel() + (limited ? "・絞り込み: " + [st.mq.trim() && "「" + st.mq.trim() + "」", st.event, st.outcome && RESULT[st.outcome]].filter(Boolean).join("・") : "");
       const blocks = {
-        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, p.name), h("p", {}, [p.furigana, p.team, p.branch].filter(Boolean).join("　") + "　選手ID " + p.id))],
+        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, p.name), h("p", {}, [p.furigana, p.team, p.branch].filter(Boolean).join("　") + "　選手ID " + playerNumber(p)))],
         jtta: ["JTTA固有ID", () => h("section", {}, h("p", {}, "JTTA会員ID　" + ((j && j.jtta_id) || "未登録") + "(" + (j && j.verified ? "確認済" : "未確認") + ")"))],
         stats: ["スタッツ", () => h("section", {}, h("h3", {}, periodLabel() + "のスタッツ"),
           h("p", {}, t.appearances + "大会出場　" + t.wins + "勝 " + t.losses + "敗　勝率 " + (t.games ? t.rate + "%" : "—") + "(" + t.games + "試合中)　不戦 " + t.walkovers + "件　要確認 " + t.unresolved + "件"))],
@@ -596,8 +612,8 @@
               h("tbody", {}, r.rows.map((x, i) => h("tr", {}, h("td", {}, label[x.status] || x.status), h("td", {}, rows[i].name), h("td", {}, rows[i].jtta_id || ""),
                 h("td", {}, x.status === "multiple"
                   ? h("select", { "aria-label": rows[i].name + "の紐づけ先", onChange: (e) => { if (e.target.value) choices[i] = e.target.value; else delete choices[i]; } },
-                    h("option", { value: "" }, "選ばない(紐づけない)"), (x.candidates || []).map(c => h("option", { value: c.id }, (c.name || "") + "(" + (c.team || "所属なし") + "・ID " + c.id + ")　" + chg(c.changes))))
-                  : x.player ? (x.player.team || "所属なし") + "・ID " + x.player.id + "　" + chg(x.changes) + (x.notes && x.notes.length ? "　" + x.notes.join(" / ") : "") : (x.notes || []).join(" / "))))))));
+                    h("option", { value: "" }, "選ばない(紐づけない)"), (x.candidates || []).map(c => h("option", { value: c.id }, (c.name || "") + "(" + (c.team || "所属なし") + "・ID " + playerNumber(c) + ")　" + chg(c.changes))))
+                  : x.player ? (x.player.team || "所属なし") + "・ID " + playerNumber(x.player) + "　" + chg(x.changes) + (x.notes && x.notes.length ? "　" + x.notes.join(" / ") : "") : (x.notes || []).join(" / "))))))));
           applyBtn.disabled = !(r.counts.match || r.counts.multiple);
         } catch (e) { out.replaceChildren(h("p", { className: "note", role: "alert" }, "確認に失敗しました: " + (e.message || e))); }
       }
@@ -607,14 +623,16 @@
           const r = await api.post("/api/players/jtta/import", { rows, choices, mark_verified: mark.checked });
           if (r.error) throw new Error(r.error);
           toast("紐づけました(更新" + r.applied + "件・氏名/ふりがなの更新" + (r.renamed || 0) + "件・変化なし" + r.unchanged + "件)", "ok");
-          dialog.close(); st.cache.clear(); await loadSummary(); renderRoster(); renderDetail();
+          dialog.close();
+          await A.loadList("players", true);
+          await refresh();
         } catch (e) { applyBtn.disabled = false; toast("失敗: " + (e.message || e), "err"); }
       }
     }
 
     // ── 詳細の組み立て ──
     function skeleton() {
-      return h("div", { className: "loading", "aria-busy": "true" }, h("h2", {}, "戦績を読み込み中"), [0, 1, 2, 3, 4, 5].map(() => h("i")));
+      return h("div", { className: "loading", "aria-busy": "true" }, h("button", { type: "button", "data-back": "" }, "選手一覧へ戻る"), h("h2", {}, "戦績を読み込み中"), [0, 1, 2, 3, 4, 5].map(() => h("i")));
     }
     function renderDetail() {
       if (!st.sel) {
@@ -669,7 +687,9 @@
       const run = (fn) => { if (b.classList.contains("pl-toprint")) fn(); else guard(fn); };
       if (d.person) return run(() => { st.listY = root.scrollY; select(d.person); });
       if (b.classList.contains("pl-golist") || "back" in d) return run(() => {
-        st.pane = "list"; mainEl.dataset.pane = "list"; observeHeader(); root.scrollTo(0, st.listY);
+        st.pane = "list"; mainEl.dataset.pane = "list";
+        if (st.tab === "edit") { st.tab = "matches"; renderDetail(); }
+        observeHeader(); root.scrollTo(0, st.listY);
         const c = rosterEl.querySelector("[aria-current]") || rosterInput; c.focus({ preventScroll: true }); });
       if ("more" in d) { st.shown += PAGE; renderRoster(); return; }
       if ("clearList" in d) { st.q = rosterInput.value = ""; st.jtta = jSel.value = "all"; renderRoster(); rosterInput.focus(); return; }
@@ -704,7 +724,7 @@
     });
     // 氏名の確認: 上下キーは検索後の候補の中だけで動く。自動で統合はしない。
     listEl.addEventListener("keydown", (e) => {
-      if (e.isComposing || mobile.matches || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      if (e.isComposing || e.target.closest("select") || mobile.matches || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
       const rows = Array.from(rosterEl.querySelectorAll(".person"));
       const i = rows.indexOf(e.target);
       const next = i < 0 ? rows[0] : rows[i + (e.key === "ArrowUp" ? -1 : 1)];
@@ -713,15 +733,36 @@
 
     function renderToolbar() {
       const owner = !!(A.session && A.session.owner);
-      toolbar.replaceChildren(
-        h("div", { className: "player-actions" },
+      const actions = () => h("div", { className: "player-actions" },
           owner ? h("button", { type: "button", "data-act": "bulk" }, "JTTA一括紐づけ") : null,
-          h("button", { type: "button", "data-act": "add" }, "選手を追加")),
+          h("button", { type: "button", "data-act": "add" }, "選手を追加"));
+      toolbar.replaceChildren(actions(),
         h("span", { className: "muted" }, "JTTA IDは管理画面だけに表示されます。公開画面には出ません。"));
+      const menu = actions();
+      const preview = document.querySelector("#tab-players .card-head a");
+      menu.append(h("button", { type: "button", onClick: () => A.setPlayerMode("legacy") }, "従来の一覧（整備ツール）"));
+      if (preview) menu.append(preview.cloneNode(true));
+      mobileTools.append(menu);
+      menu.addEventListener("click", () => { mobileTools.open = false; });
     }
-    (async () => { renderToolbar(); renderRoster(); renderDetail(); await loadSummary(); renderRoster(); })();
-    // 一覧の再描画だけ。開いている詳細・入力中の編集は触らない。
-    return { refresh: async () => { await loadSummary(); renderRoster(); }, select };
+    async function refresh() {
+      indexRoster();
+      const id = st.sel;
+      if (id && !dirty()) {
+        st.cache.clear();
+        if (!roster.some(p => p.id === id)) {
+          st.sel = ""; st.pane = mainEl.dataset.pane = "list"; pinned.hidden = true;
+        }
+        renderDetail();
+        if (st.sel && st.pane === "detail") {
+          loadDetail(id).then(() => { if (id === st.sel && !dirty()) renderDetail(); });
+        }
+      }
+      await loadSummary(); renderRoster();
+    }
+    renderToolbar(); indexRoster(); renderRoster(); renderDetail();
+    loadSummary().then(renderRoster);
+    return { refresh, select };
   }
 
   root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear };

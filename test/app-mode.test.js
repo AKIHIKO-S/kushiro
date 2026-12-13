@@ -244,6 +244,33 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.strictEqual((await fetch(ledgerURL+"/roster",{method:"POST",headers:historyHeaders,body:JSON.stringify({
     event:historyEvent,roster:all.map((p,i)=>({slot:i+1,name:p.name,team:"",player_id:p.id}))
   })})).status,201);
+  // 台帳は既定モードでも開けること。確認状態はログインした管理者に、一括処理はオーナーに限る。
+  const jtta = BASE + "/api/players/" + all[0].id + "/jtta";
+  const summary = BASE + "/api/players/jtta-summary";
+  for (const url of [summary, jtta]) {
+    assert.ok([401, 403].includes((await fetch(url)).status));
+    const result = await fetch(url, { headers: adm });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+  }
+  const update = await fetch(jtta, { method: "PUT", headers: adm,
+    body: JSON.stringify({ jtta_id: "000000001", verified: true }) });
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).jtta.jtta_id, "000000001");
+  assert.ok((await fetch(summary, { headers: adm }).then(r => r.json())).verified.includes(all[0].id));
+  const bulk = await fetch(BASE + "/api/players/jtta/import", { method: "POST", headers: adm, body: "{}" });
+  assert.ok([401, 403].includes(bulk.status));
+  const urlPlayer = BASE + "/api/players/" + all[0].id;
+  const urlLedger = urlPlayer + "/match-records?view=ledger";
+  assert.ok([401, 403].includes((await fetch(urlLedger)).status));
+  const detail = await fetch(urlLedger, { headers: adm });
+  assert.equal(detail.headers.get("cache-control"), "no-store");
+  const ledgerView = await detail.json();
+  assert.deepEqual(Object.keys(ledgerView.player).sort(), ["branch","category","furigana","gender","id","name","player_no","team"]);
+  assert.equal(ledgerView.player.id, all[0].id);
+  assert.deepEqual(ledgerView.matches, []);
+  assert.ok(Array.isArray(ledgerView.affiliations));
+  assert.ok(!JSON.stringify(ledgerView).includes("000000001"));
   const historyPath="/api/players/"+all[0].id+"/match-records";
   assert.strictEqual((await fetch(BASE+historyPath,{headers:adm})).status,200);
   assert.deepStrictEqual(await fetch(BASE+historyPath,{headers:adm}).then(r=>r.json()),[]);
@@ -257,6 +284,10 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
     const r=await fetch(url,{headers:adm});
     assert.strictEqual(r.headers.get("cache-control"),"no-store");
     assert.ok((await r.json()).some(m=>m.id===savedMatch.id&&m.public_player_history===0));
+    const concise = await fetch(url + "?view=ledger", { headers: adm }).then(v => v.json());
+    const played = concise.matches.find(m => m.id === savedMatch.id);
+    assert.deepEqual([played.winner_name, played.loser_name], all.map(v => v.name));
+    assert.ok(!("evidence" in played) && !("sets_json" in played));
     assert.strictEqual((await fetch(url)).status,401);
     assert.strictEqual((await fetch(url,{method:"POST",headers:adm,body:"{}"})).status,404);
   }

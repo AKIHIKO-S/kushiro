@@ -28,7 +28,8 @@ test("開いた個人明細も照合後の氏名と所属を読み直し、種�
       round:"1回戦",event:"男子シングルス",winner_id:player.id,loser_name:"氏名要確認（枠94）",
       loser_team:"所属要確認",opp_team:"所属要確認",is_walkover:1,
     }];
-    TT.api.get=async url=>url.endsWith("/match-records") ? window.testRecords
+    TT.api.get=async url=>url.endsWith("/match-records?view=ledger") ? {player, matches:window.testRecords, affiliations:[]}
+      : url.endsWith("/match-records") ? window.testRecords
       : url.endsWith("/jtta-summary") ? {verified:[],linked:[]}
       : url.endsWith("/jtta") ? {jtta:null} : url.endsWith("/affiliations") ? {affiliations:[]} : player;
     const ledger=KTTAPlayerLedger.mount(document.getElementById("playerLedger"),{state:{players:[player]}});

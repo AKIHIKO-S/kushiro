@@ -234,10 +234,6 @@
 .pl .report-layout small{display:block;color:var(--muted);margin-top:6px}
 .pl{-webkit-tap-highlight-color:transparent}
 .pl button:active{opacity:.78}
-@media(max-width:700px){
-.pl .report-layout fieldset{position:relative}
-.pl .report-layout small{position:absolute;right:0;top:0;margin:0}
-}
 .pl .paper :is(th,td){padding:.32em .2em}
 .pl .paper td{border-bottom:1px solid var(--line)}
 @media(max-width:700px){
@@ -251,6 +247,7 @@
 .pl .form-actions{gap:8px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
 .pl .report-layout{display:block}
 .pl .report-layout fieldset{display:grid;grid-template-columns:1fr 1fr;position:static}
+.pl .report-layout small{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
 .pl .report-layout legend{font-size:14px}
 .pl .report-layout button{width:100%;margin:2px 0 12px;grid-column:1/-1}
 .pl .preview-page{width:100%}
@@ -637,3 +634,62 @@
 .pl dialog.is-bulk{width:min(940px,94vw)}
 .pl .pl-bulk td:nth-child(3){white-space:nowrap}
 .pl .pl-bulk th:nth-child(1),.pl .pl-bulk td:nth-child(1){white-space:nowrap}
+
+/* 管理画面の中で台帳を開いた時だけ、切り替えと共通見出しが戦績を押し下げないようにする。 */
+#tab-players .player-mode{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+#tab-players .player-mode [aria-pressed=true]{background:#14294a;color:#fff;border-color:#14294a}
+#tab-players .player-mode [aria-pressed=false]{background:#fff;color:#14294a;border-color:#b3bfcb}
+.pl .season{min-width:0;flex-wrap:wrap}
+.pl .pl-rosterform>button{color:var(--blue);text-decoration:underline}
+.pl .years{flex-wrap:wrap}
+.pl .team,.pl .name span,.pl .team strong,.pl .paper{overflow-wrap:anywhere}
+.pl .identity .jtta{color:#deebf9}
+.pl .pl-mobile-tools{display:none}
+@media(min-width:791px){
+ .container:has(#tab-players:not(.hidden) #playerLedger:not([hidden])){max-width:1536px}
+ #tab-players .card:has(#playerLedger:not([hidden])){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:16px}
+ #tab-players .card:has(#playerLedger:not([hidden]))>.card-head{grid-column:1/-1;padding-block:8px;margin:0 0 10px}
+ #tab-players #playerLedger:not([hidden]),#playerLedger>.pl{display:contents}
+ #playerLedger .pl-main,#playerLedger>.empty-state{grid-column:1/-1}
+ #playerLedger .pl-toolbar{justify-content:flex-end;padding:0 0 10px}
+ #playerLedger .pl-toolbar .muted{display:none}
+ #playerLedger .pl-list{top:88px;max-height:calc(100dvh - 100px)}
+ #playerLedger .identity{padding-block:13px}
+ #playerLedger .tools{padding-block:10px}
+ #playerLedger .person{padding-block:9px}
+}
+@media(max-width:790px){
+ #tab-players .card:has(#playerLedger:not([hidden]) [data-pane=list])>:is(.card-head,.player-mode),
+ #playerLedger .pl-toolbar{display:none}
+ #playerLedger .pl-main[data-pane=list], #playerLedger .pl-list{margin:0}
+ #playerLedger .rail-head{align-items:center;gap:8px;padding-bottom:8px}
+ #playerLedger .pl-hits{margin-right:auto}
+ #playerLedger .pl-mobile-tools{display:block;color:var(--navy);font-weight:700}
+ #playerLedger .pl-mobile-tools summary{min-height:44px;line-height:44px;cursor:pointer}
+ #playerLedger .rail-head:has(details[open]){display:grid;grid-template-columns:auto 1fr auto}
+ #playerLedger .pl-mobile-tools[open]{display:contents}
+ #playerLedger .pl-mobile-tools .player-actions{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
+ #playerLedger .pl-mobile-tools :is(button,a){display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid #a8b3c0;border-radius:4px;color:var(--navy)}
+ #playerLedger .pl-jfilter select{font-size:16px;min-height:44px}
+ #playerLedger .pl-list input{font-size:16px}
+ html.desk-head-only body:has(#tab-players:not(.hidden) #playerLedger:not([hidden]) [data-pane=detail]) #entryDesk,
+ #tab-players .card:has(#playerLedger:not([hidden]) [data-pane=detail])>:is(.card-head,.player-mode){display:none!important}
+ body .container:has(#tab-players:not(.hidden) #playerLedger:not([hidden]) [data-pane=detail]),
+ #tab-players .card:has(#playerLedger:not([hidden]) [data-pane=detail]){
+   margin:0!important;padding:0!important;border:0!important;width:100%;max-width:none
+ }
+ #playerLedger .pl-main[data-pane=detail]{margin-top:0}
+ #playerLedger .pl-older{margin-left:0;width:4em;font-size:16px}
+ #playerLedger .pl-main[data-pane=detail] .meta-line{flex-wrap:wrap}
+ #playerLedger .name h1{line-height:1.23}
+ #playerLedger .pl-pinned:not([hidden]){z-index:90}
+ #playerLedger :is(.pl-list,.pl-detail){min-width:0}
+ #playerLedger .pl-detail>.content>.empty{padding:32px 12px}
+ #playerLedger .pl-detail>.content>.empty button{color:var(--blue)}
+ #playerLedger .pl-detail>.content>.empty button+button{margin-left:12px}
+}
+@media(max-width:360px){
+ #playerLedger .years{gap:2px}
+ #playerLedger .pl-older{width:3.7em}
+ #playerLedger .pl-mfilter{padding-left:4px}
+}
