@@ -106,8 +106,8 @@
     for (const r of rows) { const k = key(r); if (!out.has(k)) out.set(k, []); out.get(k).push(r); }
     return out;
   }
-  const STATS_RANK_BRACKET = /(?:\d+位[・、,/~〜–-]?|\d+[・、,/~〜–-])*\d+位(?:別)?(?:決勝)?トーナメント/gu;
-  const STATS_PHASE = /第?(?:\d+(?:回戦)?[~〜–-])?\d+回戦|[A-Z]+ブロック|(?:予選|決勝)?リーグ(?:戦)?|(?:予選|決勝)?トーナメント|総合(?:戦|決勝)|準々決勝|準決勝|決勝|予選|本戦/gu;
+  const STATS_RANK_BRACKET = /第?(?:\d+位[・、,/~〜–-]?|\d+[・、,/~〜–-])*\d+位(?:別)?(?:決勝)?トーナメント/gu;
+  const STATS_PHASE = /第?(?:\d+(?:回戦)?[~〜–-])?\d+回戦|[A-Z]+ブロック|(?:予選|決勝)?リーグ(?:戦)?|(?:予選|決勝)?トーナメント|代表決定戦(?:第?\d+組|\((?:[上下]段|[右左][上下])\))?|総合(?:戦|決勝)|準々決勝|準決勝|決勝|予選|本戦|個人戦/gu;
   function statsEvent({ event, paired }, playerGender) {
     const label = event.normalize("NFKC").replace(/\s+/gu, "");
     const withoutRankBracket = label.replace(STATS_RANK_BRACKET, "");
