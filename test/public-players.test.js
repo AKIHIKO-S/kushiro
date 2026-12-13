@@ -1,4 +1,4 @@
-// 選手DBの一般公開(/players)の回帰テスト。未成年を含む名簿を出すので、出す項目の限定を重点的に守らせる。
+// 選手名鑑の運営プレビューと、匿名アクセスを拒否する回帰テスト。
 //
 // 守らせる不変条件:
 //   ① 一覧は固定のページ分け(1ページ50人)。1回の要求で全員は返さない。全員をページでたどれる
@@ -8,8 +8,7 @@
 //   ⑤ pid は内部IDに戻せない不透明な値
 //   ⑥ HTTP: noindex(ヘッダー)、回数制限、申込集計モードでも読める
 //   ⑪ 名鑑(旧デザイン)用の項目: 男女・「あ行」の見出し・成績・並び(ふりがなの文字は出さない)
-//   ⑧ HTTP: 既定は非公開。未ログインには /api/pub/ が404、/players は名鑑(/viewer#search)へ転送、名鑑の画面は申込案内へ。
-//      ログイン中の運営は見られる。オーナーが切り替えると、申込集計モードでも名鑑だけが全員に見え(他のタブのAPIは閉じたまま)、記録が残る
+//   ⑧ HTTP: 旧公開フラグがあっても匿名は404。運営は見られ、オーナーの再公開は拒否して履歴を保持する。
 // 実行: NODE_OPTIONS='--require ./test/_setup.js' node --test test/public-players.test.js
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -20,6 +19,7 @@ const path = require("path");
 process.env.DB_PATH = path.join(require("os").tmpdir(), "ktta_pubpl_" + process.pid + ".db");
 process.env.KTTA_APP_MODE = "entry";
 process.env.ADMIN_KEY = "fixture-pubpl";
+process.env.OWNER_KEY = "fixture-pubpl-owner";
 process.env.PUBLIC_PLAYERS_MAX = "30";
 
 const db = require("../db");
@@ -343,58 +343,111 @@ const call = (app, method, url, headers, body) => new Promise((resolve) => {
   app(req, res); if (body != null) req.push(body); req.push(null);
 });
 
-// 回数制限(1分30回)は ⑥ が使い切るので、公開の入り切りを確かめる⑧を先に置く
-test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)・運営は確認できる・オーナーの切り替えと記録・戻せる", async () => {
-  db.kvSet("public_players_enabled", "");   // 既定=非公開に戻す
-  const { app } = require("../server");
-  const get = (p, headers) => call(app, "GET", p, headers);
-  const adm = { "X-Admin-Key": process.env.ADMIN_KEY };
+const session = (type) => ({
+  Cookie: "ktta_session=" + db.createAuthSession({ principal_type: type, principal_id: "fixture-" + type }).token,
+});
+const get = (p, headers) => call(require("../server").app, "GET", p, headers);
+
+test("⑧ HTTP: 旧公開フラグがオンでも名鑑は運営のみ。再公開は拒否して履歴を保持する", async () => {
+  const history = [{ enabled: true, by: "own01", at: "2026-12-02T00:00:00.000Z" }];
+  db.kvSet("public_players_enabled", "1");
+  db.kvSet("public_players_log", JSON.stringify(history));
+  const adm = session("admin");
+  const owner = session("owner");
   const pid = pp.listPlayers({}).items[0].pid;
-  // 非公開: 未ログインには、API を「無い」ものとして返す(URLを知っていても見られない)
+  const applicant = session("applicant");
   for (const p of ["/api/pub/players", "/api/pub/schools", "/api/pub/tournaments", "/api/pub/players/" + pid]) {
-    const r = await get(p);
-    assert.equal(r.status, 404, p + " は非公開の間は404");
-    assert.equal(r.headers["cache-control"], "no-store");
+    for (const auth of [undefined, applicant]) {
+      const r = await get(p + "?preview=1", auth);
+      assert.equal(r.status, 404, p);
+      assert.equal(r.headers["cache-control"], "no-store");
+    }
+    assert.equal((await get(p)).status, 404, p);
   }
+  assert.equal((await call(require("../server").app, "HEAD", "/api/pub/players")).status, 404);
   assert.equal(JSON.parse((await get("/api/pub/players")).text).error, "見つかりません", "選手の情報を一切含まない");
-  // 11/24の /players は、名鑑(/viewer の「選手データベース」)へ転送する。公開前の名鑑は「準備中」を出す
   for (const p of ["/players", "/players/", "/players/index.html", "/players/x"]) {
     const r = await get(p);
-    assert.equal(r.status, 302, p); assert.equal(r.headers.location, "/viewer#search");
+    assert.equal(r.status, 404, p);
+    assert.equal(r.headers["cache-control"], "no-store");
   }
-  // 申込集計モード: 公開前の /viewer は申込案内へ。運営は確認のため開ける
-  assert.equal((await get("/viewer")).status, 302); assert.equal((await get("/viewer")).headers.location, "/entry");
-  assert.equal((await get("/viewer", adm)).status, 200, "運営は公開前でも名鑑を確認できる");
-  // ログイン中の運営は、公開前でも API で確認できる(共有キャッシュには残さない)
+  assert.equal((await get("/players", adm)).headers.location, "/viewer#search");
+  for (const p of ["/viewer", "/viewer/", "/viewer/index.html"]) {
+    const r = await get(p);
+    assert.equal(r.status, 302, p);
+    assert.equal(r.headers.location, "/entry", p);
+    assert.equal((await get(p, adm)).status, 200, p);
+  }
+  assert.equal((await get("/viewer?preview=1")).headers.location, "/entry");
+  assert.equal((await get("/api/public/tournaments")).status, 404);
+  assert.equal((await get("/viewer/live")).headers.location, "/entry");
+  assert.equal((await get("/")).headers.location, "/entry");
   const pv = await get("/api/pub/players", adm);
   assert.equal(pv.status, 200); assert.equal(pv.headers["cache-control"], "private, no-store");
-  assert.equal(pv.headers["x-pub-preview"], "1", "確認用の帯を出す目印");
-  assert.equal((await get("/api/pub/players?preview=1",adm)).text,pv.text,
-    "公開前の運営に開く名鑑と一般公開プレビューの内容が一致する");
+  assert.equal(pv.headers["x-pub-preview"], "1");
+  assert.equal((await get("/api/pub/players?preview=1", owner)).text, pv.text);
+  assert.equal((await get("/api/players", adm)).status, 200, "管理用の選手DBを読める");
   assert.match(pv.headers["x-robots-tag"] || "", /noindex/);
-  // 切り替えは管理者以外には出来ない
-  const post = (body, headers) => call(app, "POST", "/api/owner/public-players", { "Content-Type": "application/json", Origin: "http://localhost", ...(headers || {}) }, JSON.stringify(body));
-  assert.ok([401, 403].includes((await post({ enabled: true })).status), "未ログインでは切り替えられない");
-  assert.ok([401, 403].includes((await get("/api/owner/public-players")).status), "状態も未ログインには見せない");
-  assert.equal((await get("/api/pub/players")).status, 404, "失敗した切り替えで公開されていない");
-  assert.equal((await post({ enabled: "yes" }, adm)).status, 400, "true/false 以外は受け付けない");
-  // 公開する: 全員が名鑑と API を見られる。noindex・公開項目はそのまま
-  const on = await post({ enabled: true, operator: "own01" }, adm);
-  assert.equal(on.status, 200);
-  const st = JSON.parse(on.text);
-  assert.equal(st.enabled, true); assert.ok(st.changed_at); assert.equal(st.changed_by, "own01"); assert.equal(st.history.length, 1);
-  const pub = await get("/api/pub/players");
-  assert.equal(pub.status, 200); assert.match(pub.headers["x-robots-tag"] || "", /noindex/); assert.equal(pub.headers["cache-control"], "no-store"); assert.equal(pub.headers["x-pub-preview"], undefined);
+  const post = (body, headers) => call(require("../server").app, "POST", "/api/owner/public-players",
+    { "Content-Type": "application/json", Origin: "http://localhost", ...headers }, JSON.stringify(body));
+  assert.equal((await get("/api/owner/public-players")).status, 401);
+  assert.equal((await post({ enabled: false }, adm)).status, 401);
+  assert.equal((await post({ enabled: "yes" }, owner)).status, 400);
+  assert.equal((await post({ enabled: true }, owner)).status, 403);
+  assert.equal(db.kvGet("public_players_enabled"), "1");
+  assert.deepEqual(JSON.parse(db.kvGet("public_players_log")), history);
+  const st = JSON.parse((await get("/api/owner/public-players", owner)).text);
+  assert.equal(st.enabled, false);
+  assert.deepEqual(st.history, history);
+  assert.equal(st.changed_by, "own01");
+
+  const result = await post({ enabled: false, operator: "own02" }, owner);
+  assert.equal(result.status, 200);
+  const off = JSON.parse(result.text);
+  assert.equal(off.enabled, false);
+  assert.equal(off.changed_by, "own02");
+  assert.equal(off.history.length, 2);
+  assert.deepEqual(off.history.slice(1), history);
+  assert.equal(db.kvGet("public_players_enabled"), "0");
+  assert.equal((await post({ enabled: true }, owner)).status, 403);
+  assert.equal(db.kvGet("public_players_enabled"), "0");
+  assert.equal((await get("/api/pub/players")).status, 404);
+  assert.equal((await get("/api/pub/players", adm)).status, 200);
+});
+
+test("大会運営モードは大会一覧・観戦・試合結果を公開し、選手名鑑は匿名404", async () => {
+  const mode = process.env.KTTA_APP_MODE;
+  db.kvSet("public_players_enabled", "1");
+  process.env.KTTA_APP_MODE = "full";
+  try {
+    assert.equal((await get("/viewer?preview=1")).status, 200);
+    assert.equal((await get("/viewer/live")).status, 200);
+    const tournaments = await get("/api/public/tournaments");
+    assert.equal(tournaments.status, 200);
+    assert.ok(JSON.parse(tournaments.text).some(t => t.id === T.id));
+    assert.equal((await get("/api/public/tournaments/" + T.id + "/live")).status, 200);
+    assert.equal((await get("/api/public/tournaments/" + T.id + "/matches")).status, 200);
+    assert.equal((await get("/api/pub/players")).status, 404);
+    assert.equal((await get("/players")).status, 404);
+  } finally {
+    process.env.KTTA_APP_MODE = mode;
+  }
+});
+
+test("運営プレビューに選手台帳と過去戦績の変更が反映される", async () => {
+  const { app } = require("../server");
+  const adm = session("admin");
+  const preview = (p) => get(p, adm);
   const syncing = db.createPlayer({name:"連動 検証",team:"旧検証クラブ"});
   const publicPath = "/api/pub/players/" + pp.pidOf(syncing.id);
-  assert.equal(JSON.parse((await get(publicPath)).text).team, "旧検証クラブ");
-  const edited = await call(app,"PUT","/api/players/"+syncing.id,{...adm,"Content-Type":"application/json"},
+  assert.equal(JSON.parse((await preview(publicPath)).text).team, "旧検証クラブ");
+  const edited = await call(app,"PUT","/api/players/"+syncing.id,{...adm,"Content-Type":"application/json",Origin:"http://localhost"},
     JSON.stringify({name:"連動 訂正",team:"新検証クラブ",branch:"検証支部",note:SECRET_NOTE,furigana:SECRET_KANA}));
   assert.equal(edited.status, 200);
-  const live = JSON.parse((await get("/api/pub/players?q="+encodeURIComponent("連動 訂正"))).text);
+  const live = JSON.parse((await preview("/api/pub/players?q="+encodeURIComponent("連動 訂正"))).text);
   assert.equal(live.total,1);
   assert.equal(live.items[0].team,"新検証クラブ");
-  const detail = await get(publicPath);
+  const detail = await preview(publicPath);
   assert.equal(detail.status,200);
   assert.equal(JSON.parse(detail.text).name,"連動 訂正");
   assert.ok(!detail.text.includes(SECRET_NOTE) && !detail.text.includes(SECRET_KANA));
@@ -407,9 +460,9 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
       winner_name,loser_name,winner_sets,loser_sets,public_player_history)
       VALUES('preview-history',?,?,'決勝','completed','historical_pdf',?,?,?, ?,3,2,0)`)
       .run(historyCup.id,EV,privatePlayer.id,A.id,privatePlayer.name,A.name);
-    assert.equal((await get(privatePath+"?preview=1")).status,404, "公開中も一般公開プレビューには認証が必要");
+    assert.equal((await get(privatePath+"?preview=1")).status,404, "運営プレビューには認証が必要");
     const profile = await get(privatePath+"?preview=1",adm);
-    assert.equal(profile.text,(await get(privatePath)).text,"公開ページとプレビューは同じ項目・戦績を返す");
+    assert.equal(profile.text,(await preview(privatePath)).text,"プレビュー指定の有無で項目・戦績は変わらない");
     assert.equal(profile.status,200);
     assert.equal(profile.headers["cache-control"],"private, no-store");
     assert.equal(profile.headers["x-pub-preview"],"1");
@@ -420,7 +473,7 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
     const byTournament = pp.listPlayers({tournament:"合成の非公開大会"});
     assert.ok(byTournament.items.some(p=>p.pid===pp.pidOf(privatePlayer.id)));
     assert.ok(!pp.listTournaments().items.some(t=>t.label.includes("合成の非公開大会")));
-    const corrected = await call(app,"PUT","/api/players/"+privatePlayer.id,{...adm,"Content-Type":"application/json"},
+    const corrected = await call(app,"PUT","/api/players/"+privatePlayer.id,{...adm,"Content-Type":"application/json",Origin:"http://localhost"},
       JSON.stringify({name:"連動 確認専用",team:"新検証クラブ"}));
     assert.equal(corrected.status,200);
     historySql.prepare("UPDATE matches SET loser_sets=1 WHERE id='preview-history'").run();
@@ -428,64 +481,47 @@ test("⑧ HTTP: 既定は非公開(未ログインは404・名鑑は準備中)�
     const previewList = JSON.parse((await get(q+"&preview=1",adm)).text);
     assert.equal(previewList.total,1);
     assert.equal(previewList.items[0].team,"新検証クラブ");
-    assert.deepEqual(previewList,JSON.parse((await get(q)).text));
-    assert.equal(JSON.parse((await get(privatePath)).text).tournaments[0].rows[0].score,"3-1");
+    assert.deepEqual(previewList,JSON.parse((await preview(q)).text));
+    assert.equal(JSON.parse((await preview(privatePath)).text).tournaments[0].rows[0].score,"3-1");
     assert.equal(db.getPlayer(privatePlayer.id).historical_roster_private,1);
     historySql.prepare("UPDATE matches SET review_state='recheck' WHERE id='preview-history'").run();
-    assert.equal((await get(privatePath)).status,404);
+    assert.equal((await preview(privatePath)).status,404);
     assert.equal((await get(privatePath+"?preview=1",adm)).status,404);
     assert.equal(pp.listPlayers({tournament:"合成の非公開大会"}).total,0);
     historySql.prepare("UPDATE matches SET result_source='historical_manual', review_state='confirmed', is_walkover=1 WHERE id='preview-history'").run();
     const walkover = pp.playerPage(pp.pidOf(privatePlayer.id)).tournaments[0].rows[0];
     assert.equal(walkover.result,"walkover_win");
     assert.equal(walkover.score,null);
-    // 取込や結果訂正と同じく別接続から更新する。公開の一覧・詳細が直前のキャッシュを使い続けないこと。
+    // 取込や結果訂正と同じく別接続から更新する。プレビューの一覧・詳細が直前のキャッシュを使い続けないこと。
     historySql.prepare(`INSERT INTO matches(id,tournament_id,event,round,status,result_source,winner_id,loser_id,
       winner_name,loser_name,winner_sets,loser_sets)
       VALUES('public-history-sync',?,?,'決勝','completed','historical_pdf',?,?,?, ?,3,0)`)
       .run(T.id,EV,syncing.id,A.id,"連動 訂正",A.name);
     const publicListPath="/api/pub/players?q="+encodeURIComponent("連動 訂正");
-    assert.equal(JSON.parse((await get(publicListPath)).text).items[0].wins,1);
-    assert.equal(JSON.parse((await get(publicPath)).text).tournaments[0].rows[0].score,"3-0");
+    assert.equal(JSON.parse((await preview(publicListPath)).text).items[0].wins,1);
+    assert.equal(JSON.parse((await preview(publicPath)).text).tournaments[0].rows[0].score,"3-0");
     historySql.prepare("UPDATE matches SET status='void' WHERE id='public-history-sync'").run();
-    assert.equal(JSON.parse((await get(publicListPath)).text).items[0].wins,0);
-    assert.deepEqual(JSON.parse((await get(publicPath)).text).tournaments,[]);
+    assert.equal(JSON.parse((await preview(publicListPath)).text).items[0].wins,0);
+    assert.deepEqual(JSON.parse((await preview(publicPath)).text).tournaments,[]);
   } finally { historySql.close(); }
   assert.equal(db.deletePlayer(syncing.id).ok,true);
-  assert.equal((await get(publicPath)).status,404);
-  const vw = await get("/viewer");
-  assert.equal(vw.status, 200, "公開中は、申込集計モードでも名鑑の画面が開く");
-  assert.ok(vw.text.includes("選手名鑑") && vw.text.includes("entry-only"), "名鑑の画面(申込集計モードでは選手データベースだけを出す)");
-  assert.equal((await get("/viewer/", {})).status, 200);
-  assert.equal((await get("/api/public/tournaments")).status, 404, "他のタブの API は、申込集計モードのまま閉じている");
-  assert.equal((await get("/api/public/players")).status, 404, "旧の選手名簿APIは閉じたまま");
-  assert.equal((await get("/viewer/live")).status, 302, "観戦ページは閉じたまま");
-  assert.equal((await get("/")).status, 302);
-  assert.ok(!JSON.stringify(JSON.parse((await get("/api/pub/players?page=1")).text)).includes(SECRET_KANA), "公開しても、ふりがな等は出ない");
-  // 非公開にもどす: 直ちに404、記録は2件
-  const off = JSON.parse((await post({ enabled: false, operator: "own02" }, adm)).text);
-  assert.equal(off.enabled, false); assert.equal(off.changed_by, "own02"); assert.equal(off.history.length, 2);
-  assert.equal(off.history[1].by, "own01", "前の切り替えの記録が残る");
-  assert.equal((await get("/api/pub/players")).status, 404);
-  assert.equal((await get("/viewer")).status, 302);
-  assert.equal(JSON.parse(db.kvGet("public_players_log")).length, 2);
+  assert.equal((await preview(publicPath)).status,404);
 });
 
 test("⑥ HTTP: noindex・申込集計モードで読める・回数制限・一括取得できない", async () => {
-  db.kvSet("public_players_enabled", "1");   // 公開した状態での挙動(既定は非公開。⑧で確かめる)
   const { app } = require("../server");
-  const get = (p) => call(app, "GET", p);
-  const list = await get("/api/pub/players");
+  const adm = session("admin");
+  const list = await get("/api/pub/players", adm);
   assert.equal(list.status, 200, "申込集計モードでも読める");
   assert.match(list.headers["x-robots-tag"] || "", /noindex/);
   const body = JSON.parse(list.text);
   assert.equal(body.items.length, 50);
-  assert.equal((await get("/api/pub/players/" + "f".repeat(20))).status, 404);
+  assert.equal((await get("/api/pub/players/" + "f".repeat(20), adm)).status, 404);
   assert.ok([401, 403].includes((await get("/api/players")).status), "管理用の選手API(氏名・ふりがな入り)は、認証なしでは読めない");
   assert.ok([401, 403].includes((await get("/api/players/" + "f".repeat(20))).status));
   assert.equal((await call(app, "POST", "/api/pub/players", { "Content-Type": "application/json" }, "{}")).status, 404, "読み取りだけ");
   let limited = 0;
-  for (let i = 0; i < 40; i++) if ((await get("/api/pub/schools")).status === 429) limited++;
+  for (let i = 0; i < 40; i++) if ((await get("/api/pub/schools", adm)).status === 429) limited++;
   assert.ok(limited > 0, "回数制限がかかる");
 });
 

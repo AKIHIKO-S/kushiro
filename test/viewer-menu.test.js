@@ -1,10 +1,11 @@
 // 閲覧画面のメニュー(2026-12-03 オーナー指示)の回帰テスト。
-// 大会進行・マイ番号・ランキング・観戦ビューの入口は出さず、コードは残し、開いた直後は選手名鑑。
+// 公開画面は大会一覧から開き、選手名鑑の入口は運営セッションでだけ表示する。
 // 実行: node --test test/viewer-menu.test.js
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 const html = fs.readFileSync(path.join(__dirname, "../public/viewer/index.html"), "utf8");
 
 test("大会進行・マイ番号・ランキング・観戦ビューの入口を隠す(class 1つで戻せる)", () => {
@@ -14,9 +15,74 @@ test("大会進行・マイ番号・ランキング・観戦ビューの入口�
   for (const id of ["tab-live", "tab-myportal", "tab-ranking"]) assert.ok(html.includes('id="' + id + '"'), "画面のコードは残す: " + id);
 });
 
-test("開いた直後は選手名鑑", () => {
-  assert.match(html, /<button class="tab active" data-tab="search">/);
-  assert.match(html, /<div class="tab-panel" id="tab-search">/);
+test("初期HTMLは大会一覧を選び、デスクトップ・モバイルとも選手DBのボタンを隠す", () => {
+  const directoryButtons = html.match(/<button[^>]+data-tab="search"[^>]*>/g);
+  assert.equal(directoryButtons?.length, 2);
+  for (const button of directoryButtons) assert.match(button, /\shidden>/);
+  assert.match(html, /<button class="tab active" data-tab="tournaments">/);
+  assert.match(html, /<div class="tab-panel" id="tab-tournaments">/);
+  assert.match(html, /<div class="tab-panel hidden" id="tab-search">/);
   assert.match(html, /<div class="tab-panel hidden" id="tab-live">/);
-  assert.match(html, /if \(!h\) return V\.showTab\("search", true\);/);
+});
+
+test("匿名の名鑑・選手詳細・ランキングの直リンクは大会一覧へ戻り、運営の直リンクは開く", () => {
+  const location = { hash: "" };
+  const history = { replaceState: (_state, _title, hash) => { location.hash = hash; } };
+  const searchInput = { value: "" };
+  const V = {
+    _navStack: [],
+    showTab: (name) => { V.activeTab = name; },
+    openPlayer: (id) => { V.openedPlayer = id; },
+  };
+  const context = { V, location, history, document: { getElementById: () => searchInput } };
+  const script = html.match(/const operatorTabs = [^\n]+/)[0];
+  const handler = html.match(/^ handleHash\(\) \{[\s\S]*?^ \},/m)[0];
+  const run = vm.runInNewContext(script + "\n({" + handler + "}).handleHash", context);
+
+  run();
+  assert.equal(V.activeTab, "tournaments");
+  for (const hash of ["#search", "#search/検証", "#player/fixture", "#ranking"]) {
+    location.hash = hash;
+    run();
+    assert.equal(V.activeTab, "tournaments");
+    assert.equal(location.hash, "#tournaments");
+  }
+  assert.equal(searchInput.value, "");
+  assert.equal(V.openedPlayer, undefined);
+
+  V.canViewDirectory = true;
+  location.hash = "#search/検証";
+  run();
+  assert.equal(V.activeTab, "search");
+  assert.equal(searchInput.value, "検証");
+  location.hash = "#player/fixture";
+  run();
+  assert.equal(V.openedPlayer, "fixture");
+});
+
+test("オーナー設定は名鑑のプレビューと公開履歴だけを提供する", () => {
+  const admin = fs.readFileSync(path.join(__dirname, "../public/admin/admin-app.js"), "utf8");
+  const panel = admin.slice(admin.indexOf(" async openPublicPlayersPanel()"), admin.indexOf(" async openOwnerPanel()"));
+  assert.match(panel, /ownerFetch\("\/api\/owner\/public-players"\)/);
+  assert.match(panel, /window\.open\("\/viewer#search"/);
+  assert.match(panel, /st\.history\.map/);
+  assert.doesNotMatch(panel, /method:\s*"POST"|一般公開する/);
+});
+
+test("公開観戦のダブルスは選手IDがあっても氏名と枠番号だけを表示する", () => {
+  const live = fs.readFileSync(path.join(__dirname, "../public/viewer/live/index.html"), "utf8");
+  const methods = ["sideMembers", "playerNameNodes"].map(name =>
+    live.match(new RegExp(`^  ${name}\\([^\n]+\\n[\\s\\S]*?^  \\},`, "m"))[0]);
+  const context = {
+    document: { createTextNode: (value) => value },
+    h: (tag, _attrs, label) => ({ tag, label }),
+  };
+  context.LV = vm.runInNewContext("({" + methods.join("\n") + "})", context);
+  const nodes = context.LV.playerNameNodes({
+    player1_id: "123456", player1_main_name: "架空 一",
+    player1_partner_id: "654321", player1_partner_name: "架空 二",
+  }, 1, 15);
+  assert.deepStrictEqual(Array.from(nodes), [
+    { tag: "span", label: "#15" }, "架空 一", { tag: "span", label: "・" }, "架空 二",
+  ]);
 });

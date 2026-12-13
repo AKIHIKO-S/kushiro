@@ -1408,15 +1408,17 @@ body{ background:#fbfaf7; }
  .pm-row.wo .pm-result{ background:transparent; color:var(--sub); }
  .pm-row.wo .pm-opp-name{ color:var(--sub); }
 
-/* 選手名鑑(2026-12-02): 申込集計モードでは「選手データベース」だけを出す / 公開前の確認帯 / もっと見る / 選手ページ */
+/* 申込集計モードの運営プレビューでは選手名鑑だけを表示する。 */
 body.entry-only .tab:not([data-tab="search"]), body.entry-only #vBnavMore, body.entry-only #vBurger, body.entry-only #vBnav { display:none !important; }
 body.entry-only { padding-bottom: 0 !important; }
+.tab[data-tab="search"][hidden] { display:none !important; }
 
 /* メニューを絞る(2026-12-03 オーナー指示): 大会進行・マイ番号・ランキング・観戦ビューの入口を出さない。
    画面とコードは残してある。戻すときは <body> の class="menu-lite" を外す(URL・#ハッシュで直接開くのは今も可)。 */
 body.menu-lite .tab[data-tab="live"], body.menu-lite .tab[data-tab="myportal"], body.menu-lite .tab[data-tab="ranking"],
 body.menu-lite .tab[href^="/viewer/live"], body.menu-lite .st-more[href="#ranking"] { display:none !important; }
-body.menu-lite .v-bnav { grid-template-columns:repeat(3,1fr); }
+body.menu-lite .v-bnav { grid-template-columns:repeat(2,1fr); }
+body.menu-lite.directory-access .v-bnav { grid-template-columns:repeat(3,1fr); }
 /* メニューのシートで、選択中の行が薄い地に白文字になって読めなかったのを直す */
 body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important; }
 .pdb-preview p { margin:0; }
@@ -1508,10 +1510,10 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
  <div class="tabs-in" id="tabsIn">
  <button class="tab" data-tab="live">大会進行</button>
  <button class="tab" data-tab="myportal">マイ番号</button>
- <button class="tab active" data-tab="search">選手データベース</button>
+ <button class="tab" data-tab="search" hidden>選手データベース</button>
  <button class="tab" data-tab="ranking">ランキング</button>
  <button class="tab" data-tab="stats">統計</button>
- <button class="tab" data-tab="tournaments">大会一覧</button>
+ <button class="tab active" data-tab="tournaments">大会一覧</button>
  <button class="tab" data-tab="coach">監督・顧問</button>
  <a class="tab" href="/viewer/live/" style="text-decoration:none;color:inherit;border-left:1px solid var(--border);margin-left:8px;padding-left:14px">観戦ビュー (大画面)</a>
  </div>
@@ -1542,7 +1544,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 <div class="container" style="padding-top:16px; padding-bottom:40px">
 
  <!-- 大会一覧 -->
- <div class="tab-panel hidden" id="tab-tournaments">
+ <div class="tab-panel" id="tab-tournaments">
  <div id="tournamentList"></div>
  </div>
 
@@ -1557,7 +1559,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
  </div>
 
  <!-- 選手データベース (検索のみ) -->
- <div class="tab-panel" id="tab-search">
+ <div class="tab-panel hidden" id="tab-search">
  <div class="pdb-masthead">
    <div class="k">KUSHIRO TABLE TENNIS · 選手名鑑</div>
    <h2><span class="crane"></span>選手名鑑</h2>
@@ -1629,9 +1631,9 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg><span>進行</span></button>
  <button class="tab v-bnav-btn" data-tab="myportal" aria-label="マイ番号">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 7 20M17 4l-2 16M5 9h15M4 15h15"/></svg><span>マイ番号</span></button>
- <button class="tab v-bnav-btn active" data-tab="search" aria-label="選手">
+ <button class="tab v-bnav-btn" data-tab="search" aria-label="選手" hidden>
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg><span>選手</span></button>
- <button class="tab v-bnav-btn" data-tab="tournaments" aria-label="大会">
+ <button class="tab v-bnav-btn active" data-tab="tournaments" aria-label="大会">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v5a4 4 0 0 1-8 0V4zM8 5H5v1a3 3 0 0 0 3 3M16 5h3v1a3 3 0 0 0-3 3M10 20h4M12 13v4"/></svg><span>大会</span></button>
  <button class="v-bnav-btn v-bnav-more" id="vBnavMore" aria-label="メニュー" aria-expanded="false">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>メニュー</span></button>
@@ -1641,6 +1643,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 <script src="/shared/bracket-layout.js"></script>
 <script>
 const { h, esc, api, toast, ratingBadge, fmtDate, fmtDateShort, createPoller, clear } = TT;
+const operatorTabs = new Set(["search", "player", "ranking"]);
 
 // ─── ビューアーアプリ ────────────────────────────────
 const V = {
@@ -1656,13 +1659,17 @@ const V = {
  },
 
  async init() {
- V.directoryPreview = new URLSearchParams(location.search).get("preview") === "1";
- // 申込集計モードでは、「選手データベース」のタブだけを出す(2026-12-02)。他のタブの API は閉じているので、呼ばない
- try {
-   const m = await (await fetch("/api/app-mode", { credentials: "same-origin" })).json();
-   V.entryOnly = !!(m && m.mode === "entry");
- } catch (e) { V.entryOnly = false; }
+ const [mode, session] = await Promise.all([
+   api.get("/api/app-mode").catch(() => null),
+   api.get("/api/auth/session").catch(() => null),
+ ]);
+ V.canViewDirectory = session?.authenticated === true && ["admin", "owner"].includes(session.principal_type);
+ V.entryOnly = mode?.mode === "entry";
  if (V.entryOnly) document.body.classList.add("entry-only");
+ if (V.canViewDirectory) {
+   document.body.classList.add("directory-access");
+   document.querySelectorAll('.tab[data-tab="search"]').forEach(t => { t.hidden = false; });
+ }
  // タブクリック
  document.querySelectorAll(".tab").forEach(t => {
  t.addEventListener("click", () => V.showTab(t.dataset.tab));
@@ -1706,7 +1713,7 @@ const V = {
  try {
    const _sp = new URLSearchParams(location.search);
    const _q = (_sp.get("q") || _sp.get("search") || _sp.get("s") || "").trim();
-   if (_q) {
+   if (V.canViewDirectory && _q) {
      const _si = document.getElementById("searchInput");
      if (_si) _si.value = _q;
      V.showTab("search", true);
@@ -1714,10 +1721,10 @@ const V = {
  } catch (e) {}
  window.addEventListener("hashchange", () => V.handleHash());
  const refreshDirectory = () => {
-   if (document.hidden) return;
+   if (!V.canViewDirectory || document.hidden) return;
    const [tab, pid] = location.hash.slice(1).split("/");
    if (tab === "player" && pid) V.openPlayer(pid, false);
-   else if (!tab || tab === "search") V.doSearch();
+   else if (V.activeTab === "search") V.doSearch();
  };
  document.addEventListener("visibilitychange", refreshDirectory);
  window.addEventListener("pageshow", e => { if (e.persisted) refreshDirectory(); });
@@ -1732,7 +1739,11 @@ const V = {
  },
 
  handleHash() {
- const h = location.hash.slice(1);
+ let h = location.hash.slice(1);
+ if (!V.canViewDirectory && operatorTabs.has(h.split("/")[0])) {
+   h = "tournaments";
+   history.replaceState(null, "", "#tournaments");
+ }
  // 直前のページをスタックに記録 (戻る操作で確実に直近ページへ戻すため)
  if (V._lastHash !== undefined && V._lastHash !== h && !V._navBack) {
    V._navStack.push(V._lastHash);
@@ -1740,7 +1751,7 @@ const V = {
  }
  V._lastHash = h;
  V._navBack = false;
- if (!h) return V.showTab("search", true);   // 既定の画面は選手名鑑
+ if (!h) return V.showTab(V.canViewDirectory ? "search" : "tournaments", true);
  const [type, id] = h.split("/");
  if (V.entryOnly && type !== "search" && type !== "player") return V.showTab("search", true);
  if (type === "tournament" && id) V.openTournament(id, false);
@@ -1757,7 +1768,8 @@ const V = {
 
  // skipHash=true: ハッシュを更新しない (hashchange からの呼び出し時)
  showTab(name, skipHash) {
- if (V.entryOnly && name !== "search") name = "search";
+ if (V.entryOnly && V.canViewDirectory) name = "search";
+ if (!V.canViewDirectory && operatorTabs.has(name)) name = "tournaments";
  V.activeTab = name;
  document.getElementById("tabsIn")?.classList.remove("open"); // 選択でメニューを閉じる
  document.body.classList.remove("v-menu-open");               // 下部ナビのメニューシートも閉じる
@@ -1795,7 +1807,7 @@ const V = {
    V._navBack = true;                  // 戻り操作はスタックに積まない
    const prev = V._navStack.pop();
    location.hash = prev || "";         // hashchange → 直前のページを復元
-   if (!prev) V.showTab("search", true);
+   if (!prev) V.showTab(V.canViewDirectory ? "search" : "tournaments", true);
    return;
  }
  if (history.length > 1) history.back();
@@ -2036,7 +2048,7 @@ const V = {
 
  // 大会結果: 横並び「○勝者 — スコア — 敗者×」(どっちが勝ったか明快)
  renderMatchResultRow(m) {
- const nameEl = (id, name) => id
+ const nameEl = (id, name) => V.canViewDirectory && id
    ? h("a", { href: "#player/" + id,
        onClick: (e) => { e.preventDefault(); e.stopPropagation(); V.openPlayer(id); } }, name || "?")
    : h("span", {}, name || "?");
@@ -2477,7 +2489,7 @@ const V = {
  const out = [];
  members.forEach((mem, i) => {
    if (i > 0) out.push(h("span", { style: { color: "var(--sub)", margin: "0 3px" } }, "・"));
-   out.push(mem.id
+   out.push(V.canViewDirectory && mem.id
      ? h("a", { href: "#player/" + mem.id, style: { color: "inherit",
          textDecorationLine: "underline", textDecorationStyle: "dotted", textUnderlineOffset: "2px" },
          onClick: (e) => { e.preventDefault(); e.stopPropagation(); V.openPlayer(mem.id); } }, mem.name || "?")
@@ -2597,6 +2609,7 @@ const V = {
  },
 
  async doSearch(more) {
+ if (!V.canViewDirectory) return;
  const params = V.searchParams();
  const sig = JSON.stringify(params);
  const pub = V.pub = V.pub || { page: 0, pages: 0, seq: 0 };
@@ -2638,10 +2651,9 @@ const V = {
  else V.doSearch();
  },
 
- // 公開API(/api/pub/)の読み取り。運営が確認用に見ているとき(X-Pub-Preview)も受け取る
+ // 名鑑プレビューAPIの読み取り。
  async _pubGet(path, params) {
  const query = new URLSearchParams(params);
- if (V.directoryPreview) query.set("preview", "1");
  try {
    const r = await fetch("/api/pub/" + path + (query.size ? "?" + query : ""), { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
    let j = null; try { j = await r.json(); } catch (e) {}
@@ -2675,7 +2687,7 @@ const V = {
 
  directoryPreviewNotice() {
  return h("div", {className:"pdb-preview"},
-   h("p", {}, "一般公開プレビューです。公開時と同じ選手情報と戦績を表示しています。"));
+   h("p", {}, "運営プレビューです。ログインした運営だけが閲覧できます。"));
  },
 
  renderPlayerList() {
@@ -2690,10 +2702,7 @@ const V = {
  document.getElementById("playerInitials").hidden = pub.error === "closed" || textSearch;
  const note = (text) => { list.style.display = "grid"; list.appendChild(h("div", { className: "empty-state", style: { gridColumn: "1/-1" } }, text)); };
  if (pub.error && !players.length) {
-   // 公開前(404)は「準備中」。選手の情報は一切出さない
-   if (pub.error === "closed") return note(V.directoryPreview
-     ? "一般公開プレビューを見るには、管理画面にログインしてください。"
-     : "選手データベースは準備中です。公開までしばらくお待ちください。");
+   if (pub.error === "closed") return note("選手名鑑を見るには、管理画面にログインしてください。");
    if (pub.error === "busy") return note("アクセスが多すぎます。少し待ってから、もう一度お試しください。");
    return note("読み込めませんでした。電波の良い場所で、もう一度お試しください。");
  }
@@ -2723,7 +2732,7 @@ const V = {
  ? h("span", { className: "v" }, String(winRate), h("span", { className: "pct-sign" }, "%"))
  : h("span", { className: "v none" }, "記録なし");
  const statsEl = noRecord
- ? h("div", { className: "vp-norec" }, V.directoryPreview ? "登録された試合記録はありません" : "公開されている試合記録はありません")
+ ? h("div", { className: "vp-norec" }, "登録された試合記録はありません")
  : h("div", { className: "vp-stats" },
  h("div", { className: "vp-stat" }, h("span", { className: "v" }, String(app)), h("span", { className: "k" }, "出場")),
  h("div", { className: "vp-stat" }, h("span", { className: "v" }, String(wins)), h("span", { className: "k" }, "勝")),
@@ -2820,6 +2829,7 @@ const V = {
 
  // ─── 選手プロフィール ────────────────────────────────
  async openPlayer(pid, updateHash = true) {
+ if (!V.canViewDirectory) return V.showTab("tournaments");
  // 選手ページ。データ元は /api/pub/players/:pid(氏名・所属・支部・区分・成績・勝敗履歴だけ。ふりがな・連絡先・内部IDは出さない)
  if (updateHash) location.hash = "player/" + pid;
  const requestedHash = location.hash;
@@ -2835,7 +2845,6 @@ const V = {
        if (V.pub) { V.pub.seq++; V.pub.loaded = false; }
        clear(document.getElementById("playerDetail"));
        V.showTab("search");
-       if (!V.directoryPreview) toast("選手が見つかりません", "err");
        return;
      }
      toast(r.status === 429 ? "アクセスが多すぎます。少し待ってください" : "読み込めませんでした", "err");
@@ -3308,7 +3317,7 @@ const V = {
      api.get("/api/public/stats/breakdowns").catch(() => ({})),
    ]);
    // 勝利数 上位は選手データ(勝利数順)から取る(stats.topPlayers は大会成績ベースで match_wins を持たないため)。
-   if (!V._rankPlayers) { try { V._rankPlayers = await api.get("/api/public/players?sort=wins") || []; } catch (e) {} }
+   if (V.canViewDirectory && !V._rankPlayers) { try { V._rankPlayers = await api.get("/api/public/players?sort=wins") || []; } catch (e) {} }
  } catch (e) { clear(main); main.appendChild(h("div", { className: "empty-state" }, "統計を取得できませんでした。時間をおいて再度お試しください。")); return; }
  stats = stats || {}; avg = avg || {}; bd = bd || {};
  clear(main);
@@ -3552,6 +3561,10 @@ const MS = {
  ),
  ));
  const tbody = h("tbody", {});
+ const resultName = (id, name) => V.canViewDirectory && id
+   ? h("a", { href: "#player/" + id, style: { color: "inherit" },
+       onClick: (e) => { e.preventDefault(); e.stopPropagation(); V.openPlayer(id); } }, name)
+   : h("span", {}, name);
  data.matches.forEach(m => {
  const _p2Won = m.winner_name && m.winner_name === m.player2_name && m.winner_name !== m.player1_name;   // 勝者先頭に揃える(#セット逆順・同名は反転しない)
  const setsStr = (m.sets || []).map(s =>
@@ -3566,19 +3579,11 @@ const MS = {
  h("div", {}, m.event),
  h("div", { style: { opacity: .7 } }, m.round)),
  h("td", { className: "ms-winner" },
- h("a", {
- href: m.winner_id ? "#player/" + m.winner_id : "#",
- onClick: (e) => { if (m.winner_id) { e.preventDefault(); e.stopPropagation(); V.openPlayer(m.winner_id); } else { e.stopPropagation(); } },
- style: { color: "inherit" }
- }, "" + m.winner_name),
+ resultName(m.winner_id, m.winner_name),
  m.winner_team ? h("div", { className: "text-xs text-sub" }, m.winner_team) : null),
  h("td", { className: "ms-score text-center" }, TT.fmtScore(m.winner_sets, m.loser_sets)),
  h("td", { className: "ms-loser" },
- h("a", {
- href: m.loser_id ? "#player/" + m.loser_id : "#",
- onClick: (e) => { if (m.loser_id) { e.preventDefault(); e.stopPropagation(); V.openPlayer(m.loser_id); } else { e.stopPropagation(); } },
- style: { color: "inherit" }
- }, m.loser_name),
+ resultName(m.loser_id, m.loser_name),
  m.loser_team ? h("div", { className: "text-xs text-sub" }, m.loser_team) : null),
  h("td", { className: "ms-sets" }, setsStr),
  );
@@ -3765,7 +3770,7 @@ const CO = {
  }
  if (CO.coach.team && !players.length) myCard.appendChild(h("div", { className: "empty-state", style: { padding: "14px" } }, "まだ登録がありません。上の検索から追加してください。"));
  players.forEach(p => myCard.appendChild(h("div", { className: "flex", style: { justifyContent: "space-between", alignItems: "center", padding: "8px", borderBottom: "1px solid var(--border)" } },
- h("div", {}, h("a", { href: "#player/" + p.id, style: { fontWeight: 700, color: "inherit" }, onClick: (e) => { e.preventDefault(); V.openPlayer(p.id); } }, p.name),
+ h("div", {}, h("strong", {}, p.name),
  p.team ? h("span", { className: "text-xs text-sub" }, " " + p.team) : "", p.furigana ? h("span", { className: "text-xs text-sub" }, " (" + p.furigana + ")") : ""),
  h("div", { className: "flex gap-2" },
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => CO._openRequest(p) }, "修正/削除を申請"),
@@ -3888,7 +3893,7 @@ const CO = {
  if (it.event) sub.push(it.event);
  return h("div", { className: "flex", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "8px 6px", borderBottom: "1px solid var(--border)" } },
  h("div", { style: { minWidth: 0 } },
- h("a", { href: "#player/" + it.id, style: { fontWeight: 700, color: "inherit" }, onClick: (e) => { e.preventDefault(); V.openPlayer(it.id); } }, it.name),
+ h("strong", {}, it.name),
  it.team ? h("span", { className: "text-xs text-sub" }, " " + it.team) : "",
  sub.length ? h("div", { className: "text-xs text-sub" }, sub.join(" ・ ")) : null),
  h("span", { style: CO._statusStyle(it.status) }, it.label));
@@ -4288,7 +4293,7 @@ const L = {
    const nameEls = [];
    L.sideMembers(m, side).forEach((mem, k) => {
      if (k > 0) nameEls.push(h("span", { style: { color: "var(--sub)", margin: "0 2px" } }, "/"));
-     nameEls.push(mem.id
+     nameEls.push(V.canViewDirectory && mem.id
        ? h("a", { href: "#player/" + mem.id, style: { color: "inherit",
            textDecorationLine: "underline", textDecorationStyle: "dotted", textUnderlineOffset: "2px" },
            onClick: (e) => { e.preventDefault(); e.stopPropagation(); V.openPlayer(mem.id); } }, mem.name || "?")
@@ -4444,6 +4449,7 @@ const L = {
  // 試合詳細フッター: シングルス/ダブルス両名の「選手DB ▸」ボタン行 (#260)
  // タップで選手個人DB(戦績・入賞歴つき)へ。admin の _playerDbLinks と同一トンマナ。
  playerDbFoot(...groups) {
+   if (!V.canViewDirectory) return null;
    const seen = new Set();
    const btns = [];
    groups.forEach(g => (g || []).forEach(mem => {
@@ -4467,7 +4473,7 @@ const L = {
  const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
  const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
  // 選手名そのものをタップで個人DBへ (シングルス/ダブルス両名・#選手名クリック)
- const nameLink = (mem) => mem.id
+ const nameLink = (mem) => V.canViewDirectory && mem.id
    ? h("a", { href: "#player/" + mem.id,
        style: { color: "inherit", textDecorationLine: "underline", textDecorationStyle: "dotted", cursor: "pointer" },
        onClick: (e) => { e.preventDefault(); document.querySelector(".modal-bg")?.remove(); V.openPlayer(mem.id); } }, mem.name)

@@ -422,10 +422,9 @@
     const go = (tab) => () => { leaveTo(tab); };
     const item = (title, note, fn) => h("button", { class: "ed-more__row", type: "button", onclick: fn }, h("b", {}, title), h("span", {}, note));
     const s = app().session;
-    // 選手DBの公開ページ。公開前は、ログイン中の運営だけが開ける(確認用)。一般公開の切り替えはオーナーだけ
     const pubItems = [item("観戦トライアル", "プレゼン専用の管理者画面・観戦者画面", go("spectator-trial")),
-      item("選手DB(公開ページの確認)", "選手の成績ページを、見る側の画面で確かめる(公開前はログイン中の運営だけが見られます)", () => window.open("/viewer#search", "_blank", "noopener"))]
-      .concat(s && s.owner ? [item("選手DBの一般公開", "公開する・非公開にもどす(オーナーのみ・押す前に確認が出ます)", () => app().openPublicPlayersPanel())] : []);
+      item("選手名鑑の運営プレビュー", "運営アカウントで選手の戦績を確認する", () => window.open("/viewer#search", "_blank", "noopener"))]
+      .concat(s && s.owner ? [item("選手名鑑の公開履歴", "過去の公開・停止履歴を確認する", () => app().openPublicPlayersPanel())] : []);
     // 管理設定(メール送信のテスト・公開URL・ロゴ・印鑑)。オーナーだけに出す
     const setItems = s && s.owner ? [item("管理設定", "メール送信のテスト・公開URL・ロゴ・印鑑", () => app().openSettings())] : [];
     const items = isFull()

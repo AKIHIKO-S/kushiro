@@ -869,9 +869,11 @@ app.use((req, res, next) => {
     return res.status(404).json({ error: "この機能は、申込集計モードの間は使えません", app_mode: "entry" });
   }
   if ((req.method === "GET" || req.method === "HEAD") && appMode.isHiddenPageInEntryMode(req.path)) {
-    // 選手名鑑(2026-12-02 オーナー指示): 選手DBの公開スイッチがオンのとき(運営は確認用にオフでも)だけ、/viewer のページを通す。
-    // 画面は申込集計モードを見て「選手データベース」のタブだけを出す。他のタブの API は、この許可リストで閉じたまま。
-    if (/^\/viewer\/?(index\.html)?$/i.test(req.path) && (pubPlayersEnabled() || isAdminAuthed(req))) return next();
+    // 申込集計モードで閲覧画面を開くのは、選手名鑑を確認する運営だけ。
+    if (/^\/viewer\/?(index\.html)?$/i.test(req.path)) {
+      if (sessionHas(req, "admin", "owner")) return next();
+      res.setHeader("Cache-Control", "no-store");
+    }
     return res.redirect(302, ENTRY_LANDING);
   }
   next();
@@ -1345,52 +1347,42 @@ app.get("/robots.txt", (req, res) => {
   res.type("text/plain").send("User-agent: *\nDisallow: /\n");
 });
 
-// ═══ 選手DBの一般公開 /players (2026-11-24 オーナー決定) ═══
+// ═══ 選手名鑑の運営プレビュー ═══
 // 出す項目は lib/public-players.js が決める(氏名・所属・支部・区分・年度別成績・勝敗履歴だけ)。
 // 検索エンジンには出さない(X-Robots-Tag・メタタグ・robots.txt)。回数制限つき・1回の要求で全員は返さない(1ページ固定人数)。
 const playerDirectory = require("./lib/public-players");
 const publicPlayers = playerDirectory.create(db, { isPublicTournament });
 const pubRateLimit = rateLimit({ windowMs: 60000, max: parseInt(process.env.PUBLIC_PLAYERS_MAX) || 180,
   message: "アクセスが多すぎます。少し待ってからもう一度お試しください。" });
-// 一般公開の入り切り(2026-11-24 オーナー指示)。既定は非公開。非公開の間は、ログイン中の運営だけが見られる。
-// 押した人と日時は app_kv に残す(直近20件)。戻せる(「非公開にもどす」)。
+// 過去の公開設定と履歴は app_kv に保持する。公開判定には旧フラグを使わない。
 const PUB_PLAYERS_KEY = "public_players_enabled", PUB_PLAYERS_LOG_KEY = "public_players_log";
-function pubPlayersEnabled() { try { return db.kvGet(PUB_PLAYERS_KEY) === "1"; } catch { return false; } }
 function pubPlayersLog() { try { const v = JSON.parse(db.kvGet(PUB_PLAYERS_LOG_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } }
 function pubPlayersStatus() {
   const log = pubPlayersLog(), last = log[0] || null;
-  return { enabled: pubPlayersEnabled(), changed_at: last ? last.at : null, changed_by: last ? last.by : null, history: log.slice(0, 10) };
+  return { enabled: false, changed_at: last ? last.at : null, changed_by: last ? last.by : null, history: log.slice(0, 10) };
 }
-// 公開前は 404(ログインしていない人には、ページがあることも分からない)。ログイン中の運営は確認のため通す。
 function pubGate(req, res, next) {
   res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
-  const adminPreview = req.query.preview === "1";
-  if (!adminPreview && pubPlayersEnabled()) return next();
-  if (isAdminAuthed(req)) {
-    req.pubPreview = true;
-    return next();
-  }
+  if (sessionHas(req, "admin", "owner")) return next();
   res.setHeader("Cache-Control", "no-store");
-  if (req.path.startsWith("/api/")) return res.status(404).json({ error: "見つかりません" });
-  return res.status(404).type("text/plain; charset=utf-8").send("Not Found");
+  return res.status(404).json({ error: "見つかりません" });
 }
 function pubHeaders(req, res, next) {
-  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
-  // 名鑑の最新情報と公開状態を毎回サーバーで確認する。
-  res.setHeader("Cache-Control", req.pubPreview ? "private, no-store" : "no-store");
-  if (req.pubPreview) res.setHeader("X-Pub-Preview", "1");   // ページ側で「非公開(確認用)」の帯を出す
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Pub-Preview", "1");
   next();
 }
 app.get("/api/owner/public-players", requireOwner, (req, res) => res.json(pubPlayersStatus()));
 app.post("/api/owner/public-players", requireSameOrigin, requireOwner, (req, res) => {
   const want = req.body && req.body.enabled;
   if (want !== true && want !== false) return res.status(400).json({ error: "enabled に true か false を指定してください" });
+  if (want) return res.status(403).json({ error: "選手名鑑の一般公開は停止しています" });
   const by = ownerAuditCode(req) || "(担当コード未設定)";
   const log = pubPlayersLog();
-  log.unshift({ enabled: want, by, at: new Date().toISOString() });
+  log.unshift({ enabled: false, by, at: new Date().toISOString() });
   db.kvSet(PUB_PLAYERS_LOG_KEY, JSON.stringify(log.slice(0, 20)));
-  db.kvSet(PUB_PLAYERS_KEY, want ? "1" : "0");
-  auditOwner(req, want ? "選手DBを一般公開" : "選手DBの一般公開をやめる");
+  db.kvSet(PUB_PLAYERS_KEY, "0");
+  auditOwner(req, "選手DBの一般公開をやめる");
   res.json(pubPlayersStatus());
 });
 app.get("/api/pub/players", pubGate, pubRateLimit, pubHeaders, (req, res) => res.json(publicPlayers.listPlayers(req.query)));
@@ -1401,11 +1393,12 @@ app.get("/api/pub/players/:pid", pubGate, pubRateLimit, pubHeaders, (req, res) =
   if (!r) return res.status(404).json({ error: "選手が見つかりません" });
   res.json(r);
 });
-// 11/24の /players の画面は、旧デザインの選手名鑑(/viewer の「選手データベース」)に統合した(2026-12-02 オーナー指示)。
-// 昔のURLで来た人は名鑑へ。公開前は、名鑑の画面が「準備中」を出す(選手の情報は出さない)。
+// 運営が保存した旧URLは名鑑プレビューに引き継ぐ。
 app.get(["/players", "/players/", "/players/index.html", "/players/*"], (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
-  res.redirect(302, "/viewer#search");
+  res.setHeader("Cache-Control", "no-store");
+  if (sessionHas(req, "admin", "owner")) return res.redirect(302, "/viewer#search");
+  return res.status(404).type("text/plain").send("Not Found");
 });
 
 // ═══ 公開API（閲覧画面用・認証なし） ═══════════════════
@@ -1481,10 +1474,9 @@ app.get("/api/public/tournaments/:id/matches", requirePublicTournament, (req, re
     return o;
   }));
 });
-// 件数は誰にでも返す。選手名・所属・選手IDを含む上位一覧は、選手DBの公開スイッチがオンのときと、ログイン中の運営にだけ返す。
-// 非公開に戻したあとに古い一覧が残らないよう、キャッシュには置かせない。
+// 件数は誰にでも返す。選手名・所属・選手IDを含む上位一覧はログイン中の運営にだけ返す。
 function sendStats(req, res) {
-  const stats = db.getStats({ includeRankings: pubPlayersEnabled() || isAdminAuthed(req) });
+  const stats = db.getStats({ includeRankings: sessionHas(req, "admin", "owner") });
   res.setHeader("Cache-Control", "no-store");
   res.json(stats);
 }

@@ -436,10 +436,6 @@
     text-shadow: 0 1px 2px rgba(0,0,0,.15);
   }
   .lv-court.empty .lv-court-p { text-shadow: none; color: var(--lv-disabled); }
-  /* 選手名→個人DBリンク (#266) */
-  .lv-name-link { color: inherit; text-decoration: underline; text-decoration-style: dotted;
-    text-underline-offset: 2px; cursor: pointer; }
-  .lv-name-link:hover { opacity: .82; }
   .lv-name-sep { opacity: .6; margin: 0 3px; font-weight: 700; }
 
   .lv-court-team {
@@ -1567,35 +1563,27 @@ const LV = {
 
   // 進行中ロー用 選手名 (番号付き) - 左右用
 
-  // ── 選手DB(閲覧)へのリンク (#266) ──
-  // 観戦ビューは /viewer/live/ なので、選手個人ページ(/viewer/ 側)へ遷移する。
-  playerHref(id) { return "/viewer/#player/" + encodeURIComponent(id); },
-  // 1サイドのメンバー (ダブルスは主+ペアの2名)。{id,name} の配列。
+  // ダブルスは主選手とペアの順に表示する。
   sideMembers(m, side) {
-    const pid = side === 1 ? m.player1_id : m.player2_id;
     const combined = side === 1 ? m.player1_name : m.player2_name;
     const main = side === 1 ? m.player1_main_name : m.player2_main_name;
     const ppid = side === 1 ? m.player1_partner_id : m.player2_partner_id;
     const pname = side === 1 ? m.player1_partner_name : m.player2_partner_name;
     const first = (main && String(main).trim())
       || String(combined || "").split(" / ")[0].trim() || combined || "選手";
-    const list = [{ id: pid || null, name: first }];
+    const list = [first];
     if (ppid || (pname && String(pname).trim())) {
-      list.push({ id: ppid || null, name: (pname && String(pname).trim()) || "ペア" });
+      list.push((pname && String(pname).trim()) || "ペア");
     }
     return list;
   },
-  // 選手名ノード配列 (個人DBリンク付き・ダブルスは両名)。num は先頭にのみ付与。
-  // 親要素クリック(詳細モーダル)と競合しないよう stopPropagation する。
+  // 公開観戦画面では出場枠番号と選手名を表示する。
   playerNameNodes(m, side, num) {
     const out = [];
     if (num && num > 0) out.push(h("span", { className: "lv-pnum" }, "#" + num));
-    LV.sideMembers(m, side).forEach((mem, i) => {
+    LV.sideMembers(m, side).forEach((name, i) => {
       if (i > 0) out.push(h("span", { className: "lv-name-sep" }, "・"));
-      out.push(mem.id
-        ? h("a", { className: "lv-name-link", href: LV.playerHref(mem.id),
-            title: "選手データベースを見る", onClick: (e) => e.stopPropagation() }, mem.name || "?")
-        : document.createTextNode(mem.name || "?"));
+      out.push(document.createTextNode(name));
     });
     return out;
   },

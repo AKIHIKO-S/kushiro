@@ -1,4 +1,4 @@
-// 選手DBが非公開の間は、未ログインの応答に選手名・所属・選手IDを載せない。
+// 旧公開フラグにかかわらず、匿名の統計に選手名・所属・選手IDを載せない。
 // ポートを開かずに app を直接呼ぶ。データはすべて合成。
 const test = require("node:test");
 const assert = require("node:assert");
@@ -49,6 +49,7 @@ function get(url, headers = {}) {
 const bodyOf = (r) => JSON.parse(r.text.slice(r.text.indexOf("\r\n\r\n") + 4));
 const leaks = (text) => [NAME, TEAM, p1.id, p2.id].filter((m) => text.includes(m));
 const STATS = ["/api/public/stats", "/api/stats"];
+const admin = { cookie: "ktta_session=" + db.createAuthSession({ principal_type: "admin", principal_id: "fixture-admin" }).token };
 
 test("非公開の間: 統計は件数だけを返し、名前・所属・選手IDを返さない", async () => {
   db.kvSet("public_players_enabled", "0");
@@ -65,21 +66,26 @@ test("非公開の間: 統計は件数だけを返し、名前・所属・選手
 });
 
 test("運営ログイン時: 非公開でも一覧は今までどおり返り、キャッシュに残さない", async () => {
-  db.kvSet("public_players_enabled", "0");
+  db.kvSet("public_players_enabled", "1");
   for (const url of STATS) {
-    const r = await get(url, { "x-admin-key": ADMIN });
+    const r = await get(url, admin);
     const j = bodyOf(r);
     assert.ok(j.topPlayers.length > 0 && j.ratingRanking.length > 0, url);
     assert.match(r.cache, /no-store/, url);
   }
 });
 
-test("公開スイッチを入れた後: 未ログインにも一覧が返る。戻すと返らない", async () => {
+test("旧公開フラグがオンでも匿名の統計は件数だけを返す", async () => {
   db.kvSet("public_players_enabled", "1");
-  const on = bodyOf(await get("/api/public/stats"));
-  assert.ok(on.topPlayers.length > 0 && on.ratingRanking.length > 0);
-  db.kvSet("public_players_enabled", "0");
-  assert.deepStrictEqual(bodyOf(await get("/api/public/stats")).topPlayers, []);
+  for (const url of STATS) {
+    const r = await get(url);
+    assert.strictEqual(r.status, 200, url);
+    assert.deepStrictEqual(leaks(r.text), [], url);
+    const j = bodyOf(r);
+    assert.deepStrictEqual([j.topPlayers, j.ratingRanking], [[], []], url);
+    assert.strictEqual(j.playerCount, 2, url);
+    assert.strictEqual(j.matchCount, 1, url);
+  }
 });
 
 test("非公開(選手DB・観戦とも)なら、どのGETも未ログインに名前・所属を返さない", async () => {
@@ -117,7 +123,7 @@ test("非公開(選手DB・観戦とも)なら、どのGETも未ログインに�
 });
 
 test("稼働確認はランキングを呼ばず、非公開の件数集計も順位を計算しない", async (t) => {
-  db.kvSet("public_players_enabled", "0");
+  db.kvSet("public_players_enabled", "1");
   const stats = t.mock.method(db, "getStats");
   const health = await get("/api/health");
   assert.strictEqual(health.status, 200);
@@ -126,7 +132,7 @@ test("稼働確認はランキングを呼ばず、非公開の件数集計も�
   assert.strictEqual(stats.mock.callCount(), 0);
   await get("/api/public/stats");
   assert.deepStrictEqual(stats.mock.calls[0].arguments, [{ includeRankings: false }]);
-  await get("/api/public/stats", { "x-admin-key": ADMIN });
+  await get("/api/public/stats", admin);
   assert.deepStrictEqual(stats.mock.calls[1].arguments, [{ includeRankings: true }]);
 });
 
