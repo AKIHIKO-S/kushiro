@@ -57,11 +57,16 @@
     const d = root.describePlayerMatch(pid, m);
     const unresolved = !d.won && m.loser_id !== pid && m.loser_partner_id !== pid || !d.walkover && !m.winner_id;
     const date = m.tournament_date || "";
+    // ダブルスの連名は分割しない。相手側の照合済みIDを各1回だけ使う。
+    const winners = [m.winner_id, m.winner_partner_id], losers = [m.loser_id, m.loser_partner_id];
+    const [own, opponents] = d.won ? [winners, losers] : [losers, winners];
     return {
       id: String(m.id || m.match_id || (m.tournament_id + ":" + i)),
       tid: String(m.tournament_id || ""), manual: !!m.is_manual, date, year: fiscalYear(date),
       name: m.tournament_label || "大会名不明", event: m.event || "種目不明", round: m.round || "",
       order: i, opponent: d.opponent, club: d.opponentTeam, pair: d.partner || "",
+      opponentIds: m.status === "completed" && !unresolved && !d.walkover && !opponents.includes(pid)
+        ? [...new Set(opponents.filter(id => id && !own.includes(id)))] : [],
       team: (d.won ? m.winner_display_team ?? m.winner_team : m.loser_display_team ?? m.loser_team) || "",
       score: !unresolved && d.score ? d.score.join("–") : "",
       result: unresolved ? "r" : d.walkover ? (d.won ? "wo" : "wl") : (d.won ? "w" : "l"),
@@ -106,6 +111,27 @@
 
   const ja = new Intl.Collator("ja");
   const reading = p => norm(p.furigana || p.name);
+  function topOpponents(rows, players) {
+    const byId = new Map();
+    for (const g of rows) {
+      for (const id of g.opponentIds) {
+        const player = players.get(id);
+        if (!player) continue;
+        if (!byId.has(id)) byId.set(id, { player, meetings: [], latest: "" });
+        const entry = byId.get(id);
+        entry.meetings.push(g);
+        if (g.date > entry.latest) entry.latest = g.date;
+      }
+    }
+    const sorted = [...byId.values()].sort((a, b) =>
+      b.meetings.length - a.meetings.length || b.latest.localeCompare(a.latest) ||
+      ja.compare(reading(a.player), reading(b.player)) || a.player.id.localeCompare(b.player.id));
+    let rank = 0;
+    return sorted.slice(0, 5).map(({ player, meetings }, i) => {
+      if (!i || meetings.length !== sorted[i - 1].meetings.length) rank = i + 1;
+      return { player, meetings, rank, ...totals(meetings) };
+    });
+  }
   const branchOf = p => TT.officialBranch(p.branch || p.team) || "支部なし";
   const genderOf = p => p.gender === "male" ? "男子" : p.gender === "female" ? "女子" : "未設定";
   const byBranch = (a, b) => (a === "支部なし") - (b === "支部なし") || ja.compare(a, b);
@@ -166,10 +192,12 @@
     document.querySelectorAll(".pl-paperonly").forEach(n => n.remove());
     document.body.appendChild(paperOnly);
 
-    let roster = [], dup = new Map();
+    let roster = [], rosterById = new Map();
+    const dup = new Map();
     function indexRoster() {
       roster = (A.state.players || []).filter(p => !p.merged_into)
         .sort((a, b) => ja.compare(reading(a), reading(b)));
+      rosterById = new Map(roster.map(p => [p.id, p]));
       const selected = branchSel.value;
       const branches = [...new Set(roster.map(branchOf))].sort(byBranch);
       branchSel.replaceChildren(h("option", { value: "" }, "全支部"),
@@ -577,6 +605,43 @@
     function record(t) {
       return h("span", { className: "stats-record" }, h("span", { className: "stats-win" }, h("b", {}, t.wins), "勝"), h("span", { className: "stats-loss" }, h("b", {}, t.losses), "敗"));
     }
+    function showMeetings(t) {
+      const games = t.meetings.slice().sort((a, b) => b.date.localeCompare(a.date) || a.order - b.order);
+      modal("対戦履歴", h("div", { className: "game stats-meetings" },
+        h("h3", {}, cur().full.name, " 対 ", t.player.name),
+        h("p", {}, periodLabel(), "　", t.games + "回　", record(t), "　勝率 " + t.rate + "%"),
+        h("dl", {}, games.map(g => h("div", {},
+          h("dt", {}, [slash(g.date), g.name].filter(Boolean).join("　")),
+          h("dd", {}, h("strong", { className: g.result === "w" ? "stats-win" : "stats-loss" }, RESULT[g.result]),
+            "　", scoreText(g), h("small", {}, [g.event, g.round].filter(Boolean).join("　")),
+            g.pair ? h("small", {}, "ペア　", g.pair) : null,
+            g.opponent !== t.player.name ? h("small", {}, "相手　", g.opponent) : null))))));
+    }
+    function opponentRanking(rows) {
+      const top = topOpponents(rows, rosterById);
+      const row = t => {
+        const p = t.player;
+        const sameName = dup.get(nameKey(p.name)) > 1 && p.player_no;
+        return h("tr", {},
+          h("td", { className: "stats-rank" }, h("b", {}, t.rank)),
+          h("th", { scope: "row" }, h("button", { type: "button", "aria-haspopup": "dialog",
+            onClick: () => openSheet(() => showMeetings(t)) },
+            h("span", {}, p.name), p.team || sameName ? h("small", {}, p.team,
+              sameName ? h("span", { className: "stats-player-no" }, "ID ", p.player_no) : null) : null,
+            h("span", { className: "ledger-sr" }, "との対戦履歴"))),
+          h("td", { className: "stats-count" }, h("b", {}, t.games), "回"),
+          h("td", {}, record(t)),
+          h("td", { className: "stats-rate" }, h("b", {}, t.rate + "%"),
+            h("span", { className: "stats-ratio", "aria-hidden": "true" }, h("span", { style: { width: t.rate + "%" } }))));
+      };
+      return h("section", { className: "stats-opponents" },
+        h("h2", {}, "対戦回数ランキング", h("small", {}, periodLabel(), top.length === 5 ? "・上位5人" : "")),
+        top.length ? h("table", { "aria-label": periodLabel() + "の対戦回数上位5人と本人から見た勝敗" },
+          h("thead", {}, h("tr", {}, ["順位", "対戦相手", "対戦数", "勝敗", "勝率"].map(x => h("th", { scope: "col" }, x)))),
+          h("tbody", {}, top.map(row))) : h("p", { className: "stats-empty" }, "この期間に集計できる対戦はありません。"),
+        h("p", { className: "stats-note" }, "不戦・要確認・ID未照合の相手は除外。ダブルスは相手ごとに1回。",
+          top.length === 5 ? "同数は直近の対戦を優先します。" : ""));
+    }
     function overview(rec) {
       const g = periodGames();
       const byYear = groupBy(games().filter(x => x.year), x => x.year);
@@ -612,6 +677,7 @@
         h("section", { className: "stats-annual" }, h("h2", {}, "年度別の勝敗"),
           annual.length ? annual.map(yearRow) : h("p", { className: "stats-empty" }, "試合の記録はありません。"),
           h("p", { className: "stats-note" }, "年度別の試合数と勝率から不戦・要確認を除いています。")),
+        opponentRanking(g),
         h("section", { className: "stats-categories" }, h("h2", {}, "種目別の成績", h("small", {}, periodLabel())),
           g.length ? h("table", { "aria-label": periodLabel() + "の種目別成績" },
             h("thead", {}, h("tr", {}, ["種目", "出場", "勝敗", "不戦", "要確認"].map(x => h("th", { scope: "col" }, x)))),
@@ -962,5 +1028,5 @@
     return { refresh, select };
   }
 
-  root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear, rosterGroups };
+  root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear, rosterGroups, topOpponents };
 })(typeof window !== "undefined" ? window : globalThis);

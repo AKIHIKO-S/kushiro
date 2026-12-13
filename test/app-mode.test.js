@@ -286,6 +286,7 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
     assert.ok((await r.json()).some(m=>m.id===savedMatch.id&&m.public_player_history===0));
     const concise = await fetch(url + "?view=ledger", { headers: adm }).then(v => v.json());
     const played = concise.matches.find(m => m.id === savedMatch.id);
+    assert.equal(played.status, "completed");
     assert.deepEqual([played.winner_name, played.loser_name], all.map(v => v.name));
     assert.ok(!("evidence" in played) && !("sets_json" in played));
     assert.strictEqual((await fetch(url)).status,401);

@@ -13,7 +13,7 @@ const L = globalThis.KTTAPlayerLedger;
 
 const ME = "p-me";
 const mk = (o) => L.toGame(ME, Object.assign({ tournament_id: "t1", tournament_date: "2026-05-10", tournament_label: "合成大会", event: "男子シングルス",
-  round: "1回戦", winner_id: ME, loser_id: "p-x", winner_sets: 3, loser_sets: 1, winner_name: "検査 一郎", loser_name: "試験 花子" }, o), 0);
+  round: "1回戦", status: "completed", winner_id: ME, loser_id: "p-x", winner_sets: 3, loser_sets: 1, winner_name: "検査 一郎", loser_name: "試験 花子" }, o), 0);
 
 test("勝率の母数は確定した勝敗だけ。不戦と未確定は除き、得点記録が無い確定試合は数える。0戦は勝率が出ない", () => {
   const rows = [mk({}), mk({ winner_id: "p-x", loser_id: ME }), mk({ winner_sets: 0, loser_sets: 0 }),
@@ -28,6 +28,33 @@ test("勝率の母数は確定した勝敗だけ。不戦と未確定は除き�
 test("出場数は大会IDで重複を排除する", () => {
   const t = L.totals([mk({}), mk({ round: "2回戦" }), mk({ tournament_id: "t2" })]);
   assert.equal(t.appearances, 2);
+});
+
+test("対戦回数はID単位で上位5名。改名と同姓同名を区別し、同数なら直近の対戦を優先する", () => {
+  const players = new Map(["a","b","c","d","e","f"].map(id => [id, { id, name: "合成 選手" }]));
+  const rows = [...players.keys()].map((id, i) => mk({ loser_id: id, tournament_date: "2026-06-0" + (i + 1) }));
+  rows.push(mk({ loser_id: "a", loser_name: "旧表記", winner_sets: 0, loser_sets: 0 }),
+    mk({ winner_id: "a", loser_id: ME }), mk({ winner_id: "b", loser_id: ME, is_walkover: 1 }),
+    mk({ loser_id: "c", status: "waiting" }), mk({ winner_id: "", loser_id: ME }),
+    mk({ loser_id: "", loser_name: "合成 選手" }), mk({ winner_id: "a", loser_id: "b" }));
+  const top = L.topOpponents(rows, players);
+  assert.deepEqual(top.map(t => [t.player.id, t.games, t.rank]), [["a",3,1],["f",1,2],["e",1,2],["d",1,2],["c",1,2]]);
+  assert.deepEqual([top[0].wins, top[0].losses, top[0].rate], [2,1,"66.7"]);
+  assert.deepEqual(L.topOpponents(rows, new Map()), []);
+  assert.deepEqual(L.topOpponents([], players), []);
+});
+
+test("ダブルスで本人が相方でも対戦した2人に各1回。味方・未照合・同一枠の重複を含めない", () => {
+  const players = new Map([ME,"味方","A","B"].map(id => [id, { id, name: id }]));
+  const rows = [
+    mk({ winner_id: "味方", winner_partner_id: ME, loser_id: "A", loser_partner_id: "B" }),
+    mk({ winner_id: "B", winner_partner_id: "A", loser_id: "味方", loser_partner_id: ME }),
+    mk({ winner_partner_id: "味方", loser_id: "A", loser_partner_id: "A" }),
+    mk({ winner_partner_id: "味方", loser_id: null, loser_partner_id: "B" }),
+    mk({ winner_id: "B", loser_id: ME, is_walkover: 1 }),
+    mk({ winner_partner_id: "味方", loser_id: ME, loser_partner_id: "味方" }),
+  ];
+  assert.deepEqual(L.topOpponents(rows, players).map(t => [t.player.id, t.wins, t.losses]), [["A",2,1],["B",2,1]]);
 });
 
 test("大会の最高成績: 決勝と書かれた試合だけを決勝とみなし、決勝トーナメント・ブロック決勝は優勝にしない", () => {

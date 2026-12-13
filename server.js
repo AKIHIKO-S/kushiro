@@ -2651,7 +2651,7 @@ app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
     // ID照合済みの過去結果は表示用の氏名・所属を優先し、取込原文や照合メモは送らない。
     const matches = db.getPlayerMatchesForEdit(id, p).map(m => ({
       id: m.id, tournament_id: m.tournament_id, tournament_date: m.tournament_date, tournament_label: m.tournament_label,
-      event: m.event, round: m.round, is_manual: m.is_manual, is_walkover: m.is_walkover, opp_team: m.opp_team,
+      event: m.event, round: m.round, status: m.status, is_manual: m.is_manual, is_walkover: m.is_walkover, opp_team: m.opp_team,
       winner_id: m.winner_id, winner_partner_id: m.winner_partner_id, winner_sets: m.winner_sets,
       winner_name: m.winner_display_name ?? m.winner_name, winner_team: m.winner_display_team ?? m.winner_team,
       winner_main_name: m.winner_display_main_name ?? m.winner_main_name,
