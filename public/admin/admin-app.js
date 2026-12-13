@@ -328,7 +328,10 @@ Object.assign(A, {
  });
  else if (name === "entries") A.initEntriesPage();
  else if (name === "players") return A.showPlayers();
- else if (name === "operations") O.init();
+ else if (name === "operations") {
+   if (!A.spectatorOnly && !A.entryOnly && !A.state.pushPlayers) A.loadPushPlayers();
+   O.init();
+ }
  else if (name === "entrants") EnT.init();
  else if (name === "coaches") A.renderCoaches();
  else if (name === "bracket-mgmt") TMgmt.init();
@@ -375,7 +378,7 @@ Object.assign(A, {
    } else {
      list.replaceChildren(h("div", { className: "empty-state", role: "alert" },
        "選手を読み込めませんでした。",
-       h("button", { className: "btn btn-sm", type: "button", onClick: () => A.showPlayers() }, "もう一度読み込む")));
+       h("button", { className: "btn btn-sm", type: "button", onClick: () => A.handleHash() }, "もう一度読み込む")));
    }
  },
  async reload() {
@@ -389,14 +392,18 @@ Object.assign(A, {
    if (A.entryOnly && window.EntryDesk) window.EntryDesk.refresh();
  },
  // マイ番号(プッシュ)を登録済みの選手ID集合を取得 (#288)。バッジ表示に使用。
- async loadPushPlayers() {
- try {
- const r = await api.get("/api/admin/push/players");
- const map = new Map();
- ((r && r.players) || []).forEach(x => map.set(x.id, x.devices || 1));
- A.state.pushPlayers = map;
- if (A.activeTab === "players") A.renderPlayers();
- } catch (e) { A.state.pushPlayers = A.state.pushPlayers || new Map(); }
+ loadPushPlayers() {
+   if (!A.pushPlayersRequest) {
+     A.pushPlayersRequest = (async () => {
+       try {
+         const data = await api.get("/api/admin/push/players");
+         if (!Array.isArray(data?.players)) return;
+         A.state.pushPlayers = new Map(data.players.map(p => [p.id, p.devices || 1]));
+         if (A.activeTab === "players") A.renderPlayers();
+       } catch (_) { /* 接続が戻ったときに再取得できるようにする。 */ }
+     })().finally(() => { A.pushPlayersRequest = null; });
+   }
+   return A.pushPlayersRequest;
  },
  // プッシュ通知 / マイ選手 管理 (#7/#10): 登録者の把握・個別/一括送信・強制削除。
  async openPushManager() {
@@ -7403,8 +7410,17 @@ Object.assign(A, {
    // 対戦相手別の成績(H2H)。運営照会用に選手詳細へ(閲覧の公開版と同じ集計)。
    try { opponents = (await api.get("/api/public/players/" + p.id + "/opponents")) || []; } catch (e) { opponents = []; }
  }
- await roster;
+ if (!isNew && !p.name) {
+   p = A.state.players.find(row => row.id === p.id) || p;
+   if (!p.name) return toast("選手の詳細を読み込めませんでした。もう一度開いてください", "err");
+ }
  p = p || { name: "", team: "", branch: "", gender: "male", note: "" };
+ const teamList = h("datalist", { id: "plTeamList" });
+ const updateTeams = () => {
+   const teams = [...new Set(A.state.players.map(row => (row.team || "").trim()).filter(Boolean))];
+   teamList.replaceChildren(...teams.sort((a, b) => a.localeCompare(b, "ja")).map(team => h("option", { value: team })));
+ };
+ updateTeams();
  const achievements = p.achievements || [];
  const wins = p.match_wins || 0;
  const losses = p.match_losses || 0;
@@ -7438,9 +7454,7 @@ Object.assign(A, {
  h("label", { className: "field-label" }, "所属チーム"),
  h("input", { className: "input", id: "plTeam", value: p.team || "",
    placeholder: "例: ○○高校 / □□クラブ", list: "plTeamList" }),
- h("datalist", { id: "plTeamList" },
-   ...Array.from(new Set((A.state.players || []).map(pp => (pp.team || "").trim()).filter(Boolean)))
-     .sort((a, b) => a.localeCompare(b, "ja")).map(t => h("option", { value: t }))),
+ teamList,
  ),
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "支部 (任意)"),
@@ -7671,6 +7685,8 @@ Object.assign(A, {
      h("button", { type: "button", className: "btn btn-ghost", onClick: e => A.deletePlayer(p, e.currentTarget, message) }, "この選手を削除"), message));
  }
  openModal(isNew ? "+ 新規選手" : "選手編集", body, foot, { size: "lg" });
+ roster.then(loaded => { if (loaded && teamList.isConnected) updateTeams(); });
+
  },
 
  async deletePlayer(p, button, message) {
@@ -11822,14 +11838,19 @@ const O = {
    (m.player2_partner_id || m.player2_partner_name) ? { id: m.player2_partner_id, name: m.player2_partner_name } : null,
  ].filter(x => x && x.id);
  if (!members.length) return null;
- const hasPush = (id) => A.state.pushPlayers && A.state.pushPlayers.has(id);
- return h("div", { className: "flex gap-2 mb-2", style: { flexWrap: "wrap", alignItems: "center" } },
+ const badges = members.map(() => h("span", { title: "マイ番号(プッシュ通知)登録済み。呼出が届きます",
+   style: { marginLeft: "4px", fontSize: "11px", fontWeight: 800, color: "#166534", background: "#dcfce7", borderRadius: "6px", padding: "1px 5px" } }, "通知ON"));
+ const links = h("div", { className: "flex gap-2 mb-2", style: { flexWrap: "wrap", alignItems: "center" } },
    h("span", { className: "text-xs text-sub" }, "選手名簿:"),
-   ...members.map(x => h("button", { className: "btn btn-sm btn-ghost",
+   ...members.map((x, i) => h("button", { className: "btn btn-sm btn-ghost",
      onClick: () => A.editPlayer({ id: x.id }) },
-     (x.name || "選手") + " ▸",
-     hasPush(x.id) ? h("span", { title: "マイ番号(プッシュ通知)登録済み。呼出が届きます",
-       style: { marginLeft: "4px", fontSize: "11px", fontWeight: 800, color: "#166534", background: "#dcfce7", borderRadius: "6px", padding: "1px 5px" } }, "通知ON") : null)));
+     (x.name || "選手") + " ▸", badges[i])));
+ const updateBadges = () => badges.forEach((badge, i) => {
+   badge.hidden = !A.state.pushPlayers?.has(members[i].id);
+ });
+ updateBadges();
+ if (!A.entryOnly && !A.state.pushPlayers) A.loadPushPlayers().then(updateBadges);
+ return links;
  },
 
  async uncallMatch(id) {

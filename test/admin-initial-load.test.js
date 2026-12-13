@@ -7,6 +7,7 @@ const vm = require("node:vm");
 
 const loginSource = readFileSync(require.resolve("../public/admin/admin-login"), "utf8");
 const appAsset = "/admin/admin-app.js?v=fixture";
+const adminKey = "admin-boot-synthetic-key";
 
 function makeLogin() {
   const requests = [];
@@ -68,7 +69,7 @@ test("認証済みは既存の順序で運営JSをロードし、完了してか
 });
 
 test("運営の配布HTMLと版付きJSは、既存のCSPとキャッシュ設定で配信される", async t => {
-  process.env.DB_PATH = ":memory:";
+  Object.assign(process.env, { DB_PATH: ":memory:", ADMIN_KEY: adminKey });
   const { app } = require("../server");
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -92,4 +93,67 @@ test("運営の配布HTMLと版付きJSは、既存のCSPとキャッシュ設�
     assert.match(asset.headers.get("cache-control"), /immutable/);
     new vm.Script(await asset.text());
   }
+});
+
+test("選手編集と通知表示は全選手取得を待たず、直接リンクは通信エラーから詳細まで復帰する", {
+  skip: !process.env.KTTA_PLAYWRIGHT_MODULE,
+  timeout: 45000,
+}, async t => {
+  const { chromium } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
+  const { app } = require("../server");
+  const db = require("../db");
+  const player = db.createPlayer({ name: "架空 検証", team: "検証クラブ", furigana: "かくう けんしょう" });
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch({ executablePath: process.env.KTTA_TEST_CHROME });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const loggedIn = await context.request.post(base + "/api/auth/admin/session", {
+    data: { key: adminKey, operator: "合成運営" },
+  });
+  assert.equal(loggedIn.status(), 200);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const roster = Promise.withResolvers(), push = Promise.withResolvers();
+  let failRoster = false;
+  await page.route(/\/api\/players$/, async route => {
+    if (failRoster) return route.fulfill({ status: 503, json: { error: "通信検証" } });
+    await roster.promise;
+    await route.continue();
+  });
+  await page.route(/\/api\/admin\/push\/players$/, async route => {
+    await push.promise;
+    await route.fulfill({ json: { players: [{ id: player.id, devices: 1 }] } });
+  });
+  await page.goto(base + "/admin/#operations");
+  await page.waitForFunction(() => typeof A.editPlayer === "function");
+  await page.evaluate(id => {
+    const links = O._playerDbLinks({ player1_id: id, player1_name: "架空 検証" });
+    links.id = "testPushLinks";
+    document.body.append(links);
+    void A.editPlayer({ id });
+  }, player.id);
+  const name = page.locator("#plName");
+  await name.waitFor({ timeout: 6000 });
+  assert.equal(await name.inputValue(), player.name);
+  assert.equal(await page.locator("#plTeamList option").count(), 0);
+  const badge = page.locator("#testPushLinks span").filter({ hasText: "通知ON" });
+  assert.equal(await badge.isVisible(), false);
+  push.resolve();
+  await badge.waitFor({ timeout: 6000 });
+  roster.resolve();
+  await page.locator('#plTeamList option[value="検証クラブ"]').waitFor({ state: "attached", timeout: 6000 });
+
+  failRoster = true;
+  await page.goto(base + "/admin/?retry=1#players/" + player.id);
+  const retry = page.getByRole("button", { name: "もう一度読み込む" });
+  await retry.waitFor({ timeout: 6000 });
+  failRoster = false;
+  await retry.click();
+  await name.waitFor({ timeout: 6000 });
+  assert.equal(await name.inputValue(), player.name);
+  assert.deepEqual(errors, []);
 });
