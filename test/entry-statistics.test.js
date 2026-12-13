@@ -160,3 +160,46 @@ test('人物変更で古いlinked状態を解除し、明示リンクと大会�
  const t=setup(2024),p=person('照合一'),q=person('照合二'),e=entry(t,p);let row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{name:q.name,furigana:'しゅうせい',player_id:null}}]);assert.equal(JSON.parse(db.getEntrant(e.id).player_match).p1.status,'review');
  db.addAffiliation(q.id,{team:'旧統計クラブ',start_date:'2020-01-01',end_date:'2025-01-01',is_primary:true});row=db.getEntryStatisticsSource(t.id).entries.find(x=>x.id===e.id);const result=db.applyEntryStatisticsCorrections(t.id,[{entrant_id:e.id,slot:'player',version:row.version,fields:{team:'旧統計クラブ',player_id:q.id}}]);assert.equal(result.ok,true,JSON.stringify(result));assert.equal(JSON.parse(db.getEntrant(e.id).player_match).p1.player_id,q.id);
 });
+
+test('部分取得を組み合わせると従来の統計と一致し、申込明細にだけ修正版と疑義がある', () => {
+ const previous = setup(2020), current = setup(2021), p = person('分割比較'), q = person('分割未照合');
+ const seriesKey = '統計分割の合成大会';
+ settings(previous, { series_key: seriesKey, registration_start: '2020-09-01', dates_verified: true });
+ settings(current, { series_key: seriesKey, previous_tournament_id: previous.id, registration_start: '2021-09-01', dates_verified: true });
+ entry(previous, p, { fee: null, applied_at: '2020-09-01T17:00:00+09:00' });
+ entry(current, q, { team: '分割比較団体', player_id: null, applied_at: '2021-09-04T00:00:00+09:00' });
+ const first = entry(current, p, { fee: null, applied_at: '2021-09-01T23:59:59+09:00' });
+ entry(current, q, { team: '分割比較団体', status: 'cancelled', fee: 8400, applied_at: '' });
+
+ const full = stats.buildStatistics(db, current.id);
+ const overview = stats.buildStatistics(db, current.id, { part: 'summary' });
+ const appearances = stats.buildStatistics(db, current.id, { part: 'appearances' });
+ const timeline = stats.buildStatistics(db, current.id, { part: 'cumulative' });
+ const details = stats.buildStatistics(db, current.id, { part: 'details' });
+ for (const part of [overview, appearances, timeline, details]) assert.equal(part.selected_id, current.id);
+ assert.ok(!Object.hasOwn(overview, 'normalized_entries'));
+ assert.ok(!Object.hasOwn(overview, 'player_appearances'));
+ assert.ok(!Object.hasOwn(overview, 'cumulative'));
+ assert.deepEqual({ ...overview, ...appearances, ...timeline, ...details }, full);
+ assert.equal(overview.selected.unique_players, null);
+ assert.equal(overview.selected.known_fee, 1400);
+ assert.equal(overview.previous.known_fee, 700);
+ assert.equal(details.normalized_entries.length, 3);
+ assert.match(details.normalized_entries.find(row => row.id === first.id).version, /^[a-f0-9]{64}$/);
+ assert.ok(details.issues.some(issue => issue.checks.includes('選手ID未照合')));
+ assert.deepEqual(timeline.cumulative.series.find(item => item.tournament_id === current.id).days.map(day =>
+   [day.entries, day.unique_players, day.known_fee]), [[1, 1, 700], [1, 1, 700], [1, 1, 700], [2, null, 1400]]);
+});
+
+test('受付累積は366日で止め、範囲外の未確認時刻も検出する', () => {
+ const start = '2021-04-01', player = { name: '架空 日付', player_id: 'one' };
+ const row = applied_at => ({ status: 'confirmed', applied_at, people: [player], saved_fee: 100, estimated_fee: null });
+ const source = { origin: 'entries', tournament: { id: 'synthetic', closed: false },
+   settings: { data_status: 'complete', dates_verified: true, registration_start: start },
+   entries: [row('2022-04-02T00:00:00+09:00'), row('2022-04-01T00:00:00+09:00'), row('2021-04-01')] };
+ const result = stats.cumulative([source], 'synthetic');
+ assert.equal(result.series[0].days.length, 366);
+ assert.deepEqual(result.series[0].days[365], { day: 366, entries: 2, unique_players: 1, known_fee: 200, unknown_fee_entries: 0 });
+ source.entries.push(row(''));
+ assert.match(stats.cumulative([source], 'synthetic').reason, /申込日時が未確認/);
+});

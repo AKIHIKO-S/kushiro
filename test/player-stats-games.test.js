@@ -25,8 +25,8 @@ test("2番枠が勝った場合、公開する各ゲームの得点とマッチ�
   const a={id:"a",name:"架空一"},b={id:"b",name:"架空二"};
   const m={tournament_id:"fixture",tournament_date:"2026-09-01",status:"completed",winner_id:b.id,loser_id:a.id,player1_id:a.id,player2_id:b.id,
     winner_sets:3,loser_sets:0,sets:[[5,11],[8,11],[9,11]]};
-  const api=create({getPlayers:()=>[a,b],getPlayer:id=>({...([a,b].find(p=>p.id===id)),matches:[m]}),
-    getTournaments:()=>[{id:"fixture",public_view_enabled:1}],kvGet:()=>"fixture-only"});
+  const api=create({getDirectoryPlayers:()=>[a,b],getPlayer:id=>({...([a,b].find(p=>p.id===id)),matches:[m]}),
+    getDirectoryTournaments:()=>[{id:"fixture",public_view_enabled:1}],kvGet:()=>"fixture-only"});
   const row=p=>api.playerPage(api.pidOf(p.id)).tournaments[0].rows[0];
   assert.deepEqual(row(b).sets,["11-5","11-8","11-9"]);assert.equal(row(b).score,"3-0");
   assert.deepEqual(row(a).sets,["5-11","8-11","9-11"]);assert.equal(row(a).score,"0-3");

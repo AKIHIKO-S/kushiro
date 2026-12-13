@@ -1366,6 +1366,17 @@ const RANKING_MATCH_TOTALS = `
 `;
 const RANKING_MATCH_COLUMNS = "COALESCE(w.count,0) AS match_wins, COALESCE(l.count,0) AS match_losses";
 const RANKING_MATCH_JOINS = "LEFT JOIN wins w ON w.player_id=p.id LEFT JOIN losses l ON l.player_id=p.id";
+const TOURNAMENT_LIST_ORDER = `ORDER BY
+      CASE COALESCE(status,'scheduled')
+        WHEN 'ongoing'     THEN 0
+        WHEN 'preparation' THEN 1
+        WHEN 'scheduled'   THEN 2
+        WHEN 'completed'   THEN 3
+        WHEN 'cancelled'   THEN 4
+        ELSE 5
+      END ASC,
+      date DESC,
+      created_at DESC`;
 const stmts = {
   // 戦績/入賞は相関サブクエリ(p1件ごとにmatches/achievementsを走査)だと O(選手数×試合数) になり
   // 選手・試合が増えるほど重化。集約を GROUP BY で1パス化し LEFT JOIN で O(選手数+試合数) へ。出力は不変。
@@ -1440,17 +1451,7 @@ const stmts = {
       (SELECT COUNT(*) FROM matches m WHERE m.tournament_id=t.id AND m.status='completed') AS completed_count,
       (SELECT COUNT(DISTINCT player_id) FROM tournament_players tp WHERE tp.tournament_id=t.id) AS player_count
     FROM tournaments t
-    ORDER BY
-      CASE COALESCE(status,'scheduled')
-        WHEN 'ongoing'     THEN 0
-        WHEN 'preparation' THEN 1
-        WHEN 'scheduled'   THEN 2
-        WHEN 'completed'   THEN 3
-        WHEN 'cancelled'   THEN 4
-        ELSE 5
-      END ASC,
-      date DESC,
-      created_at DESC
+    ${TOURNAMENT_LIST_ORDER}
   `),
   getTournament: sqlite.prepare(`SELECT * FROM tournaments WHERE id = ?`),
   insertTournament: sqlite.prepare(`
@@ -1613,6 +1614,48 @@ function getDirectoryHistoricalMatches() {
   `).all(MANUAL_TID);
 }
 
+// 名鑑の初期化で戦績や入賞の全体集計を先に行う必要はない。
+const directoryPlayers = sqlite.prepare(`
+  SELECT id, name, furigana, team, branch, gender, category, historical_roster_private
+  FROM players WHERE merged_into IS NULL
+`);
+const directoryTournaments = sqlite.prepare(`
+  SELECT id, name, date, level, public_view_enabled, event_config FROM tournaments WHERE id<>?
+  ${TOURNAMENT_LIST_ORDER}
+`);
+function getDirectoryPlayers() {
+  return directoryPlayers.all();
+}
+function getDirectoryTournaments() {
+  return directoryTournaments.all(MANUAL_TID);
+}
+
+// 名鑑の一覧に使う列だけを全体で一度読む。回戦・得点・所属履歴は個人詳細で読む。
+const directoryMatchSides = sqlite.prepare(`
+  SELECT m.id, m.tournament_id, m.status, m.review_state, m.result_source, m.public_player_history, m.is_walkover,
+    m.winner_id, m.loser_id, m.historical_winner_partner_id, m.historical_loser_partner_id,
+    m.winner_entrant_id, m.player1_entrant_id, m.player2_entrant_id,
+    a.player_id AS player1_main_id, a.partner_player_id AS player1_partner_id,
+    b.player_id AS player2_main_id, b.partner_player_id AS player2_partner_id
+  FROM matches m
+  LEFT JOIN tournaments t ON t.id=m.tournament_id
+  LEFT JOIN entrants a ON a.id=m.player1_entrant_id
+  LEFT JOIN entrants b ON b.id=m.player2_entrant_id
+  WHERE m.status='completed' AND m.winner_name!='BYE' AND m.loser_name!='BYE'
+    AND COALESCE(m.is_walkover,0) IN (0,1)
+    AND COALESCE(t.level,'district') NOT IN ('hokkaido','national')
+`);
+function getDirectoryMatchSides() {
+  return directoryMatchSides.all().map(m => {
+    const sides = m.is_walkover
+      ? { winnerPartner: m.historical_winner_partner_id, loserPartner: m.historical_loser_partner_id }
+      : matchPlayerSides(m);
+    m.winner_partner_id = sides.winnerPartner;
+    m.loser_partner_id = sides.loserPartner;
+    return m;
+  });
+}
+
 // 実選手同士の確定結果がある開催回を数える。不戦勝・棄権は含み、BYEと個別記録は除く。
 const appearanceResult = `m.status='completed' AND m.tournament_id!='${MANUAL_TID}'
   AND m.winner_name NOT IN ('','BYE') AND m.loser_name NOT IN ('','BYE')`;
@@ -1713,25 +1756,35 @@ function _oppTeamOf(m, playerId, winnerSide) {
   } catch (_) { return ""; }
 }
 
-function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
+function matchPlayerSides(m) {
+  const winnerIsP1 = m.winner_entrant_id
+    ? m.winner_entrant_id === m.player1_entrant_id
+    : !!(m.winner_id && m.winner_id === m.player1_main_id);
+  const winnerIsP2 = m.winner_entrant_id
+    ? m.winner_entrant_id === m.player2_entrant_id
+    : !!(m.winner_id && m.winner_id === m.player2_main_id);
+  const winnerSide = winnerIsP1 ? 1 : winnerIsP2 ? 2 : 0;
+  const winnerPartner = m.historical_winner_partner_id || (winnerSide === 1 ? m.player1_partner_id : winnerSide === 2 ? m.player2_partner_id : null);
+  const loserPartner = m.historical_loser_partner_id || (winnerSide === 1 ? m.player2_partner_id : winnerSide === 2 ? m.player1_partner_id : null);
+  return { winnerSide, winnerPartner, loserPartner };
+}
+
+function getPlayerRecord(id) {
   let player = stmts.getPlayer.get(id);
   if (player && player.merged_into) {
     // 統合済みID → 統合先(正)の選手を返す。redirected_from で旧ID経由だと分かるようにする。
     const resolved = stmts.getPlayer.get(resolvePlayerId(id));
     if (resolved) { player = resolved; player.redirected_from = id; }
   }
+  return player || null;
+}
+
+function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
+  const player = getPlayerRecord(id);
   if (!player) return null;
   player.achievements = stmts.getAchievements.all(player.id);
   player.matches = stmts.getMatchesByPlayer.all({ id: player.id }).map(m => {
-    const winnerIsP1 = m.winner_entrant_id
-      ? m.winner_entrant_id === m.player1_entrant_id
-      : !!(m.winner_id && m.winner_id === m.player1_main_id);
-    const winnerIsP2 = m.winner_entrant_id
-      ? m.winner_entrant_id === m.player2_entrant_id
-      : !!(m.winner_id && m.winner_id === m.player2_main_id);
-    const winnerSide = winnerIsP1 ? 1 : winnerIsP2 ? 2 : 0;
-    const winnerPartner = m.historical_winner_partner_id || (winnerSide === 1 ? m.player1_partner_id : winnerSide === 2 ? m.player2_partner_id : null);
-    const loserPartner = m.historical_loser_partner_id || (winnerSide === 1 ? m.player2_partner_id : winnerSide === 2 ? m.player1_partner_id : null);
+    const { winnerSide, winnerPartner, loserPartner } = matchPlayerSides(m);
     const onWinnerSide = m.winner_id === player.id || winnerPartner === player.id;
     const winnerMainName = winnerSide === 1 ? m.player1_main_name : winnerSide === 2 ? m.player2_main_name : m.winner_name;
     const loserMainName = winnerSide === 1 ? m.player2_main_name : winnerSide === 2 ? m.player1_main_name : m.loser_name;
@@ -11762,13 +11815,17 @@ function getEntryDeskList() {
       : String(a.deadline || a.date || "9999").localeCompare(String(b.deadline || b.date || "9999"))));
   return { items };
 }
-function getEntryDesk(tournamentId) {
+function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {}) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
   const subs = submissionStmts.listByTournament.all(t.id);
+  const selected = submissionId ? subs.find(s => s.id === submissionId) : null;
+  if (submissionId && !selected) return { error: "申込が見つかりません" };
+  const mailScope = selected ? " AND j.submission_id=?" : "";
+  const mailParams = selected ? [t.id, selected.id] : [t.id];
   const mailBy = new Map();
   for (const job of sqlite.prepare(`SELECT j.submission_id, j.recipient, j.state, j.attempts, j.sent_at, j.due_at, j.wait_reason FROM entry_mail_jobs j
-    JOIN entry_submissions s ON s.id=j.submission_id WHERE s.tournament_id=?`).all(t.id)) {
+    JOIN entry_submissions s ON s.id=j.submission_id WHERE s.tournament_id=?${mailScope}`).all(...mailParams)) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id, []);
     mailBy.get(job.submission_id).push(job);
   }
@@ -11789,14 +11846,14 @@ function getEntryDesk(tournamentId) {
     }
     return playerIds.get(id);
   }
+  const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
   let cross = {};
-  try { cross = findCrossGroupDuplicates(t.id); } catch (err) { console.error("desk cross dup:", err.message); }
+  try { cross = findCrossGroupDuplicates(t.id, { rows: all, subTeam }); } catch (err) { console.error("desk cross dup:", err.message); }
   let data = [];
-  try { data = findEntrantDataIssues(t.id).items || []; } catch (err) { console.error("desk issues:", err.message); }
+  try { data = findEntrantDataIssues(t.id, all).items || []; } catch (err) { console.error("desk issues:", err.message); }
   const dataBy = {}; data.forEach(d => { dataBy[d.id] = d.issues; });
   const ents = {};   // submission_id -> entrants
   all.forEach(e => { if (e.submission_id) (ents[e.submission_id] = ents[e.submission_id] || []).push(e); });
-  const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
   const entSub = {}; all.forEach(e => { entSub[e.id] = e.submission_id || ""; });
 
   // 種目の並び: 要項(event_config)の順。実データだけにある種目は末尾
@@ -11814,7 +11871,7 @@ function getEntryDesk(tournamentId) {
 
   const byRoute = { web: 0, excel: 0, manual: 0 };
   let checks = 0;
-  const rows = subs.map(s => {
+  const rows = (selected ? [selected] : subs).map(s => {
     const list = ents[s.id] || [];
     const live = list.filter(isConfirmedEntry);
     const route = _deskRoute(s);
@@ -11864,21 +11921,28 @@ function getEntryDesk(tournamentId) {
       cancelled: list.filter(e => ["cancelled", "rejected"].includes(e.status || "")).length,
       by_event: byEvent,
       players: list.filter(e => e.status !== "rejected").map(e => {
+        const shared = {
+          entrant_id: e.id, event: e.event, label: _deskLabel(e),
+          kana: e.is_doubles && e.partner_name ? [e.furigana || "", e.partner_furigana || ""].filter(Boolean).join("・") : (e.furigana || ""),
+          status: e.status || "confirmed",
+        };
+        if (summary) return shared;
         const teamEntry = isTeamEntrant(e);
         const members = teamEntry ? entrantMembers(e) : [];
         return {
-          entrant_id: e.id, event: e.event, label: _deskLabel(e),
+          ...shared,
           kind: teamEntry ? "team" : (e.is_doubles && e.partner_name ? "doubles" : "singles"),
           team_label: teamEntry ? String(e.display_name || e.name || e.team || "") : "",
           members, people: _deskPeople(e, members, teamEntry, activePlayerId),
-          kana: e.is_doubles && e.partner_name ? [e.furigana || "", e.partner_furigana || ""].filter(Boolean).join("・") : (e.furigana || ""),
-          zendo: _deskZendo(e), pair_wish: _isPairWish(e), status: e.status || "confirmed",
+          zendo: _deskZendo(e), pair_wish: _isPairWish(e),
         };
       }),
-      issues, mail: mail.map(({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason }) =>
+      issues: summary ? issues.map(({key, type, title}) => ({key, type, title})) : issues,
+      mail: summary ? mail.map(({state}) => ({state})) : mail.map(({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason }) =>
         ({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason })),
     };
   }).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));
+  if (selected) return { row: rows[0] };
   const sumAll = summarizeEntries(all);
   return {
     tournament: { id: t.id, name: t.name, date: t.date || "", venue: t.venue || "", deadline: t.entry_deadline || "",
@@ -11934,31 +11998,77 @@ function zendoEnabled(t) {
   return Object.values(fc.event_overrides || {}).some(o => o && o.zendo_intent && o.zendo_intent !== "hidden");
 }
 
-function getEntryExport(tournamentId) {
-  const t = stmts.getTournament.get(tournamentId);
-  if (!t) return { error: "大会が見つかりません" };
-  const subs = submissionStmts.listByTournament.all(t.id);
-  const all = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=? ORDER BY applied_at, rowid`).all(t.id)
-    .filter(e => !["cancelled", "rejected"].includes(e.status || ""));
-  let cross = {};
-  try { cross = findCrossGroupDuplicates(t.id); } catch (err) { console.error("export cross dup:", err.message); }
-  let data = [];
-  try { data = findEntrantDataIssues(t.id).items || []; } catch (err) { console.error("export issues:", err.message); }
-  const dataBy = {}; data.forEach(d => { dataBy[d.id] = d.issues || []; });
-  const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
-  const entSub = {}; all.forEach(e => { entSub[e.id] = e.submission_id || ""; });
-
+function entryExportConfig(t) {
   let cfg = [];
   try { cfg = typeof t.event_config === "string" ? JSON.parse(t.event_config || "[]") : (t.event_config || []); } catch (_) { cfg = []; }
   if (!Array.isArray(cfg)) cfg = [];
   const cfgBy = {}; cfg.forEach(c => { if (c && c.name) cfgBy[String(c.name)] = c; });
-  const feeRules = _feeResolver(t);
-  const kindOf = e => {
-    const c = cfgBy[e.event];
-    if (c && ["singles", "doubles", "team"].includes(c.type)) return c.type;
-    if (entrantMembers(e).length) return "team";
-    return e.is_doubles ? "doubles" : "singles";
+  return { cfg, cfgBy };
+}
+
+function entryExportKind(e, c, members = entrantMembers(e)) {
+  if (c && ["singles", "doubles", "team"].includes(c.type)) return c.type;
+  if (members.length) return "team";
+  return e.is_doubles ? "doubles" : "singles";
+}
+
+function entryExportAmounts(e, kind, members, c, feeRules) {
+  const fee = savedEntryFee(e);
+  const base = c && c.fee !== "" && c.fee != null ? Number(c.fee) : NaN;
+  const division = String(e.division || "").trim();
+  const categories = Array.isArray(c?.entry_categories) ? c.entry_categories : [];
+  const variableCategoryFee = categories.some(x => x?.fee_override != null && x.fee_override !== "" && Number(x.fee_override) !== base);
+  const studentFee = c?.fee_student != null && c.fee_student !== "" ? Number(c.fee_student) : base;
+  const variableStudentFee = Number.isSafeInteger(studentFee) && studentFee !== base;
+  const qty = kind === "team" ? members.length : kind === "doubles" ? [e.name, e.partner_name].filter(Boolean).length : 1;
+  const canCalculate = Number.isSafeInteger(base) && base >= 0 &&
+    (!variableCategoryFee || categories.some(x => String(x?.value || x?.label || "") === division)) &&
+    (!variableStudentFee || division) && (c?.fee_unit !== "person" || qty > 0);
+  const configuredFee = canCalculate ? feeRules.resolveFee(e.event, division || e.category || "", 0, qty) : null;
+  return { fee, configuredFee, displayFee: fee ?? configuredFee };
+}
+
+// 疑義検査には確定した行だけでなく、同じ大会の全申込を渡す。
+function entryExportChecks(t, rows, subs) {
+  const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
+  let cross = {};
+  try { cross = findCrossGroupDuplicates(t.id, { rows, subTeam }); } catch (err) { console.error("export cross dup:", err.message); }
+  let data = [];
+  try { data = findEntrantDataIssues(t.id, rows).items || []; } catch (err) { console.error("export issues:", err.message); }
+  const dataBy = {}; data.forEach(d => { dataBy[d.id] = d.issues || []; });
+  const entSub = {}; rows.forEach(e => { entSub[e.id] = e.submission_id || ""; });
+  return (e, kind, fee, configuredFee) => {
+    const checks = [];
+    if (!isConfirmedEntry(e)) checks.push("承認待ち");
+    if (fee === null) {
+      checks.push(configuredFee !== null ? "保存額なし・大会設定から算出（要確認）" : "参加費を算出できません（要確認）");
+    } else if (configuredFee !== null && fee !== configuredFee) checks.push("保存額と現在の料金設定が異なります（要確認）");
+    if (kind === "doubles" && !String(e.partner_name || "").trim() && String(e.name || "").trim()) checks.push("ペア希望(選手2が空欄)");
+    (cross[e.id] || []).forEach(c => {
+      const other = subTeam[entSub[c.other_entrant_id]] || c.other_team || "別の団体";
+      const msg = "重複の疑い：" + other + "からも申込";
+      if (!checks.includes(msg)) checks.push(msg);
+    });
+    (dataBy[e.id] || []).forEach(d => {
+      const m = (_DESK_ISSUE[d.code] || [null, "内容を確認してください"])[1];
+      if (!checks.includes(m)) checks.push(m);
+    });
+    if (!String(e.name || "").trim() && kind !== "team") { if (!checks.includes("氏名が空欄です")) checks.push("氏名が空欄です"); }
+    return checks;
   };
+}
+
+function getEntryExport(tournamentId) {
+  const t = stmts.getTournament.get(tournamentId);
+  if (!t) return { error: "大会が見つかりません" };
+  const subs = submissionStmts.listByTournament.all(t.id);
+  const rows = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=? ORDER BY rowid`).all(t.id);
+  const all = rows.filter(e => !["cancelled", "rejected"].includes(e.status || ""))
+    .sort((a, b) => (a.applied_at || "") < (b.applied_at || "") ? -1 : (a.applied_at || "") > (b.applied_at || "") ? 1 : 0);
+  const checksFor = entryExportChecks(t, rows, subs);
+  const { cfg, cfgBy } = entryExportConfig(t);
+  const feeRules = _feeResolver(t);
+  const kindOf = e => entryExportKind(e, cfgBy[e.event]);
   const eventName = e => e.event || "種目未設定";
   const confirmedByEvent = new Map(all.filter(isConfirmedEntry).map(e => [eventName(e), e]));
   const events = [...new Set([...cfg.filter(c => c?.name).map(c => String(c.name)), ...confirmedByEvent.keys()])]
@@ -11989,37 +12099,8 @@ function getEntryExport(tournamentId) {
         .map(v => v === true ? "はい" : String(v));
       if (vals.length) answers[c.key] = vals.join("\n");
     });
-    const checks = [];
-    if (!isConfirmedEntry(e)) checks.push("承認待ち");
-    const fee = savedEntryFee(e);
-    const c = cfgBy[e.event];
-    const base = c && c.fee !== "" && c.fee != null ? Number(c.fee) : NaN;
-    const division = String(e.division || "").trim();
-    const categories = Array.isArray(c?.entry_categories) ? c.entry_categories : [];
-    const variableCategoryFee = categories.some(x => x?.fee_override != null && x.fee_override !== "" && Number(x.fee_override) !== base);
-    const studentFee = c?.fee_student != null && c.fee_student !== "" ? Number(c.fee_student) : base;
-    const variableStudentFee = Number.isSafeInteger(studentFee) && studentFee !== base;
-    const qty = kind === "team" ? members.length : kind === "doubles" ? [e.name, e.partner_name].filter(Boolean).length : 1;
-    const canCalculate = Number.isSafeInteger(base) && base >= 0 &&
-      (!variableCategoryFee || categories.some(x => String(x?.value || x?.label || "") === division)) &&
-      (!variableStudentFee || division) && (c?.fee_unit !== "person" || qty > 0);
-    const configuredFee = canCalculate ? feeRules.resolveFee(e.event, division || e.category || "", 0, qty) : null;
-    let displayFee = fee;
-    if (fee === null) {
-      displayFee = configuredFee;
-      checks.push(configuredFee !== null ? "保存額なし・大会設定から算出（要確認）" : "参加費を算出できません（要確認）");
-    } else if (configuredFee !== null && fee !== configuredFee) checks.push("保存額と現在の料金設定が異なります（要確認）");
-    if (kind === "doubles" && !String(e.partner_name || "").trim() && String(e.name || "").trim()) checks.push("ペア希望(選手2が空欄)");
-    (cross[e.id] || []).forEach(c => {
-      const other = subTeam[entSub[c.other_entrant_id]] || c.other_team || "別の団体";
-      const msg = "重複の疑い：" + other + "からも申込";
-      if (!checks.includes(msg)) checks.push(msg);
-    });
-    (dataBy[e.id] || []).forEach(d => {
-      const m = (_DESK_ISSUE[d.code] || [null, "内容を確認してください"])[1];
-      if (!checks.includes(m)) checks.push(m);
-    });
-    if (!String(e.name || "").trim() && kind !== "team") { if (!checks.includes("氏名が空欄です")) checks.push("氏名が空欄です"); }
+    const { fee, configuredFee, displayFee } = entryExportAmounts(e, kind, members, cfgBy[e.event], feeRules);
+    const checks = checksFor(e, kind, fee, configuredFee);
     const lines = Math.max(1, name.split("\n").length);
     return {
       id: e.id, event: eventName(e), kind, name_text: name, kana_text: kana, team_text: team,
@@ -12076,24 +12157,29 @@ function _prepareEntryPlayerLinks(entry, tournament) {
 }
 
 // 統計と修正Excelの共通原票。連絡先・生年月日はこの境界から返さない。
-function getEntryStatisticsSource(tournamentId) {
+function getEntryStatisticsSource(tournamentId, { includeDetails = true } = {}) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
-  const shaped = getEntryExport(tournamentId);
-  const fees = new Map([...shaped.groups.flatMap(g=>g.entries), ...shaped.review].map(e=>[e.id,e]));
-  const subs = new Map(submissionStmts.listByTournament.all(tournamentId).map(s=>[s.id,s.team_name || ""]));
-  let cfg=[];try{cfg=JSON.parse(t.event_config||"[]");}catch(_){}
-  const groupKey = require("./lib/entry-statistics").groupKey;
   const rows = entrantStmts.listByTournament.all(tournamentId);
+  const submissions = submissionStmts.listByTournament.all(tournamentId);
+  const subs = new Map(submissions.map(s => [s.id, s.team_name || ""]));
+  const { cfg, cfgBy } = entryExportConfig(t);
+  const feeRules = _feeResolver(t);
+  const checksFor = includeDetails ? entryExportChecks(t, rows, submissions) : null;
+  const groupKey = require("./lib/entry-statistics").groupKey;
+  const resolvedPlayers = new Map();
+  const groupKeys = new Map();
   const person = (p, slot) => {
-    const pid=p.player_id && resolvePlayerId(p.player_id), pl=pid&&stmts.getPlayer.get(pid);
+    const id = p.player_id;
+    if (id && !resolvedPlayers.has(id)) resolvedPlayers.set(id, stmts.getPlayer.get(resolvePlayerId(id)));
+    const pl = id && resolvedPlayers.get(id);
     // 承認済みIDを正本にし、改名・ふりがな修正・統合を過去の明細にも反映する。出場所属は当時の記録を残す。
     const valid=pl && !pl.merged_into;
     return {slot,name:valid?pl.name:p.name||"",furigana:valid?(pl.furigana||""):p.furigana||"",team:p.team||"",region:p.region||(valid?pl.branch:"")||"",gender:p.gender||"",category:p.category||"",player_id:valid?pl.id:null,player_no:valid?(pl.player_no||""):""};
   };
   const entries = rows.filter(e=>e.name!=="BYE").map(e=>{
     let ex={};try{ex=JSON.parse(e.extra_json||"{}");}catch(_){}
-    const members=entrantMembers(e), rawKind=(Array.isArray(cfg)&&cfg.find(c=>c.name===e.event)?.type)|| (isTeamEntrant(e)?"team":e.is_doubles?"doubles":"singles"), kind=rawKind==="mixed"?"doubles":rawKind;
+    const members=entrantMembers(e), rawKind=(Array.isArray(cfg)&&cfg.find(c=>c?.name===e.event)?.type)|| (isTeamEntrant(e)?"team":e.is_doubles?"doubles":"singles"), kind=rawKind==="mixed"?"doubles":rawKind;
     let people;
     if(kind==="team") {
       people=members.map((name,i)=>{const p=Array.isArray(ex.members)?ex.members[i]||{}:{};return person({...p,name,team:p.team||e.team,region:p.region||e.region,category:p.category||e.category,gender:p.gender||e.gender},"member:"+i);});
@@ -12102,10 +12188,19 @@ function getEntryStatisticsSource(tournamentId) {
       people=[person(e,"player")];
       if(kind==="doubles")people.push(person({name:e.partner_name,furigana:e.partner_furigana,team:e.partner_team,region:e.partner_region,gender:e.partner_gender,category:e.category,player_id:e.partner_player_id},"partner"));
     }
-    const f=fees.get(e.id), saved=savedEntryFee(e), groupName=subs.get(e.submission_id)||e.team||"（申込団体なし）";
-    return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",group_id:groupKey(groupName),group_name:groupName,
-      applied_at:e.applied_at||"",saved_fee:saved,estimated_fee:saved===null&&f?.fee_estimated?f.display_fee:null,
-      people,checks:f?.checks||[],version:crypto.createHash("sha256").update(JSON.stringify({entry:e,people})).digest("hex")};
+    const groupName = subs.get(e.submission_id) || e.team || "（申込団体なし）";
+    if (!groupKeys.has(groupName)) groupKeys.set(groupName, groupKey(groupName));
+    const exportKind = entryExportKind(e, cfgBy[e.event], members);
+    // 取消・却下行はExcel側で金額推定と確認の対象外。
+    const excluded = ["cancelled", "rejected"].includes(e.status || "");
+    const amounts = excluded
+      ? { fee: savedEntryFee(e), configuredFee: null, displayFee: null }
+      : entryExportAmounts(e, exportKind, members, cfgBy[e.event], feeRules);
+    const { fee, configuredFee, displayFee } = amounts;
+    return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",group_id:groupKeys.get(groupName),group_name:groupName,
+      applied_at:e.applied_at||"",saved_fee:fee,estimated_fee:fee===null?displayFee:null,
+      people,checks:checksFor&&!excluded?checksFor(e,exportKind,fee,configuredFee):[],
+      version:includeDetails?crypto.createHash("sha256").update(JSON.stringify({entry:e,people})).digest("hex"):""};
   });
   return {tournament:{id:t.id,name:t.name||"",date:t.date||"",year:Number(String(t.date||"").slice(0,4))||null,closed:!!_entryClosedReason(t)&&(_deskState(t)==="closed"||t.status==="completed")},entries};
 }
@@ -14136,12 +14231,13 @@ function applyEntrantPlayerSync(tournamentId, opts) {
 }
 
 
-function findCrossGroupDuplicates(tournamentId) {
-  const rows = sqlite.prepare(`SELECT e.*, s.team_name AS sub_team FROM entrants e
+function findCrossGroupDuplicates(tournamentId, prepared) {
+  const rows = prepared ? prepared.rows.filter(e => !["cancelled", "rejected"].includes(e.status)) : sqlite.prepare(`SELECT e.*, s.team_name AS sub_team FROM entrants e
     LEFT JOIN entry_submissions s ON s.id = e.submission_id
     WHERE e.tournament_id = ? AND COALESCE(e.status,'confirmed') NOT IN ('cancelled','rejected')`).all(tournamentId);
   const nk = (n) => _foldNameVariants(_normName(n));
-  const groupOf = (e) => _foldNameVariants(_normName(e.submission_id ? (e.sub_team || e.team) : e.team));
+  const submittedTeam = e => prepared ? prepared.subTeam[e.submission_id] : e.sub_team;
+  const groupOf = e => _foldNameVariants(_normName(e.submission_id ? (submittedTeam(e) || e.team) : e.team));
   // 1出場から人物を取り出す(団体戦はメンバー名だけ。ふりがなは無い)
   const persons = (e) => {
     if (e.is_doubles && e.partner_name) {
@@ -14188,7 +14284,7 @@ function findCrossGroupDuplicates(tournamentId) {
         if (checks.some(c => c === false)) continue;     // 読みが違う=別人
         add(a.id, { kind: "pair", level: checks.every(c => c === true) ? "strong" : "name_only", event: ev,
           name: `${normalizeName(a.name)} / ${normalizeName(a.partner_name)}`,
-          other_team: b.sub_team || b.team || "", other_entrant_id: b.id });
+          other_team: submittedTeam(b) || b.team || "", other_entrant_id: b.id });
         pairHit.add(a.id + "|" + b.id);
       }
     });
@@ -14201,7 +14297,7 @@ function findCrossGroupDuplicates(tournamentId) {
         let level = "name_only";
         if (a.furi && b.furi) { if (a.furi !== b.furi) continue; level = "strong"; }
         add(a.e.id, { kind: "person", level, event: ev, name: a.name,
-          other_team: b.e.sub_team || b.e.team || "", other_entrant_id: b.e.id });
+          other_team: submittedTeam(b.e) || b.e.team || "", other_entrant_id: b.e.id });
       }
     });
   });
@@ -14294,8 +14390,8 @@ function setEntrantEntryRound(entrantId, entryRound) {
 //   club_variant        同一所属とみられる表記ゆれ(_normClub同値グループに複数の生表記)
 //   age_mismatch/birth_missing  年齢チェック種目(age_check.mode=birthdate)で区分の年齢範囲外/生年月日欠落
 //   player_link_mismatch 連携先の選手DBの氏名と entrant 氏名が不一致(リンク先違いの疑い)
-function findEntrantDataIssues(tournamentId) {
-  const rows = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=?`).all(tournamentId);
+function findEntrantDataIssues(tournamentId, preparedRows) {
+  const rows = preparedRows || sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=?`).all(tournamentId);
   const items = [];
 
   // 事前集計1: 重複申込(同種目内で 正規化氏名+正規化所属 が一致する組。rejected は除外)
@@ -14321,7 +14417,7 @@ function findEntrantDataIssues(tournamentId) {
     if (forms.length >= 2) clubMajority[norm] = forms.sort((a, b) => b[1] - a[1])[0][0];
   }
   // 事前集計3: 年齢チェック設定(種目名 → {asOf, cats})。age_check.mode==="birthdate" の種目のみ。
-  const t = getTournament(tournamentId);
+  const t = stmts.getTournament.get(tournamentId);
   const ageCfg = {};
   try {
     const evCfg = typeof t.event_config === "string" ? JSON.parse(t.event_config || "[]") : (t.event_config || []);
@@ -14333,6 +14429,11 @@ function findEntrantDataIssues(tournamentId) {
     });
   } catch (_) {}
 
+  const linkedPlayers = new Map();
+  const linkedPlayer = id => {
+    if (!linkedPlayers.has(id)) linkedPlayers.set(id, getPlayerRecord(id));
+    return linkedPlayers.get(id);
+  };
   for (const e of rows) {
     const evName = String(e.event || "");
     const inf = inferGenderCategory(evName, "", "");   // 種目名のみからの推定値
@@ -14355,7 +14456,7 @@ function findEntrantDataIssues(tournamentId) {
     // 無ければ苗字辞書の推定。連携選手にふりがながあれば辞書に無い苗字でも一括修正で埋まる。
     if (!isTeam && (!e.furigana || !String(e.furigana).trim())) {
       let sug = "";
-      if (e.player_id) { const pl = getPlayer(e.player_id); if (pl && pl.furigana) sug = pl.furigana; }
+      if (e.player_id) { const pl = linkedPlayer(e.player_id); if (pl && pl.furigana) sug = pl.furigana; }
       if (!sug) sug = lookupFurigana(e.surname) || lookupFurigana(e.name) || "";
       issues.push({ code: "missing_furigana", field: "furigana",
         label: "ふりがな未設定(ふりがな順が崩れる)", suggested: sug });
@@ -14406,7 +14507,7 @@ function findEntrantDataIssues(tournamentId) {
     // 選手DB連携先の氏名不一致: player_id が指す選手と entrant の氏名が食い違う(リンク先違いの疑い)。
     // 修正は既存の連携UI(候補提示→人が確定)で行う。姓名の空白差は正規化して無視。
     if (!isTeam && e.player_id) {
-      const pl = getPlayer(e.player_id);
+      const pl = linkedPlayer(e.player_id);
       const eN = normalizeName(e.name).replace(/\s/g, "");
       const pN = pl ? normalizeName(pl.name).replace(/\s/g, "") : "";
       if (pl && eN && pN && eN !== pN) {
@@ -17268,7 +17369,7 @@ module.exports = {
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
   getAllBest8,
-  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments, getDirectoryHistoricalMatches,
+  getPlayers, getPlayer, createPlayer, issuePlayerNumber, updatePlayer, deletePlayer, deleteAllPlayers, completedPlayerIdsForTournaments, getDirectoryHistoricalMatches, getDirectoryPlayers, getDirectoryTournaments, getDirectoryMatchSides,
   mergePlayers, unmergePlayers, listPlayerMerges, resolvePlayerId, findDuplicatePlayerCandidates,
   // 所属履歴 (#298)
   listAffiliations, currentAffiliations, affiliationAt, addAffiliation, endAffiliation, deleteAffiliation, backfillAffiliations,

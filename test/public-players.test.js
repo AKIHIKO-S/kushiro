@@ -115,7 +115,7 @@ test("名鑑の先頭文字: 読みと英字表示名からページ分け前に
     person("off", "Ｂ非公開", "あひこうかい", { historical_roster_private:1 }),
   ];
   const list = PP.create({
-    kvGet: () => "初期文字の合成データ", getPlayers: () => entries, getTournaments: () => [], getPlayer: () => null
+    kvGet: () => "初期文字の合成データ", getDirectoryPlayers: () => entries, getDirectoryTournaments: () => [], getDirectoryMatchSides: () => [], getPlayer: () => null
   });
   const names = (initial, query = {}) => list.listPlayers({ initial, sort:"kana", ...query }).items.map(p => p.name);
   assert.deepEqual(names("あ"), ["赤木 検証"]);
@@ -156,7 +156,7 @@ test("大会名と氏名・所属・かなを組み合わせて公開済みの�
 });
 
 test("性別未設定を男子として数えない", () => {
-  const fake = PP.create({ ...db, getPlayers: () => [
+  const fake = PP.create({ ...db, getDirectoryPlayers: () => [
     {id:"a", name:"検証甲", gender:"male"}, {id:"b", name:"検証乙", gender:"female"}, {id:"c", name:"検証丙", gender:""}],
     getPlayer: () => null });
   assert.deepEqual(fake.listPlayers({}).counts, {male:1, female:1, unknown:1});
@@ -290,8 +290,8 @@ test("詳細の大会キーと種目種別: 年度境界、同名・同日開催
   });
   const read = PP.create({
     kvGet: () => "fixture-secret",
-    getPlayers: () => [{id, name:names[0]}, {id:partner, name:names[1]}, {id:opp, name:names[2]}],
-    getTournaments: () => tours.map(id => ({id, public_view_enabled:1, event_config:'[{"name":"一般の部","type":"singles"}]'})),
+    getDirectoryPlayers: () => [{id, name:names[0]}, {id:partner, name:names[1]}, {id:opp, name:names[2]}],
+    getDirectoryTournaments: () => tours.map(id => ({id, public_view_enabled:1, event_config:'[{"name":"一般の部","type":"singles"}]'})),
     getPlayer: () => ({matches:[
       win(tours[0], "2027-04-01", "一般の部"),
       win(tours[0], "2027-04-01", "女子一般", {winner_partner_id:partner, winner_partner_name:names[1]}),
@@ -510,4 +510,28 @@ test("⑪ 名鑑(旧デザイン)用: 男女で絞れる・並びの種類・男
   assert.ok(me.appearances >= 1 && me.wins + me.losses >= 1);
   assert.equal(PP.kanaRowOf("ぎんじ"), "か行", "濁点は元の仮名の行");
   assert.equal(PP.kanaRowOf("パンダ"), "は行"); assert.equal(PP.kanaRowOf("ABC"), "他"); assert.equal(PP.kanaRowOf(""), "他"); assert.equal(PP.kanaRowOf("ア"), "あ行");
+});
+
+test("一覧は個人明細を取得せず、台帳版が変わるまで全ページ共通の集計を使う", () => {
+  let reads = 0;
+  const directory = PP.create({
+    ...db,
+    getPlayer() { assert.fail("一覧で個人明細を照会した"); },
+    getDirectoryMatchSides() { reads++; return db.getDirectoryMatchSides(); },
+  });
+  const page = directory.listPlayers({});
+  directory.listPlayers({ page: 2 });
+  assert.equal(reads, 1);
+  assert.equal(page.items.length, 50);
+  const info = directory.listPlayers({ q: A.name }).items[0];
+  const detail = pp.playerPage(info.pid);
+  assert.deepEqual([info.wins, info.losses, info.appearances], [detail.wins, detail.losses, detail.appearances]);
+  db.updateTournament(T.id, { public_view_enabled: false });
+  try {
+    const hidden = directory.listPlayers({ q: A.name }).items[0];
+    assert.equal(reads, 2);
+    assert.ok(hidden.wins < info.wins);
+  } finally {
+    db.updateTournament(T.id, { public_view_enabled: true });
+  }
 });

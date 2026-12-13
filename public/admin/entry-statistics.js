@@ -75,19 +75,30 @@
     const alive = () => token === generation && box.isConnected;
     function withHero(fallback, component, props) {
       const slot = h("div", { class: "es-ui-slot" }, fallback);
-      loadUI().then(ui => {
+      // 二重のフレーム待ちで、標準操作欄を先に描画してから追加部品を読み込む。
+      root.requestAnimationFrame(() => root.requestAnimationFrame(() => {
         if (!alive() || !box.contains(slot)) return;
-        const view = h("div", { class: "es-hero-widget", hidden: true });
-        slot.append(view);
-        try {
-          widgets.push(ui[component](view, props));
-          fallback.hidden = true;
-          view.hidden = false;
-        } catch (error) {
-          view.remove();
-          throw error;
-        }
-      }).catch(() => { /* 端末で追加部品を読み込めない場合も、既存の操作欄を使える。 */ });
+        loadUI().then(ui => {
+          if (!alive() || !box.contains(slot)) return;
+          const upgrade = () => {
+            if (!alive() || !box.contains(slot)) return;
+            if (fallback.contains(doc.activeElement)) {
+              fallback.addEventListener("focusout", () => root.requestAnimationFrame(upgrade), { once: true });
+              return;
+            }
+            const view = h("div", { class: "es-hero-widget", hidden: true });
+            slot.append(view);
+            try {
+              widgets.push(ui[component](view, props));
+              fallback.hidden = true;
+              view.hidden = false;
+            } catch {
+              view.remove();
+            }
+          };
+          upgrade();
+        }).catch(() => { /* 追加部品が読み込めない間は標準操作欄を使える。 */ });
+      }));
       return slot;
     }
     const path = tail => "/api/admin/entry-statistics/" + encodeURIComponent(S.tid) + tail;
@@ -98,24 +109,68 @@
     const comparisons = () => currentGroup() ? currentGroup().comparisons : S.data.comparisons;
     const value = (m, metric = S.metric) => amount(m, metric);
     const unit = () => METRICS[S.metric][1];
+    const partFields = {
+      details: ["normalized_entries", "people", "issues"],
+      appearances: ["player_appearances", "appearance_unlinked"],
+      cumulative: ["cumulative"],
+    };
+    let partRequests = new Map();
+    function statisticsUrl(part) {
+      const query = new URLSearchParams({ part });
+      if (S.tid) query.set("tournament_id", S.tid);
+      return "/api/admin/entry-statistics?" + query;
+    }
+    function ensurePart(part) {
+      const data = S.data, fields = partFields[part];
+      if (fields.every(key => Object.hasOwn(data, key))) return Promise.resolve();
+      const pending = partRequests;
+      if (!pending.has(part)) {
+        const requestId = S.requestId;
+        const request = root.TT.api.get(statisticsUrl(part)).then(result => {
+          if (!alive() || data !== S.data || requestId !== S.requestId) return;
+          if (!result || result.error || result.selected_id !== data.selected_id ||
+              !fields.every(key => Object.hasOwn(result, key))) {
+            throw new Error(result?.error || "統計の詳細を取得できませんでした。");
+          }
+          for (const key of fields) data[key] = result[key];
+        }).finally(() => pending.delete(part));
+        pending.set(part, request);
+      }
+      return pending.get(part);
+    }
+    async function loadDetailsInto(part, container, display) {
+      const requestId = S.requestId;
+      const visible = () => alive() && requestId === S.requestId && box.contains(container);
+      container.replaceChildren(text("読み込んでいます…", "es-loading"));
+      try {
+        await ensurePart(part);
+        if (visible()) display();
+      } catch (error) {
+        if (visible()) container.replaceChildren(text(error.message || "通信できませんでした。", "es-warning"),
+          button("もう一度読み込む", () => loadDetailsInto(part, container, display), { class: "es-button" }));
+      }
+    }
     async function load() {
       const requestId = ++S.requestId;
       box.setAttribute("aria-busy", "true");
-      if (S.mode === "tournament") loadUI().catch(() => {});
       try {
-        const data = await root.TT.api.get("/api/admin/entry-statistics" + (S.mode === "annual" ? "?scope=annual" + (S.annualYear ? "&year=" + encodeURIComponent(S.annualYear) : "") : S.tid ? "?tournament_id=" + encodeURIComponent(S.tid) : ""));
+        const data = await root.TT.api.get(S.mode === "annual"
+          ? "/api/admin/entry-statistics?scope=annual" + (S.annualYear ? "&year=" + encodeURIComponent(S.annualYear) : "")
+          : statisticsUrl("summary"));
         if (!alive() || requestId !== S.requestId) return;
         if (!data || data.error) throw new Error(data && data.error || "統計を取得できませんでした。");
+        partRequests = new Map();
         S.data = data; S.tid = data.selected_id || S.tid;
         if (S.mode === "annual") S.annualYear = String(data.year);
         else S.group = data.groups.some(g => g.id === S.group) ? S.group : "all";
         rememberMode();
         S.preview = null; render();
+        if (S.pendingEdit) openPendingEdit();
       } catch (e) {
         if (!alive() || requestId !== S.requestId) return;
         clearWidgets();
         box.replaceChildren(h("h1", {}, "申込・参加費の統計"), text(e.message || "通信できませんでした。", "es-warning"), button("もう一度読み込む", load, { class: "es-button" }));
-      } finally { if (alive()) box.setAttribute("aria-busy", "false"); }
+      } finally { if (alive() && requestId === S.requestId) box.setAttribute("aria-busy", "false"); }
     }
     function controls() {
       const data = S.data;
@@ -243,7 +298,15 @@
     }
     function cumulative() {
       const data = S.data.cumulative;
-      if (!data || !data.available) return h("section", {}, h("h2", {}, "申込の累積推移"), text(data && data.reason ? reason(data.reason) : "受付開始日と申込日時の確認後に表示します。", "es-warning"));
+      if (!data) {
+        const section = h("section", {}, h("h2", {}, "申込の累積推移"), h("div", {}));
+        const body = section.lastElementChild;
+        root.queueMicrotask(() => {
+          if (alive() && box.contains(section)) loadDetailsInto("cumulative", body, () => section.replaceWith(cumulative()));
+        });
+        return section;
+      }
+      if (!data.available) return h("section", {}, h("h2", {}, "申込の累積推移"), text(data && data.reason ? reason(data.reason) : "受付開始日と申込日時の確認後に表示します。", "es-warning"));
       const days = [...new Set(data.series.flatMap(s => s.days.map(d => d.day)))].filter(number).sort((a, b) => a - b);
       if (!days.length) return h("section", {}, h("h2", {}, "申込の累積推移"), text("累積を表示できる受付日がありません。"));
       if (!days.includes(S.day)) S.day = days[days.length - 1];
@@ -269,24 +332,41 @@
         table(S.day + "日目の累積（全体）", ["年度・大会", METRICS[S.metric][0], "金額不明件数"], selected.map(s => [s.name, s.point ? (number(s.point[S.metric]) ? int(s.point[S.metric]) + unit() : "未確定") : "この日の記録なし", s.point ? int(s.point.unknown_fee_entries) : "記録なし"])),
         text("受付推移は全体を表示します。空欄・未確認の日を0件として補完しません。"));
     }
+    function lazyPanel(part, label, readRows, create, className) {
+      const heading = h("summary", {});
+      const body = h("div", {});
+      const updateHeading = rows => { heading.textContent = label + (rows ? "（" + rows.length + (part === "appearances" ? "人" : "行") + "）" : ""); };
+      updateHeading(readRows());
+      const panel = h("details", { class: className, ontoggle: () => {
+        if (!panel.open || !alive() || !box.contains(panel) || body.childNodes.length) return;
+        loadDetailsInto(part, body, () => {
+          const rows = readRows();
+          updateHeading(rows);
+          body.replaceChildren(create(rows));
+        });
+      } }, heading, body);
+      return panel;
+    }
     function details() {
-      const data = S.data, filtered = rows => rows.filter(r => S.group === "all" || r.group_id === S.group);
-      const entries = filtered(data.normalized_entries), people = filtered(data.people);
-      const issues = data.issues.filter(r => S.group === "all" || entries.some(e => e.id === r.entrant_id));
-      const lazy = (label, create) => { const body = h("div", {}), node = h("details", { ontoggle: () => { if(node.open && !body.childNodes.length) body.append(create()); } }, h("summary", {}, label), body); return node; };
+      const data = S.data;
+      const filtered = rows => rows && (S.group === "all" ? rows : rows.filter(r => r.group_id === S.group));
       return h("section", { class: "es-details" }, h("h2", {}, "集計の根拠と全明細"),
-        lazy("申込明細（" + entries.length + "行）", () => h("div", {}, text("1申込に参加費1つ。複は1組、団体は1チーム。取消・却下・承認待ちは集計対象外です。"), table("申込単位の明細", ["申込ID", "申込団体", "種目", "区分", "状態", "申込日", "保存額", "算出額", "金額区分", "確認事項"], entries.map(e => [e.id, e.group_name, e.event, e.division, status(e.status), e.applied_at || "未確認", number(e.saved_fee) ? int(e.saved_fee) : "", number(e.estimated_fee) ? int(e.estimated_fee) : "", number(e.saved_fee) ? "保存" : number(e.estimated_fee) ? "算出" : "不明", checks(e.checks)])))),
-        lazy("選手明細（" + people.length + "行）", () => h("div", {}, text("選手×出場枠で1行。参加費を各選手へ複製しません。"), table("氏名と所属を分離した選手明細", ["申込ID", "申込団体", "選手ID", "氏名", "かな", "出場所属", "支部", "性別", "種目", "区分", "状態", "修正"], people.map(p => [p.entrant_id || p.entry_id, p.group_name, playerNumber(p) || "未照合", h("strong", { class: "es-player-name" }, p.name || "未登録"), p.furigana, p.team, p.region, genderLabel(p.gender), p.event, p.division || p.category, status(p.status), button("修正", () => editPerson(p), { class: "es-button" })])))),
-        lazy("疑義一覧（" + issues.length + "行）", () => issues.length ? table("対象外・要確認の申込", ["申込ID", "団体", "種目", "状態", "確認事項", "修正する選手"], issues.map(i => [i.entrant_id, i.group_name, i.event, status(i.status), checks(i.checks), h("div", { class: "es-issue-actions" }, people.filter(p => p.entrant_id === i.entrant_id || p.entry_id === i.entrant_id).map(p => button((p.name || "未登録選手") + "を修正", () => editPerson(p), { class: "es-button" })))])) : text("疑義はありません。")));
+        lazyPanel("details", "申込明細", () => filtered(data.normalized_entries), (entries) => h("div", {}, text("1申込に参加費1つ。複は1組、団体は1チーム。取消・却下・承認待ちは集計対象外です。"), table("申込単位の明細", ["申込ID", "申込団体", "種目", "区分", "状態", "申込日", "保存額", "算出額", "金額区分", "確認事項"], entries.map(e => [e.id, e.group_name, e.event, e.division, status(e.status), e.applied_at || "未確認", number(e.saved_fee) ? int(e.saved_fee) : "", number(e.estimated_fee) ? int(e.estimated_fee) : "", number(e.saved_fee) ? "保存" : number(e.estimated_fee) ? "算出" : "不明", checks(e.checks)])))),
+        lazyPanel("details", "選手明細", () => filtered(data.people), (people) => h("div", {}, text("選手×出場枠で1行。参加費を各選手へ複製しません。"), table("氏名と所属を分離した選手明細", ["申込ID", "申込団体", "選手ID", "氏名", "かな", "出場所属", "支部", "性別", "種目", "区分", "状態", "修正"], people.map(p => [p.entrant_id || p.entry_id, p.group_name, playerNumber(p) || "未照合", h("strong", { class: "es-player-name" }, p.name || "未登録"), p.furigana, p.team, p.region, genderLabel(p.gender), p.event, p.division || p.category, status(p.status), button("修正", () => editPerson(p), { class: "es-button" })])))),
+        lazyPanel("details", "疑義一覧", () => {
+          if (!data.issues || S.group === "all") return data.issues;
+          const ids = new Set(filtered(data.normalized_entries).map(entry => entry.id));
+          return data.issues.filter(issue => ids.has(issue.entrant_id));
+        }, (issues) => issues.length ? table("対象外・要確認の申込", ["申込ID", "団体", "種目", "状態", "確認事項", "修正する選手"], issues.map(i => [i.entrant_id, i.group_name, i.event, status(i.status), checks(i.checks), h("div", { class: "es-issue-actions" }, i.people.map(p => button((p.name || "未登録選手") + "を修正", () => editPerson({ ...p, entrant_id: i.entrant_id }), { class: "es-button" })))])) : text("疑義はありません。")));
     }
     function checks(items) { return (items || []).map(x => typeof x === "string" ? x : x.message || x.detail || x.type || x.code || "要確認").join("、"); }
     function appearances() {
-      const rows = (S.data.player_appearances || []).filter(p => S.group === "all" || p.group_ids.includes(S.group));
       const records = fromRecords(S.data.selected);
-      return h("details", { class:"es-appearances" }, h("summary", {}, (records ? "選手別・同大会の参加回数（" : "選手別・同大会の確定申込回数（") + rows.length + "人）"),
+      const readRows = () => S.data.player_appearances?.filter(p => S.group === "all" || p.group_ids.includes(S.group));
+      return lazyPanel("appearances", records ? "選手別・同大会の参加回数" : "選手別・同大会の確定申込回数", readRows, rows => h("div", {},
         text(records ? "出典: " + SOURCE_LABEL + "。選手DBに無い人と同姓同名は、氏名が同じなら1人として数えます。" : "選択した開催回までの登録データを選手IDで集計。同一開催回の複数種目は1回です。確定申込に基づく回数で、当日の実出場・欠場を確定したものではありません。"),
         S.data.appearance_unlinked ? text("ID未照合 " + int(S.data.appearance_unlinked) + "枠は集計対象外です。", "es-warn-text") : null,
-        table("選手別の出場履歴", ["選手番号", "氏名", "かな", S.group === "all" ? "通算" : "選択団体／通算", "出場年度・開催回"], rows.map(p => [playerNumber(p), h("strong", {class:"es-player-name"}, p.name), p.furigana, S.group === "all" ? p.count + "回" : (p.group_counts[S.group] || 0) + "回／" + p.count + "回", p.tournaments.map(t => (t.year ? t.year + "年度 · " : "") + t.name).join(" ／ ")])));
+        table("選手別の出場履歴", ["選手番号", "氏名", "かな", S.group === "all" ? "通算" : "選択団体／通算", "出場年度・開催回"], rows.map(p => [playerNumber(p), h("strong", {class:"es-player-name"}, p.name), p.furigana, S.group === "all" ? p.count + "回" : (p.group_counts[S.group] || 0) + "回／" + p.count + "回", p.tournaments.map(t => (t.year ? t.year + "年度 · " : "") + t.name).join(" ／ ")]))), "es-appearances");
     }
     function definitions() {
       const entries = Object.entries(S.data.definitions || {});
@@ -325,9 +405,11 @@
     }
     async function showCorrectionPreview(changes, target) {
       target.replaceChildren(text("変更内容を確認しています…"));
+      const requestId = S.requestId;
+      const visible = () => alive() && requestId === S.requestId && box.contains(target);
       try {
-        const result = await root.TT.api.post(path("/corrections"), { changes, preview: true });
-        if (!alive()) return;
+        const [result] = await Promise.all([root.TT.api.post(path("/corrections"), { changes, preview: true }), ensurePart("details")]);
+        if (!visible()) return;
         if (!result || result.error) throw new Error(result && result.error || "変更内容を確認できませんでした。");
         const approved = result.changes;
         if (!Array.isArray(approved) || !approved.length) { target.replaceChildren(text("適用する変更はありません。")); return; }
@@ -340,10 +422,11 @@
             await load();
           } catch (err) { if (alive()) { target.append(text(err.message, "es-warning")); apply.disabled = false; } }
         }, { class: "es-button es-primary" });
+        const entriesById = new Map(S.data.normalized_entries.map(entry => [entry.id, entry]));
         target.replaceChildren(h("h3", {}, "適用前の変更確認"), text("表示した申込と版番号の変更だけを適用します。版が変わっている場合は再読み込みしてください。"),
           table("適用する変更", ["申込ID", "対象", "項目", "変更前", "変更後"], approved.flatMap(change => {
             const preview = (result.preview_changes || []).find(p => p.entrant_id === change.entrant_id && p.slot === change.slot);
-            const entry = S.data.normalized_entries.find(e => e.id === change.entrant_id);
+            const entry = entriesById.get(change.entrant_id);
             const person = entry && entry.people.find(p => p.slot === change.slot);
             const display = v => v === null || v === undefined || v === "" ? "空欄" : String(v);
             const keys = new Set(Object.keys(change.fields || {}));
@@ -357,7 +440,7 @@
               return [change.entrant_id, SLOT_LABELS[change.slot] || change.slot, FIELD_LABELS[key] || key, key === "gender" ? genderLabel(before) : display(before), key === "gender" ? genderLabel(after) : display(after)];
             });
           })), apply, button("適用せず閉じる", () => target.replaceChildren(), { class: "es-button" }));
-      } catch (err) { if (alive()) target.replaceChildren(text(err.message, "es-warning")); }
+      } catch (err) { if (visible()) target.replaceChildren(text(err.message, "es-warning")); }
     }
     const FIELD_LABELS = { name: "氏名", furigana: "かな", team: "出場所属", region: "支部", gender: "性別", division: "料金区分", player_id: "選手ID", fee: "保存額（円）" };
     const SLOT_LABELS = { player: "選手", partner: "相方", "member:0": "団体メンバー1" };
@@ -489,12 +572,19 @@
         current().entries === 0 ? text("確定申込は0件です。実データだけを表示しています。", "es-empty") : null,
         // 参加記録の大会には申込明細が無いので、明細・修正・比較設定は出さない
         appearances(), ...(records ? [] : [details(), correctionTools(), settings()]), definitions()].filter(node => node !== null));
-      if (S.pendingEdit) {
-        const target = data.people.find(p => (p.entrant_id || p.entry_id) === S.pendingEdit.entrant_id && p.slot === S.pendingEdit.slot);
-        S.pendingEdit = null;
-        if (target && !records) { editPerson(target, true); box.querySelector("#es-correction-preview").scrollIntoView({ block:"center" }); }
-      }
       box.setAttribute("aria-busy", "false");
+    }
+    function openPendingEdit() {
+      const pending = S.pendingEdit;
+      S.pendingEdit = null;
+      const area = box.querySelector("#es-correction-preview");
+      if (!area) return;
+      area.scrollIntoView({ block: "center" });
+      loadDetailsInto("details", area, () => {
+        const target = S.data.people.find(p => (p.entrant_id || p.entry_id) === pending.entrant_id && p.slot === pending.slot);
+        if (target) editPerson(target, true);
+        else area.replaceChildren(text("修正対象の枠を特定できません。再読み込みしてください。", "es-warning"));
+      });
     }
     root.queueMicrotask(load);
     return box;

@@ -6,6 +6,18 @@ test('申込集計モードの統計・Excel修正は管理者専用で、同じ
  const path='/api/admin/entry-statistics/'+tournament.id;
  assert.ok([401,403].includes((await fetch(base+'/api/admin/entry-statistics?tournament_id='+tournament.id)).status));
  const response=await fetch(base+'/api/admin/entry-statistics?tournament_id='+tournament.id,{headers});assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);const json=await response.json();assert.equal(json.selected.entries,1);assert.equal(json.selected.unique_players,null);assert.equal(json.selected_series,'HTTP統計合成');assert.deepEqual(json.series.find(s=>s.key===json.selected_series).tournaments.map(x=>x.id),[tournament.id]);assert.ok(!JSON.stringify(json).includes('contact_email'));
+ const query = base + '/api/admin/entry-statistics?tournament_id=' + tournament.id;
+ const partial = async part => {
+   const res = await fetch(query + '&part=' + part, { headers });
+   assert.equal(res.status, 200);
+   assert.match(res.headers.get('cache-control'), /no-store/);
+   return res.json();
+ };
+ const [summary, details, appearances, cumulative] = await Promise.all(['summary', 'details', 'appearances', 'cumulative'].map(partial));
+ assert.ok(!Object.hasOwn(summary, 'people'));
+ assert.equal(details.people[0].entrant_id, e.id);
+ assert.deepEqual({ ...summary, ...details, ...appearances, ...cumulative }, json);
+ assert.equal((await fetch(query + '&part=details')).status, 401);
  assert.equal((await fetch(base+'/api/admin/entry-statistics?scope=annual&year=2025')).status,401);
  const annualResponse=await fetch(base+'/api/admin/entry-statistics?scope=annual&year=2025',{headers});assert.equal(annualResponse.status,200);assert.match(annualResponse.headers.get('cache-control'),/no-store/);
  const annual=await annualResponse.json();assert.equal(annual.year,2025);assert.ok(annual.tournaments.some(x=>x.tournament_id===tournament.id));assert.ok(annual.totals.entries>=1);assert.deepEqual(annual.unmatched_entries.map(x=>[x.tournament_id,x.entrant_id,x.slot,x.name]),[[tournament.id,e.id,'player',p.name]]);assert.ok(!JSON.stringify(annual).includes('contact_email'));

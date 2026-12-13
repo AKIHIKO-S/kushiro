@@ -14,9 +14,9 @@ const fs = require("fs");
 const path = require("path");
 
 test("② 切替ボタンはオーナー権限のときだけ作る", () => {
-  const html = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "index.html"), "utf8");
-  assert.ok(/if \(!\(A\.session && A\.session\.owner\)\) \{ box\.hidden = true; return box; \}/.test(html));
-  assert.ok(html.includes("A.renderModeSwitch();   // 権限が分かったので"), "権限が分かった時点で表示を作り直す");
+  const source = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "admin-app.js"), "utf8");
+  assert.ok(/if \(!\(A\.session && A\.session\.owner\)\) \{ box\.hidden = true; return box; \}/.test(source));
+  assert.ok(source.includes("A.renderModeSwitch();   // 権限が分かったので"), "権限が分かった時点で表示を作り直す");
 });
 
 test("① 切替APIはオーナーだけ(一般の運営は拒否)", async t => {

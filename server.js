@@ -1887,7 +1887,8 @@ app.get("/api/entry-desk/tournaments", requireAdmin, (req, res) => {
   res.json(db.getEntryDeskList());
 });
 app.get("/api/tournaments/:id/desk", requireAdmin, (req, res) => {
-  const r = db.getEntryDesk(req.params.id);
+  const submissionId = typeof req.query.submission_id === "string" ? req.query.submission_id : "";
+  const r = db.getEntryDesk(req.params.id, { summary: !submissionId && req.query.view === "summary", submissionId });
   res.setHeader("Cache-Control", "no-store");
   if (r.error) return res.status(404).json(r);
   res.json(r);
@@ -4000,7 +4001,10 @@ app.post("/api/entrants/:id/resolve-branch", requireAdmin, (req, res) => {
 const entryStatistics = require("./lib/entry-statistics");
 app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
   res.set("Cache-Control","no-store");
-  const r=req.query.scope==="annual" ? entryStatistics.buildAnnualStatistics(db,req.query.year) : entryStatistics.buildStatistics(db,String(req.query.tournament_id||""));res.status(r.error?r.status||400:200).json(r);
+  const r = req.query.scope === "annual"
+    ? entryStatistics.buildAnnualStatistics(db, req.query.year)
+    : entryStatistics.buildStatistics(db, String(req.query.tournament_id || ""), { part: req.query.part });
+  res.status(r.error ? r.status || 400 : 200).json(r);
 });
 app.put("/api/admin/entry-statistics/:id/settings",requireAdmin,(req,res)=>{
   const r=entryStatistics.saveSettings(db,req.params.id,req.body||{});res.status(r.error?r.status||400:200).json(r);
@@ -6066,7 +6070,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       if (err) return res.status(404).type("html").send("<h1>not found</h1>");
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
-      const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:entry-desk|entry-statistics)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+      const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);

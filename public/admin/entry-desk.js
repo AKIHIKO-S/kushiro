@@ -28,7 +28,9 @@
   const doc = root.document;
   const ROUTE = { web: "ウェブ申込", excel: "Excel取込", manual: "本部で入力" };
   const WD = "日月火水木金土";
-  const isPC = () => root.matchMedia("(min-width:960px)").matches;
+  let deskViewport;
+  const isPC = () => deskViewport.matches;
+  let renderedPC, listFocus;
   const store = {
     get(k) { try { return root.localStorage.getItem(k) || ""; } catch (_) { return ""; } },
     set(k, v) { try { root.localStorage.setItem(k, v); } catch (_) {} },
@@ -479,7 +481,10 @@
   }
 
   // ── 受付 ──
+  let deskRequest;
+  const deskUrl = tid => "/api/tournaments/" + encodeURIComponent(tid) + "/desk";
   async function showDesk(tid, keep) {
+    const request = deskRequest = Symbol();
     S.view = "desk";
     if (S.tid !== tid) { closeDrawer(true); S.q = ""; S.only = "all"; S.sort = ""; S.dir = 1; S.ev = ""; S.picked = ""; S.data = null; }
     S.tid = tid;
@@ -487,9 +492,10 @@
     const scrollY = keep ? root.scrollY : 0;
     if (!keep || !S.data) frame("desk", h("p", { class: "ed-loading" }, "申込を読み込んでいます…"));
     let d = null;
-    try { d = await api().get("/api/tournaments/" + encodeURIComponent(tid) + "/desk"); } catch (_) {}
-    if (S.view !== "desk" || S.tid !== tid) return;
+    try { d = await api().get(deskUrl(tid) + "?view=summary"); } catch (_) {}
+    if (deskRequest !== request || S.view !== "desk" || S.tid !== tid) return;
     if (!d || d.error || !d.tournament) {
+      closeDrawer(true);
       frame("desk", failBox(d && d.error ? d.error : "申込を読み込めませんでした。", () => showDesk(tid)));
       return;
     }
@@ -497,11 +503,12 @@
     d.events.forEach(e => { e.short = shortEventName(e.name, names); });
     S.data = d;
     renderDesk();
+    if (keep) root.scrollTo(0, scrollY);
     if (S.drawer) {
       const cur = d.rows.find(x => x.submission_id === S.picked);
-      if (cur) { showDrawer(cur); markPicked(); } else closeDrawer(true);
+      if (cur) return loadDrawer(cur);
+      closeDrawer(true);
     }
-    if (keep) root.scrollTo(0, scrollY);
   }
 
   function tournamentObj() {
@@ -599,6 +606,22 @@
   }
 
   function renderDesk() {
+    if (!deskViewport) {
+      // CSS と同じ境界で一覧だけを切り替え、検索欄や詳細は作り直さない。
+      deskViewport = root.matchMedia("(min-width: 960px)");
+      deskViewport.addEventListener("change", () => {
+        if (S.view !== "desk" || !S.listBox?.isConnected) return;
+        renderList();
+        const box = S.drawer?.box;
+        if (!box) return;
+        if (isPC()) {
+          box.removeAttribute("aria-modal");
+        } else {
+          box.setAttribute("aria-modal", "true");
+          if (!sheetClose && !box.contains(doc.activeElement)) box.querySelector(".ed-drawer__x").focus({ preventScroll: true });
+        }
+      });
+    }
     const d = S.data;
     const routeN = (k) => d.rows.filter(r => r.route === k).length;
     const chip = (v, label, n, extra) => h("button", { class: "ed-chip" + (extra || ""), type: "button", "aria-pressed": String(S.only === v),
@@ -608,13 +631,20 @@
     if (routeN("manual")) chips.push(chip("manual", "本部で入力", routeN("manual")));
     const search = h("input", { class: "ed-search", type: "search", value: S.q, placeholder: "団体名・氏名で探す", "aria-label": "申込を探す",
       oninput: (e) => { S.q = e.target.value; renderList(); } });
-    S.listBox = h("div", {});
+    listFocus = null;
+    S.listBox = h("div", {
+      onfocusin: (e) => { listFocus = e.target; },
+      onfocusout: (e) => {
+        // CSS が先に行を隠した場合も、画面幅の切替まで移動元を覚えておく。
+        if (isPC() === renderedPC || (e.relatedTarget && e.relatedTarget !== doc.body)) listFocus = null;
+      },
+    });
     const st = d.tournament.state;
     frame("desk", [
       headBox(),
       h("nav", { class: "ed-alerts", "aria-label": "受付の確認事項" },
         h("button", { class: "ed-chip", type: "button", onclick: () => { S.only = "warn"; renderDesk(); } }, "要確認 " + d.rows.filter(r => r.issues.length).length + "件"),
-        h("button", { class: "ed-chip", type: "button", onclick: () => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
+        h("button", { class: "ed-chip", type: "button", onclick: (e) => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id, e.currentTarget); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
         h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
       phase(1, "準備", "申込フォームを用意して、URLを配る", st === "before", prepButtons()),
       phase(2, "受付中", "届いた申込を見て、要確認を直す", st === "open", [
@@ -806,7 +836,10 @@
 
   function renderList() {
     const d = S.data, box = S.listBox;
-    box.textContent = "";
+    const pc = isPC();
+    const focused = pc !== renderedPC && doc.activeElement === doc.body ? listFocus : doc.activeElement;
+    const restoreFocus = box.contains(focused);
+    const focusedRow = restoreFocus ? focused.closest("[data-sid]") : null;
     const rows = visible();
     // 選択は、いま台帳にある申込だけ残す(削除・取り消しの後の取り残しを防ぐ)
     const alive = new Set(d.rows.map(r => r.submission_id));
@@ -814,32 +847,51 @@
     const pick = (r) => h("label", { class: "ed-pick", title: "まとめて操作する申込を選ぶ", onclick: (e) => e.stopPropagation() },
       h("input", { type: "checkbox", checked: S.sel.has(r.submission_id) ? "" : null, "aria-label": (r.team_name || "(団体名なし)") + " を選ぶ",
         onchange: (e) => { if (e.target.checked) S.sel.add(r.submission_id); else S.sel.delete(r.submission_id); renderList(); } }));
-    box.append(bulkBar(rows));
-    const empty = d.rows.length
+    const empty = rows.length ? null : d.rows.length
       ? h("div", { class: "ed-empty" }, h("p", { style: "margin:0 0 8px" }, "条件に合う申込は見つかりません。"),
         h("button", { class: "ed-btn", type: "button", onclick: () => { S.q = ""; S.only = "all"; S.ev = ""; renderDesk(); } }, "条件を消す"))
       : h("div", { class: "ed-empty" }, h("p", { style: "margin:0 0 8px" }, "まだ申込はありません。"),
         h("button", { class: "ed-btn", type: "button", onclick: copyUrl }, "申込URLをコピー"));
-    // スマホの台帳
-    box.append(h("div", { class: "ed-ledger" }, rows.map(r =>
-      h("div", { class: "ed-rowwrap" + (S.sel.has(r.submission_id) ? " is-sel" : "") + (isCancelledRow(r) ? " is-cancelled-row" : "") }, pick(r),
-        h("button", { class: "ed-row", type: "button", onclick: () => openSub(r.submission_id) },
-          h("span", { class: "ed-row__team" }, r.team_name || "(団体名なし)", isCancelledRow(r) ? h("small", { class: "ed-cxl" }, "取り消し済み") : null),
+    const list = pc ? [desktopList(d, rows, pick, empty)] : mobileList(d, rows, pick, empty);
+    renderedPC = pc;
+    box.replaceChildren(bulkBar(rows), ...list);
+    if (restoreFocus) {
+      const target = listRowControl(focusedRow?.dataset.sid, focused.matches("input[type=checkbox]"))
+        || S.main.querySelector(".ed-find input");
+      target?.focus({ preventScroll: true });
+    }
+  }
+
+  function listRowControl(sid, checkbox = false) {
+    if (!sid) return null;
+    const row = S.listBox.querySelector('[data-sid="' + root.CSS.escape(sid) + '"]');
+    if (checkbox) return row?.querySelector("input[type=checkbox]");
+    return isPC() ? row : row?.querySelector(".ed-row");
+  }
+
+  function mobileList(d, rows, pick, empty) {
+    const ledger = h("div", { class: "ed-ledger" }, rows.map(r => {
+      const cancelled = isCancelledRow(r);
+      return h("div", { class: "ed-rowwrap" + (S.sel.has(r.submission_id) ? " is-sel" : "") + (cancelled ? " is-cancelled-row" : ""), "data-sid": r.submission_id }, pick(r),
+        h("button", { class: "ed-row", type: "button", onclick: (e) => openSub(r.submission_id, e.currentTarget) },
+          h("span", { class: "ed-row__team" }, r.team_name || "(団体名なし)", cancelled ? h("small", { class: "ed-cxl" }, "取り消し済み") : null),
           h("span", { class: "ed-row__sum ed-num" }, r.entries, h("small", {}, "出場")),
           h("span", { class: "ed-row__by" }, d.events.filter(e => count(r, e.name)).map((e, i) =>
             [i ? "・" : "", e.short + " ", h("b", { class: "ed-num" }, count(r, e.name))])),
-          r.issues.length ? h("span", { class: "ed-row__tags" }, r.issues.map(tagOf)) : null))),
-      rows.length ? null : empty));
-    box.append(h("div", { class: "ed-totals ed-num" },
+          r.issues.length ? h("span", { class: "ed-row__tags" }, r.issues.map(tagOf)) : null));
+    }), empty);
+    return [ledger, h("div", { class: "ed-totals ed-num" },
       d.events.map(e => h("div", {}, h("span", {}, e.short), h("b", {}, e.count))),
-      h("div", {}, h("span", {}, "出場確定 計"), h("b", {}, d.totals.entries))));
-    // PCの台帳
-    const picked = d.rows.find(r => r.submission_id === S.picked);
+      h("div", {}, h("span", {}, "出場確定 計"), h("b", {}, d.totals.entries)))];
+  }
+
+  function desktopList(d, rows, pick, empty) {
     const tr = (r) => {
-      const sel = () => openSub(r.submission_id);
-      return h("tr", { tabindex: "0", "data-sid": r.submission_id, "aria-selected": picked === r ? "true" : "false", class: isCancelledRow(r) ? "is-cancelled-row" : "", onclick: sel,
-        onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); sel(); } } },
-        h("td", {}, h("span", { class: "ed-tcell" }, pick(r), h("span", {}, r.team_name || "(団体名なし)", isCancelledRow(r) ? h("small", { class: "ed-cxl" }, "取り消し済み") : null))),
+      const cancelled = isCancelledRow(r);
+      const sel = (e) => openSub(r.submission_id, e.currentTarget);
+      return h("tr", { tabindex: "0", "data-sid": r.submission_id, "aria-selected": String(S.picked === r.submission_id), class: cancelled ? "is-cancelled-row" : "", onclick: sel,
+        onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); sel(e); } } },
+        h("td", {}, h("span", { class: "ed-tcell" }, pick(r), h("span", {}, r.team_name || "(団体名なし)", cancelled ? h("small", { class: "ed-cxl" }, "取り消し済み") : null))),
         d.events.map(e => { const c = count(r, e.name); return h("td", { class: "num" + (c ? "" : " zero") }, c || "−"); }),
         h("td", { class: "num sum" }, r.entries), h("td", {}, ROUTE[r.route] || ""), h("td", { class: "num" }, jpDate(r.received_at)),
         h("td", { class: "ed-issuecell" }, r.issues.length ? h("span", { class: "ed-tag " + (r.issues.some(i => i.type === "dup") ? "ed-tag--dup" : "ed-tag--warn"), title: r.issues.map(i => i.title).join(" / ") }, r.issues[0].title + (r.issues.length > 1 ? " ほか" + (r.issues.length - 1) + "件" : "")) : ""));
@@ -847,7 +899,7 @@
     const sortHead = (key,label,className="")=>h("th",{scope:"col",class:"ed-sortable "+className,"aria-sort":sortAria(key)},
       h("button",{type:"button",class:"ed-sort-button","data-sort":key,onclick:()=>sortBy(key)},label,
         h("span",{"aria-hidden":"true"},sortMark(key))));
-    box.append(h("div", { class: "ed-wrap" },
+    return h("div", { class: "ed-wrap" },
       h("div", { class: "ed-table", tabindex: "0", "aria-label": "申込の台帳" },
         rows.length ? h("table", {},
           h("thead", {}, h("tr", {}, sortHead("name","団体名"),
@@ -856,35 +908,51 @@
           h("tbody", {}, rows.map(tr)),
           h("tfoot", {}, h("tr", {}, h("td", {}, "申込 " + d.totals.teams + "団体"),
             d.events.map(e => h("td", { class: "num" }, e.count)), h("td", { class: "num" }, d.totals.entries), h("td", {}), h("td", {}), h("td", {}))))
-          : h("div", { style: "padding:0 12px" }, empty))));
+          : h("div", { style: "padding:0 12px" }, empty)));
   }
 
   // 行を押すと右から大きな詳細パネルが滑り込む。同じ行をもう一度押す・閉じる・Esc で滑り出る。
   // 左の台帳はパネルぶんだけ幅を絞って見え続ける(PC)。スマホは全幅のパネル。
-  function openSub(sid) {
+  function openSub(sid, trigger) {
     const r = S.data.rows.find(x => x.submission_id === sid);
     if (!r) return;
     if (S.drawer && S.picked === sid) return closeDrawer();
     S.picked = sid;
     if (isPC()) markPicked();
-    showDrawer(r);
+    loadDrawer(r, trigger);
   }
   function markPicked() {
-    doc.querySelectorAll(".ed-table tbody tr").forEach(tr => tr.setAttribute("aria-selected", String(tr.dataset.sid === S.picked)));
+    S.listBox.querySelectorAll(".ed-table tbody tr").forEach(tr => tr.setAttribute("aria-selected", String(tr.dataset.sid === S.picked)));
   }
-  function showDrawer(r) {
-    const title = r.team_name || "(団体名なし)";
-    if (S.drawer) {
-      S.drawer.title.textContent = title;
-      S.drawer.body.textContent = "";
-      S.drawer.body.append(...[].concat(detail(r)).filter(Boolean));
-      S.drawer.box.scrollTop = 0;
+  async function loadDrawer(summary, trigger) {
+    const tid = S.tid, sid = summary.submission_id;
+    const drawer = showDrawer(summary.team_name || "(団体名なし)", trigger);
+    const request = drawer.request = Symbol();
+    if (drawer.body.contains(doc.activeElement)) drawer.closeButton.focus({ preventScroll: true });
+    drawer.body.replaceChildren(h("p", { class: "ed-sub", role: "status" }, "申込の詳細を読み込んでいます…"));
+    drawer.box.scrollTop = 0;
+    let result;
+    try { result = await api().get(deskUrl(tid) + "?submission_id=" + encodeURIComponent(sid)); } catch (_) {}
+    // 閉じた詳細や、別の申込を開いたあとに届いた応答を表示しない。
+    if (S.drawer !== drawer || drawer.request !== request || S.view !== "desk" || S.tid !== tid) return;
+    const row = result?.row;
+    if (result?.error || row?.submission_id !== sid) {
+      drawer.body.replaceChildren(failBox(result?.error || "申込の詳細を読み込めませんでした。", () => loadDrawer(summary)));
       return;
     }
-    const before = doc.activeElement;
+    drawer.title.textContent = row.team_name || "(団体名なし)";
+    drawer.body.replaceChildren(...detail(row).flat().filter(Boolean));
+  }
+
+  function showDrawer(title, trigger) {
+    if (S.drawer) {
+      S.drawer.title.textContent = title;
+      if (trigger) S.drawer.before = trigger;
+      return S.drawer;
+    }
     const bg = h("div", { class: "ed-drawer-bg", onclick: () => closeDrawer() });
     const titleEl = h("h2", {}, title);
-    const body = h("div", { class: "ed-drawer__body" }, [].concat(detail(r)).filter(Boolean));
+    const body = h("div", { class: "ed-drawer__body" });
     const closeButton=h("button",{class:"ed-drawer__x",type:"button",onclick:()=>closeDrawer()},"閉じる");
     const box = h("aside", { class: "ed-drawer", role: "dialog", "aria-label": "申込の中身", "aria-modal":!isPC() },
       h("div", { class: "ed-drawer__head" }, titleEl,
@@ -904,19 +972,31 @@
     doc.body.append(bg, box);
     doc.getElementById("entryDesk").classList.add("is-drawer");
     root.requestAnimationFrame(() => root.requestAnimationFrame(() => { bg.classList.add("on"); box.classList.add("on"); }));
-    S.drawer = { box, bg, title: titleEl, body, esc, before };
+    S.drawer = { box, bg, title: titleEl, body, esc, before: trigger, closeButton };
     closeButton.focus({preventScroll:true});
+    return S.drawer;
   }
   function closeDrawer(now) {
     const d = S.drawer;
     if (!d) return;
+    const sid = S.picked;
+    const tid = S.tid;
     S.drawer = null;
     S.picked = "";
     if (S.listBox && isPC()) markPicked();
     const rootEl = doc.getElementById("entryDesk");
     if (rootEl) rootEl.classList.remove("is-drawer");
     doc.removeEventListener("keydown", d.esc);
-    const done = () => { d.bg.remove(); d.box.remove(); try { if (d.before && d.before.isConnected) d.before.focus(); } catch (_) {} };
+    const done = () => {
+      if (!d.box.isConnected) return;
+      const restoreFocus = d.box.contains(doc.activeElement) || doc.activeElement === doc.body;
+      d.bg.remove();
+      d.box.remove();
+      if (!restoreFocus || S.drawer || S.view !== "desk" || S.tid !== tid || !S.listBox?.isConnected) return;
+      // 別の幅の一覧に切り替わった場合も、同じ申込のボタンまたは行に戻す。
+      const target = d.before?.isConnected ? d.before : listRowControl(sid) || S.main.querySelector(".ed-find input");
+      target?.focus({ preventScroll: true });
+    };
     if (now) return done();
     d.box.classList.remove("on"); d.bg.classList.remove("on");
     d.box.addEventListener("transitionend", done, { once: true });

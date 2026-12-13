@@ -189,3 +189,17 @@ test("開閉できる見出しは、右向き・下向きの矢印を持ち、�
   assert.match(css, /\.ed-fold > summary::-webkit-details-marker \{ display: none; \}/);
   assert.match(css, /\.ed-fold > summary \{[^}]*min-height: 44px[^}]*list-style: none/);
 });
+
+test("受付一覧は検索と一括操作に必要な項目を残し、個別詳細は指定大会の1件を返す", () => {
+  const t = tournament("受付の部分取得検証", true, "2099-11-20");
+  const id = apply(t, "検証クラブ", [
+    { event: "一般男子シングルス", type: "singles", name: "部分 取得", furigana: "ぶぶん しゅとく", team: "検証学校" },
+  ]);
+  const full = db.getEntryDesk(t.id);
+  const summary = db.getEntryDesk(t.id, { summary: true });
+  assert.deepStrictEqual(summary.totals, full.totals);
+  assert.deepStrictEqual(Object.keys(summary.rows[0].players[0]).sort(), ["entrant_id", "event", "kana", "label", "status"]);
+  assert.deepStrictEqual(db.getEntryDesk(t.id, { submissionId: id }), { row: full.rows[0] });
+  assert.ok(db.getEntryDesk(t.id, { submissionId: "不存在" }).error);
+  assert.ok(db.getEntryDesk(tournament("他の受付検証", false).id, { submissionId: id }).error);
+});

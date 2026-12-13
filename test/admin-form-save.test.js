@@ -26,7 +26,7 @@ after(() => {
   }
 });
 
-const ADMIN = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "index.html"), "utf8");
+const ADMIN = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "admin-app.js"), "utf8");
 
 // ── ① 保存の入口が1つ ────────────────────────────────────────
 test("保存処理は1箇所(saveAll)にまとまっている", () => {
