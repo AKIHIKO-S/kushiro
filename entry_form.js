@@ -6,6 +6,7 @@
 // 共通ユーティリティ (lib/) を取り込み。escapeHtml/escapeJs/escapeJsId/eventName は entry_form 既存実装と同一。
 const { escapeHtml, escapeJs, escapeJsId, jsonForScript } = require("./lib/text");
 const { eventName: _eventName } = require("./lib/events");
+const { isMiddleSchoolEntry } = require("./lib/entry-player-link");
 const siteTone = require("./lib/site-tone");
 
 const participantFeeStyles = `
@@ -207,6 +208,7 @@ function buildEntryFormHTML(tournament, events, opts) {
     // 種目の対象区分(elementary/middle/high/junior/youth/general/senior/large)。
     // 学年欄を学生の種目だけに出すために使う。
     category: e.category || "",
+    middle_school_team: isMiddleSchoolEntry(tournament, e.name || "", e),
     // 団体戦の成立に必要な最少人数(要項の「4人以上」「3〜4人」等)。0/未設定なら下限なし。
     per_team_min: Math.max(0, parseInt(e.per_team_min) || 0),
     // 料金の単位("person"=1人あたり。団体戦で人数分を請求する大会がある)
@@ -1743,6 +1745,7 @@ function gradeStateFor(ev, evName) {
 function ptStateFor(evName) {
   if (hasEventOverride(evName, "player_team")) return fstFor(evName, "player_team");
   const st = fstFor(evName, "player_team");
+  if (st !== "hidden" && EVENTS.find(ev => ev.name === evName)?.middle_school_team) return "optional";
   return st === "hidden" ? "hidden" : "required";
 }
 // 種目単位の項目状態を解決(event_overrides > 大会レベル fields > hidden)。"required|optional|hidden"。

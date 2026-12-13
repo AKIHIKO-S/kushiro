@@ -201,3 +201,61 @@ test('公開候補と受付の実HTTP: ticket/大会スイッチ/最小文字数
   db.updateEntrySettings(tour.id, { entry_suggest_players: false });
   assert.equal((await fetch(base + 'suggest/players?q=合成', { headers })).status, 404);
 });
+
+test('中学生の申込は学校の略称と空欄を補完し、ペアを別々の学校・IDに紐づける', () => {
+  const p = db.createPlayer({ name: '学校照合 甲', furigana: 'がっこうしょうごう こう', team: '架空星見中学校' });
+  const q = db.createPlayer({ name: '学校照合 乙', furigana: 'がっこうしょうごう おつ', team: '架空風見中学校' });
+  const t = tournament();
+  db.updateEntrySettings(t.id, { entries_open: 1, event_config: [
+    { name: SINGLE, type: 'singles', category: 'middle', fee: 500 },
+    { name: DOUBLE, type: 'doubles', category: 'middle', fee: 1000 },
+  ] });
+  const r = db.createTeamEntry(t.id, form([
+    { event: SINGLE, type: 'singles', name: p.name, furigana: p.furigana, team: '架空星見' },
+    { event: DOUBLE, type: 'doubles', name1: p.name, furigana1: p.furigana, team1: '架空星見中', team: '架空星見中',
+      name2: q.name, furigana2: q.furigana },
+  ]), '', { confirm_player_links: true });
+  assert.ok(r.ok, r.error);
+  const [s, d] = r.entrant_ids.map(db.getEntrant);
+  assert.equal(s.team, p.team);
+  assert.equal(s.player_id, p.id);
+  assert.equal(d.team, p.team);
+  assert.equal(d.player_id, p.id);
+  assert.equal(d.partner_team, q.team);
+  assert.equal(d.partner_player_id, q.id);
+  assert.match(JSON.parse(d.player_match).p2.reason, /中学校が一致/);
+});
+
+test('中学生の同姓同名は学校の略称で区別し、空欄や明示された別所属を誤照合しない', () => {
+  const p = db.createPlayer({ name: '学校 同名', furigana: 'がっこう どうめい', team: '架空東中学校' });
+  db.createPlayer({ name: p.name, furigana: p.furigana, team: '架空西中学校' });
+  for (const [team, linked] of [['架空東', p.id], ['', null], ['架空クラブ', null]]) {
+    const t = tournament();
+    db.updateEntrySettings(t.id, { entries_open: 1, event_config: [{ name: SINGLE, type: 'singles', category: 'middle', fee: 500 }] });
+    const r = db.createTeamEntry(t.id, form([{ event: SINGLE, type: 'singles', name: p.name, furigana: p.furigana, team }]));
+    assert.ok(r.ok, r.error);
+    const e = db.getEntrant(r.entrant_ids[0]);
+    assert.equal(e.player_id, linked);
+    assert.equal(e.team || '', linked ? p.team : team);
+  }
+  const open = db.createTeamEntry(tournament().id, form([{ ...single(p), team: '架空東' }]));
+  assert.match(open.error, /所属と選手IDが一致しません/);
+});
+
+test('中学生の所属空欄は本人の学校が確認できれば公開申込で通り、根拠がなければ入力を促す', () => {
+  const p = db.createPlayer({ name: '合成 中学生徒', furigana: 'ごうせい ちゅうがくせいと', team: '架空丘陵中学校' });
+  const t = tournament();
+  db.updateEntrySettings(t.id, {
+    entries_open: 1, event_config: [{ name: SINGLE, type: 'singles', category: 'middle', fee: 500 }],
+    field_config: { version: 2, fields: { player_team: 'required', furigana: 'required' } },
+  });
+  const submit = person => db.createTeamEntry(t.id, {
+    ...form([{ event: SINGLE, type: 'singles', team: '', ...person }]),
+    contact_tel: '000-0000-0000',
+  }, '', { enforce: true, confirm_player_links: true });
+  const ok = submit({ name: p.name, furigana: p.furigana });
+  assert.ok(ok.ok, ok.error);
+  assert.equal(db.getEntrant(ok.entrant_ids[0]).team, p.team);
+  assert.equal(db.getEntrant(ok.entrant_ids[0]).player_id, p.id);
+  assert.match(submit({ name: '該当 未登録', furigana: 'がいとう みとうろく' }).error, /所属を入力/);
+});
