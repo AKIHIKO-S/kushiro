@@ -894,6 +894,69 @@ test("ダブルスは両選手の表示を独立して変え、相方未照合�
   ]);
 });
 
+test("氏名要確認の不戦勝を照合すると、個人明細・帳票検索・大会台帳が同じ氏名と当日の所属を表示する", () => {
+  const event="男子シングルス";
+  const tid=db.createTournament({name:"氏名照合の合成大会",date:"2025-11-12"}).id;
+  const winner=db.createPlayer({name:"試験 選手甲",team:"原本クラブ"});
+  const opponent=db.createPlayer({name:"試験 選手乙",team:""});
+  assert.ok(db.addAffiliation(opponent.id,{team:"大会当時の卓球部",start_date:"2025-04-01",end_date:"2026-04-01"}).ok);
+  assert.ok(db.addAffiliation(opponent.id,{team:"現在のクラブ",start_date:"2026-04-01"}).ok);
+  const unknown="氏名要確認（枠94）", unknownTeam="所属要確認";
+  assert.equal(store.seedRoster(tid,event,[
+    {slot:93,name:winner.name,team:winner.team,player_id:winner.id},
+    {slot:94,name:unknown,team:unknownTeam},
+  ]).error,undefined);
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,
+    winner_id,winner_name,loser_name,winner_team,loser_team,player1_name,player2_name,is_walkover)
+    VALUES('linked-walkover',?,?,'1回戦',1,'completed','historical_pdf',?,?,?,?,?,?,?,1)`)
+    .run(tid,event,winner.id,winner.name,unknown,winner.team,unknownTeam,winner.name,unknown);
+  const getRecords=()=>db.getPlayerMatchesForEdit(winner.id);
+  const {describePlayerMatch,filterPlayerMatchRecords}=require("../public/shared/player-match-records");
+  assert.equal(describePlayerMatch(winner.id,getRecords()[0]).opponent,unknown);
+  const input={slot:94,number:opponent.player_no};
+  const preview=db.saveHistoricalIdentity(tid,event,{...input,preview:true},"owner");
+  assert.deepEqual(preview.affiliation_conflicts,[]);
+  const linked=db.saveHistoricalIdentity(tid,event,input,"owner");
+  assert.equal(linked.error,undefined);
+  const [match]=getRecords();
+  assert.deepEqual([match.loser_id,match.loser_name,match.loser_team,match.loser_display_team],
+    [opponent.id,unknown,unknownTeam,"大会当時の卓球部"]);
+  const described=describePlayerMatch(winner.id,match);
+  assert.deepEqual([described.opponent,described.opponentTeam,described.result,described.score],
+    [opponent.name,"大会当時の卓球部","不戦勝",null]);
+  assert.equal(filterPlayerMatchRecords(getRecords(),opponent.name).length,1);
+  assert.equal(filterPlayerMatchRecords(getRecords(),"氏名要確認").length,0);
+  assert.equal(filterPlayerMatchRecords(getRecords(),"大会当時の卓球部").length,1);
+  assert.deepEqual(linked.slots.map(s=>[s.display_name,s.display_team]),[[winner.name,winner.team],[opponent.name,"大会当時の卓球部"]]);
+  assert.deepEqual(linked.matches.map(m=>[m.loser_display_name,m.loser_display_team]),[[opponent.name,"大会当時の卓球部"]]);
+  assert.deepEqual(sql.prepare("SELECT loser_name,loser_team,is_walkover,public_player_history FROM matches WHERE id='linked-walkover'").get(),
+    {loser_name:unknown,loser_team:unknownTeam,is_walkover:1,public_player_history:0});
+  const pub=require("../lib/public-players").create(db);
+  assert.doesNotMatch(JSON.stringify(pub.playerPage(pub.pidOf(winner.id))),/氏名照合の合成大会/);
+  db.updatePlayer(opponent.id,{name:"試験 改姓乙"});
+  assert.equal(describePlayerMatch(winner.id,getRecords()[0]).opponent,"試験 改姓乙");
+});
+
+test("過去ダブルスの選手・相方・両方の対戦相手を照合後の氏名で出し、記録済みの当時所属を残す",()=>{
+  const tid=db.createTournament({name:"ダブルス戦績の合成大会",date:"2025-09-01"}).id;
+  const people=["架空 主選手甲","架空 相方甲","架空 主選手乙","架空 相方乙"]
+    .map(name=>db.createPlayer({name,team:"現在の卓球部"}));
+  const [a,b,c,d]=people;
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_id,loser_id,
+    winner_name,loser_name,winner_team,loser_team,historical_winner_partner_name,historical_loser_partner_name,
+    historical_winner_partner_id,historical_loser_partner_id,winner_sets,loser_sets)
+    VALUES('linked-doubles',?,'混合ダブルス','決勝',7,'completed','historical_pdf',?,?,?,?,?,?,?, ?,?,?,3,1)`)
+    .run(tid,a.id,c.id,"原本甲・原本乙","原本丙・原本丁","大会の所属甲","大会の所属乙","原本乙","原本丁",b.id,d.id);
+  const {describePlayerMatch}=require("../public/shared/player-match-records");
+  const descriptions=people.map(p=>describePlayerMatch(p.id,db.getPlayerMatchesForEdit(p.id)[0]));
+  assert.deepEqual(descriptions.map(x=>[x.partner,x.opponent,x.opponentTeam]),[
+    [b.name,c.name+"・"+d.name,"大会の所属乙"],
+    [a.name,c.name+"・"+d.name,"大会の所属乙"],
+    [d.name,a.name+"・"+b.name,"大会の所属甲"],
+    [c.name,a.name+"・"+b.name,"大会の所属甲"],
+  ]);
+});
+
 test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の戦績だけをまとめて保存する", () => {
   const event="一括ダブルス", r=linkedRoster(event,8,true);
   r[5].partner_player_id=null;

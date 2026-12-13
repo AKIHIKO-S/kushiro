@@ -59,7 +59,7 @@
       tid: String(m.tournament_id || ""), date, year: fiscalYear(date),
       name: m.tournament_label || "大会名不明", event: m.event || "種目不明", round: m.round || "",
       order: i, opponent: d.opponent, club: d.opponentTeam, pair: d.partner || "",
-      team: (d.won ? m.winner_team : m.loser_team) || "",
+      team: (d.won ? m.winner_display_team ?? m.winner_team : m.loser_display_team ?? m.loser_team) || "",
       score: d.score ? d.score.join("–") : "",
       result: unresolved ? "r" : d.walkover ? (d.won ? "wo" : "wl") : (d.won ? "w" : "l"),
     };
@@ -645,6 +645,21 @@
       if (id && mobile.matches && st.pane === "detail") io.observe(id);
     }
     mobile.addEventListener("change", () => { mainEl.dataset.pane = st.pane; observeHeader(); });
+
+    let historyRequest = 0;
+    pageEl.addEventListener("ktta-history-changed", async () => {
+      const id = st.sel, rec = cur(), request = ++historyRequest;
+      for (const key of st.cache.keys()) if (key !== id) st.cache.delete(key);
+      if (!rec) return;
+      try {
+        const matches = await api.get("/api/players/" + id + "/match-records");
+        if (!Array.isArray(matches) || request !== historyRequest || st.cache.get(id) !== rec) return;
+        const rows = matches.map((m, i) => toGame(rec.full.id || id, m, i));
+        if (JSON.stringify(rows) === JSON.stringify(rec.games)) return;
+        rec.games = rows;
+        if (st.sel === id && st.pane === "detail" && st.tab !== "edit" && !dialog.open) renderDetail();
+      } catch (_) { /* 最後に読めた戦績を残す */ }
+    });
 
     // ── 操作 ──
     pageEl.addEventListener("click", (e) => {

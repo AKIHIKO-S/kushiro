@@ -1787,6 +1787,7 @@ function getPlayerRecord(id) {
   return player || null;
 }
 
+let historicalPlayerDisplay;
 function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
   const player = getPlayerRecord(id);
   if (!player) return null;
@@ -1817,10 +1818,16 @@ function getPlayer(id, { includeAppearanceBreakdown = false } = {}) {
     withdrew: m.loser_id === player.id || m.historical_loser_partner_id === player.id, tournament_label: tournamentLabel(m.tournament_name, m.tournament_date)
   }));
   const roundViews = new Map();
+  let display;
   const tournamentRound = m => {
     if (!["historical_pdf","historical_manual"].includes(m.result_source)) return m;
+    historicalPlayerDisplay ??= require("./lib/historical-identity-display").createHistoricalIdentityDisplay(sqlite);
+    display ??= historicalPlayerDisplay();
+    const labels = display.match(m,m.tournament_date || m.played_at);
+    const won = m.winner_id === player.id || m.winner_partner_id === player.id;
     if (!roundViews.has(m.tournament_id)) roundViews.set(m.tournament_id,historicalRoundView(sqlite,m.tournament_id));
-    return roundViews.get(m.tournament_id).match(m);
+    return {...roundViews.get(m.tournament_id).match(m),...labels,
+      opp_team:labels[won ? "loser_display_team" : "winner_display_team"] || m.opp_team};
   };
   player.matches=player.matches.map(tournamentRound);
   player.walkovers=player.walkovers.map(tournamentRound);

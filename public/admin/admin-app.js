@@ -42,6 +42,7 @@ Object.assign(A, {
  const refreshHistory = () => {
    const playerId = document.getElementById("matchRecList")?.dataset.playerId;
    if (playerId) A._loadMatchRecords(playerId);
+   document.getElementById("playerLedger")?.firstElementChild?.dispatchEvent(new Event("ktta-history-changed"));
  };
  window.addEventListener("focus", refreshHistory);
  if (typeof BroadcastChannel === "function") {

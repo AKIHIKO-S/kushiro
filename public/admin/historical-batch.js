@@ -61,7 +61,7 @@
       for(const n of stored?.holds||[])holds.add(n);
     } catch {}
     const names=s=>s?.display_name || [s?.name,s?.partner_name].filter(Boolean).join("・");
-    const teams=s=>[...new Set([s?.team,s?.partner_team].filter(Boolean))].join(" / ");
+    const teams=s=>s?.display_team ?? [...new Set([s?.team,s?.partner_team].filter(Boolean))].join(" / ");
     const matchNames=(m,side)=>{
       const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
       return m[side+"_display_name"] || (p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n);
@@ -122,7 +122,7 @@
       head.append(make("span","",roundLabel(m.round)),make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
         needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
       const canLink=!!(m.identity_editable || m.identity_bulk) && typeof openSaved==="function";
-      for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_team"],
+      for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_display_team"] ?? m[side+"_team"],
         winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
         click:canLink?()=>openSaved(m,side):undefined}));
       row.append(head,pair);

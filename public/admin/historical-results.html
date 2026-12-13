@@ -321,7 +321,7 @@
     </form>
   </dialog>
   <script src="/admin/record-history.js?v=20261213"></script>
-  <script src="/admin/historical-batch.js?v=20261213-player-names"></script>
+  <script src="/admin/historical-batch.js?v=20261213-identity-display"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -347,13 +347,14 @@
         {code:json.code,role:json.role,side:json.side,index:json.index});
       return json;
     }
-    const names = s => [s?.name,s?.partner_name].filter(Boolean).join("・");
-    const teams = s => [...new Set([s.team,s.partner_team].filter(Boolean))].join(" / ");
+    const sourceNames = s => [s?.name,s?.partner_name].filter(Boolean).join("・");
+    const names = s => s?.display_name || sourceNames(s);
+    const teams = s => s.display_team ?? [...new Set([s.team,s.partner_team].filter(Boolean))].join(" / ");
     const slotByNumber = number => ledger?.slots.find(s=>s.slot===Number(number));
     const roundPriority = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","5回戦","準々決勝","準決勝","決勝"];
     const matchNames = (m,side) => {
       const n=m[side+"_name"], p=m[`historical_${side}_partner_name`];
-      return p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n;
+      return m[side+"_display_name"] || (p && !n?.endsWith("・"+p) ? [n,p].filter(Boolean).join("・") : n);
     };
     function openIndividual() {
       $("singleEntry").classList.remove("hidden");
@@ -522,7 +523,7 @@
         const row=document.createElement("div"); row.className="row";
         const no=document.createElement("span"); no.className="slot"; no.textContent=s.slot;
         const person=document.createElement("span"); person.className="person"; person.textContent=names(s);
-        const team=document.createElement("small"); team.textContent=`${s.team} / 登録済 ${s.wins}勝`; person.append(team);
+        const team=document.createElement("small"); team.textContent=[teams(s),`登録済 ${s.wins}勝`].filter(Boolean).join(" / "); person.append(team);
         const button=document.createElement("button"); button.type="button"; button.textContent="入力";
         button.setAttribute("aria-label",names(s)+"の対戦を入力");
         button.addEventListener("click",()=>{
@@ -538,11 +539,11 @@
       for (const s of absent) {
         const row=document.createElement("div"); row.className="row";
         const no=document.createElement("span"); no.className="slot"; no.textContent=s.slot;
-        const person=document.createElement("span"); person.className="person"; person.textContent=s.name;
-        const detail=document.createElement("small"); detail.textContent=`${s.team} / ${s.evidence}`; person.append(detail);
+        const person=document.createElement("span"); person.className="person"; person.textContent=names(s);
+        const detail=document.createElement("small"); detail.textContent=[teams(s),s.evidence].filter(Boolean).join(" / "); person.append(detail);
         const undo=document.createElement("button"); undo.type="button"; undo.textContent="判定を戻す";
         undo.addEventListener("click",async()=>{
-          if(!confirm(`${s.name} の欠場・取消の判定を戻しますか？`))return;
+          if(!confirm(`${names(s)} の欠場・取消の判定を戻しますか？`))return;
           undo.disabled=true;
           try {ledger=await request(`${base}/decisions`,"POST",{event,slot:s.slot,disposition:"",evidence:""});render();message("確認待ちの枠に戻しました","ok");}
           catch(e){message(e.message,"error");undo.disabled=false;}
@@ -1206,7 +1207,7 @@
           .map(p=>`${p.name}の現在の所属を「${p.source_team}」に更新します。`).join("\n");
         const distinct=data.first_candidate_review || data.partner_candidate_review
           ? "\n候補の選手とは別人として、新しいIDを発行します。" : "";
-        if(!confirm(`原本の枠 ${slot.slot}：${names(slot)}\n次の選手に紐づけます。\n${detail}${distinct}${affiliationUpdates?"\n"+affiliationUpdates:""}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
+        if(!confirm(`原本の枠 ${slot.slot}：${sourceNames(slot)}\n次の選手に紐づけます。\n${detail}${distinct}${affiliationUpdates?"\n"+affiliationUpdates:""}${found.matches?`\n登録済みの試合 ${found.matches}件にも反映します。`:""}`))return;
         ledger=await request(base+"/identity","POST",data);
         notifyHistoryChanged();
         const created=ledger.created_players || [];
