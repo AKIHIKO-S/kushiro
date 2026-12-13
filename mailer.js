@@ -14,7 +14,7 @@
 // ═══════════════════════════════════════════════════════
 const nodemailer = require("nodemailer");
 const { createHash } = require("node:crypto");
-const { participantFees } = require("./lib/participant-fees");
+const { entryMailBody } = require("./lib/entry-mail-body");
 const entryPdf = require("./lib/entry-mail-pdf");
 const { createBulkQuota, mailFailure } = require("./lib/mail-quota");
 
@@ -126,20 +126,6 @@ const signatureHtml = `<div style="margin-top:28px;font-size:13px;line-height:1.
   </div>
 </div>`;
 
-// 「2026-11-30」「2026-11-30 17:00」→「11月30日」。読めなければ空文字
-function jpMonthDay(v) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || "").trim());
-  return m ? `${Number(m[2])}月${Number(m[3])}日` : "";
-}
-const WEEKDAY = "日月火水木金土";
-// 「2027-03-07」→「3月7日(日)」。読めなければ空文字
-function jpMonthDayWd(v) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || "").trim());
-  if (!m) return "";
-  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-  return `${+m[2]}月${+m[3]}日(${WEEKDAY[d.getUTCDay()]})`;
-}
-const PAY_PLACE = "本部席裏";
 function formatYen(n) {
   const v = parseInt(n) || 0;
   return `¥${v.toLocaleString("ja-JP")}`;
@@ -209,45 +195,8 @@ function authoritativeFees(tournament, entries) {
   return { entries: list, total };
 }
 
-// 申込内容を HTML テーブルにする
-function entriesTable(entries, fields) {
-  if (!entries || !entries.length) return "";
-  const rows = entries.map(e => {
-    // label は「エスケープ済みの断片 + 自分で書いたタグ」を組み立てた HTML。
-    // 出力時にもう一度 esc() を通すとタグが文字として見える(実際にメールで
-    // 「<br><span style=...>区分: …</span>」がそのまま表示された)。
-    // 値は必ずここで esc() し、出力側では素通しにする。
-    let label = esc(e.event || "(種目不明)");
-    // 参加区分(entry_categories のラベル / 中高生区分)があれば種目名の下に添える。
-    if (e.division_label) label += `<br><span style="font-size:12px;color:#92400e;">区分: ${esc(e.division_label)}</span>`;
-    // ★ 全てのユーザー入力を esc() でエスケープ (XSS / メールインジェクション対策)
-    let detail = "";
-    if (e.type === "team") {
-      const members = (e.members || []).map(m => esc(m)).join("、");
-      detail = `団体: ${esc(e.team_name || "")}<br>メンバー: ${members}`;
-    } else if (e.type === "doubles") {
-      const t1 = esc(e.team1 || e.team || "");
-      const t2 = esc(e.team2 || e.team1 || e.team || "");
-      detail = `${esc(e.name1 || "")} (${t1})<br>${esc(e.name2 || "")} (${t2})`;
-    } else {
-      detail = `${esc(e.name || "")} (${esc(e.team || "")})`;
-    }
-    if (e.extra_json || e.members_detail) detail = entryPersonLines(e, fields).map(esc).join("<br>");
-    return `<tr>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;">${label}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;">${detail}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;">${formatYen(e.fee)}</td>
-    </tr>`;
-  }).join("");
-  return `<table cellpadding="0" cellspacing="0" border="0"
-    style="border-collapse:collapse;width:100%;font-size:14px;border:1px solid #e5e7eb;">
-    <thead><tr style="background:#fef3c7;">
-      <th style="padding:8px 12px;text-align:left;font-weight:bold;border-bottom:1px solid #fbbf24;">種目</th>
-      <th style="padding:8px 12px;text-align:left;font-weight:bold;border-bottom:1px solid #fbbf24;">参加者</th>
-      <th style="padding:8px 12px;text-align:right;font-weight:bold;border-bottom:1px solid #fbbf24;">参加料</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>`;
+function applicantMail(opts, title, detail) {
+  return entryMailBody(opts, { title, detail, contact: signatureMail, site: signatureSite, subscriptions: signatureForm });
 }
 
 // ── 本人控えメール ─────────────────────────────────────
@@ -263,200 +212,24 @@ async function sendConfirmationEmail(opts) {
     return { ok: false, skipped: true, reason: "宛先メール形式が不正" };
   }
 
-  const tournName = tournament.name || "";
-  const tournDate = tournament.date || "";
-  const venue = tournament.venue || "";
-  const deadline = tournament.entry_deadline || "";
-  const contactName = formData.contact_name || "";
-  const contactTel = formData.contact_tel || "";
-  const teamName = formData.team_name || "";
-  const supervisor = formData.supervisor || "";
-  const advisor = formData.advisor || "";
-  const coach = formData.coach || "";
-  // 申込単位スコープの自由項目(scope=submission)の回答。生の生年月日は含まない。
-  const subAnswers = (formData.extra && typeof formData.extra === "object") ? formData.extra : null;
-  const subLines = answerLines(subAnswers, opts.fields?.submission);
-  // #26: 参加料・合計はサーバ側で算出 (クライアント値は信用しない)。
-  // Phase4: 実際に作成された申込(created_entries, 権威料金)があればそれを使う。
-  // spam/重複で落ちた行を含む生の formData.entries で再計算すると、控えメールの明細・合計が
-  // 台帳(entry_submissions.total)とズレるため(Phase4 review #3/#4)。
-  let feeEntries, total;
-  if (result && Array.isArray(result.created_entries)) {
-    feeEntries = result.created_entries;
-    total = (result.total_amount != null)
-      ? result.total_amount
-      : feeEntries.reduce((s, e) => s + (parseInt(e.fee, 10) || 0), 0);
-  } else {
-    const feeCalc = authoritativeFees(tournament, formData.entries);
-    feeEntries = feeCalc.entries;
-    total = feeCalc.total;
+  // 古い呼び出しでも、本文とPDFに同じ確定額を渡す。
+  let payload = result;
+  if (!Array.isArray(result?.created_entries)) {
+    const { entries, total } = authoritativeFees(tournament, formData.entries);
+    payload = { ...result, created_entries: entries, total_amount: total };
   }
-  // 有料オプションの明細。受付時にサーバが権威計算した結果(result.options)だけを使い、
-  // ここで金額を計算し直さない(計算箇所を増やすと台帳とメールがズレる)。
-  const optionItems = (result && Array.isArray(result.options)) ? result.options : [];
-  const collection = participantFees(feeEntries, total);
-  const collectionRows = [...collection.rows];
-  if (collection.other) collectionRows.push({ name: "オプション・その他", amount: collection.other });
-  const collectionHelp = "この内訳は徴収の参考です。申込を変更した場合は、申込確認ページから最新の内訳をコピーできます。";
-  const note = formData.note || "";
-  // Phase4: 申込番号(トークン) + 本人確認ページのURL。本人が後から申込内容を閲覧できる。
-  const token = (result && result.applicant_token) || "";
-  // 能力トークンをURLに含めない。確認ページで申込番号を入力し、HttpOnlyセッションへ交換する。
-  const statusUrl = (token && opts.appOrigin) ? `${opts.appOrigin}/entry/status?tournament=${encodeURIComponent(tournament.id)}` : "";
-
-  const subject = `【${tournName}】申込を受け付けました`;
-
-  // 冒頭の要点(3行)。詳細はこの下に続く。文字版とHTML版で同じ文言を使う
-  const deadlineMd = jpMonthDay(deadline);
-  const eventLine = (() => {
-    const when = [jpMonthDayWd(tournDate), venue].filter(Boolean).join("・");   // 日付・会場が未設定なら省く
-    return tournName + (when ? `(${when})` : "");
-  })();
-  const keyPoints = [
-    eventLine,
-    total > 0 ? `当日は${PAY_PLACE}で ${(parseInt(total) || 0).toLocaleString("ja-JP")}円 をお支払いください。` : `参加料は、当日${PAY_PLACE}でお支払いください。`,
-    token ? (deadlineMd ? `申込内容の変更は ${deadlineMd} まで、この申込番号で行えます。` : "申込内容の変更は、この申込番号で行えます。") : "",
-  ].filter(Boolean);
-
-  const text = [
-    `${contactName} 様`,
-    ``,
-    `【連絡事項】`,
-    ...keyPoints.map(l => `  ・${l}`),
-    ``,
-    `この度は ${tournName} へお申込みいただきありがとうございます。`,
-    `下記の内容で承りました。`,
-    ``,
-    token ? `─────────────────────` : "",
-    token ? `■ 申込番号: ${token}` : "",
-    token ? `  申込内容の確認・修正・種目の追加には、この申込番号が必要です。` : "",
-    token ? `  修正した内容は、この申込番号の申込に上書きされます(新しい申込にはなりません)。` : "",
-    token ? `  同じ選手を同じ種目に改めて申し込むと、重複のため受け付けられません。` : "",
-    token ? `  大切に保管してください。` : "",
-    statusUrl ? `  確認ページ: ${statusUrl}` : "",
-    ``,
-    `─────────────────────`,
-    `■ 大会`,
-    `  ${tournName}`,
-    tournDate ? `  日時: ${tournDate}` : "",
-    venue ? `  会場: ${venue}` : "",
-    ``,
-    `■ お申込者`,
-    `  団体名: ${teamName}`,
-    `  申込者: ${contactName}`,
-    contactTel ? `  電話: ${contactTel}` : "",
-    `  メール: ${toEmail}`,
-    supervisor ? `  引率顧問: ${supervisor}` : "",
-    advisor ? `  顧問: ${advisor}` : "",
-    coach ? `  コーチ: ${coach}` : "",
-    ...subLines,
-    ``,
-    `■ 申込内容 (${feeEntries.length}件)`,
-    ...feeEntries.map(e => entryText(e, opts.fields?.player)),
-    // 有料オプション(弁当・懇親会など)。金額はサーバが受付時に確定した明細をそのまま出す。
-    ...(optionItems.length ? [``, `■ オプション`] : []),
-    ...optionItems.map(o => `  ・${o.label} : ${o.qty}${o.unit || ""} - ${formatYen(o.amount)}`),
-    ``,
-    `  合計: ${formatYen(total)}`,
-    `  申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。`,
-    ...(collectionRows.length ? ["", "■ 参加者別の徴収額（参考）",
-      ...collectionRows.map(p => `  ${p.name}${p.team ? `（${p.team}）` : ""}  ${formatYen(p.amount)}`),
-      `  合計: ${formatYen(collection.total)}`, `  ${collectionHelp}`] : []),
-    note ? `\n■ 通信欄\n  ${note}` : "",
-    ``,
-    `─────────────────────`,
-    `■ 参加料お支払い`,
-    `  大会当日、${PAY_PLACE}でお支払いください。`,
-    `  ※当日のキャンセル・欠席による参加料の返金はできかねますのでご了承ください。`,
-    ``,
-    signatureText,
-  ].filter(s => s !== undefined && s !== null).join("\n");
-
-  const html = `
-<div style="font-family:'Hiragino Sans','Yu Gothic UI',system-ui,sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#1c1917;">
-  <div style="border-top:4px solid #b91c1c;padding-top:16px;">
-    <div style="font-size:12px;color:#a16207;letter-spacing:2px;font-weight:bold;">KUSHIRO TABLE TENNIS ASSOCIATION</div>
-    <h1 style="font-size:20px;margin:4px 0 16px;color:#7c2d12;">申込を受け付けました</h1>
-  </div>
-  <p style="line-height:1.7;margin:0 0 12px;"><strong>${esc(contactName)}</strong> 様</p>
-  <div style="margin:0 0 16px;padding:14px 16px;background:#fff7ed;border:1px solid #fdba74;border-radius:8px;">
-    <div style="font-size:12px;font-weight:bold;color:#9a3412;letter-spacing:1px;margin-bottom:6px;">連絡事項</div>
-    <ul style="margin:0;padding-left:20px;font-size:15px;line-height:1.9;font-weight:bold;">${keyPoints.map(l => `<li>${esc(l)}</li>`).join("")}</ul>
-  </div>
-  <p style="line-height:1.7;">
-    この度は <strong>${esc(tournName)}</strong> へお申込みいただきありがとうございます。<br>
-    下記の内容で承りました。
-  </p>
-
-  ${token ? `<div style="margin:18px 0;padding:16px;border:2px dashed #b91c1c;border-radius:10px;text-align:center;background:#fffdf8;">
-    <div style="font-size:11px;letter-spacing:2px;color:#b91c1c;font-weight:bold;">申込番号</div>
-    <div style="font-size:24px;font-weight:bold;letter-spacing:2px;font-family:monospace;margin:4px 0;">${esc(token)}</div>
-    <div style="font-size:12px;color:#57534e;line-height:1.7;">申込内容の確認・修正・種目の追加には、この申込番号が必要です。<br>修正した内容はこの申込に上書きされます(新しい申込にはなりません)。大切に保管してください。</div>
-    ${statusUrl ? `<div style="margin-top:10px;"><a href="${esc(statusUrl)}" style="display:inline-block;padding:9px 18px;background:#b91c1c;color:#fff;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px;">申込内容を確認する →</a></div>` : ""}
-  </div>` : ""}
-
-  <h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">大会情報</h2>
-  <table style="font-size:14px;line-height:1.8;">
-    <tr><td style="color:#78716c;padding-right:12px;">大会:</td><td><strong>${esc(tournName)}</strong></td></tr>
-    ${tournDate ? `<tr><td style="color:#78716c;padding-right:12px;">日時:</td><td>${esc(tournDate)}</td></tr>` : ""}
-    ${venue ? `<tr><td style="color:#78716c;padding-right:12px;">会場:</td><td>${esc(venue)}</td></tr>` : ""}
-  </table>
-
-  <h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">お申込者情報</h2>
-  <table style="font-size:14px;line-height:1.8;">
-    <tr><td style="color:#78716c;padding-right:12px;">団体名:</td><td>${esc(teamName)}</td></tr>
-    <tr><td style="color:#78716c;padding-right:12px;">申込者:</td><td>${esc(contactName)}</td></tr>
-    ${contactTel ? `<tr><td style="color:#78716c;padding-right:12px;">電話:</td><td>${esc(contactTel)}</td></tr>` : ""}
-    <tr><td style="color:#78716c;padding-right:12px;">メール:</td><td>${esc(toEmail)}</td></tr>
-    ${supervisor ? `<tr><td style="color:#78716c;padding-right:12px;">引率顧問:</td><td>${esc(supervisor)}</td></tr>` : ""}
-    ${advisor ? `<tr><td style="color:#78716c;padding-right:12px;">顧問:</td><td>${esc(advisor)}</td></tr>` : ""}
-    ${coach ? `<tr><td style="color:#78716c;padding-right:12px;">コーチ:</td><td>${esc(coach)}</td></tr>` : ""}
-    ${subLines.map(line => `<tr><td colspan="2">${esc(line)}</td></tr>`).join("")}
-  </table>
-
-  <h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">申込内容</h2>
-  ${entriesTable(feeEntries, opts.fields?.player)}
-  ${optionItems.length ? `
-  <h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">オプション</h2>
-  <table style="width:100%;border-collapse:collapse;font-size:13px;">
-    ${optionItems.map(o => `<tr>
-      <td style="padding:7px 8px;border-bottom:1px solid #e7e5e4;">${esc(o.label)}</td>
-      <td style="padding:7px 8px;border-bottom:1px solid #e7e5e4;text-align:right;white-space:nowrap;">${o.qty}${esc(o.unit || "")}</td>
-      <td style="padding:7px 8px;border-bottom:1px solid #e7e5e4;text-align:right;white-space:nowrap;">${formatYen(o.amount)}</td>
-    </tr>`).join("")}
-  </table>` : ""}
-  <div style="text-align:right;margin-top:8px;font-size:16px;font-weight:bold;color:#7c2d12;">
-    合計: ${formatYen(total)}
-  </div>
-  <p style="font-size:14px;">申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。</p>
-  ${collectionRows.length ? `<h2 style="font-size:14px;margin:24px 0 8px;">参加者別の徴収額（参考）</h2>
-  <table style="width:100%;border-collapse:collapse;font-size:14px;">
-    <thead><tr><th scope="col" style="text-align:left;">氏名</th><th scope="col" style="text-align:right;">徴収額</th></tr></thead>
-    <tbody>${collectionRows.map(p => `<tr><td style="padding:6px 0;border-bottom:1px solid #e7e5e4;">${esc(p.name)}${p.team ? `（${esc(p.team)}）` : ""}</td><td style="text-align:right;white-space:nowrap;">${formatYen(p.amount)}</td></tr>`).join("")}</tbody>
-    <tfoot><tr><th scope="row" style="text-align:left;">合計</th><td style="text-align:right;">${formatYen(collection.total)}</td></tr></tfoot>
-  </table><p style="font-size:13px;">${esc(collectionHelp)}</p>` : ""}
-
-  ${note ? `<h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">通信欄</h2>
-  <p style="background:#fefce8;padding:10px;border-radius:4px;white-space:pre-wrap;font-size:13px;">${esc(note)}</p>` : ""}
-
-  <h2 style="font-size:14px;border-left:4px solid #b91c1c;padding-left:8px;margin:24px 0 12px;">参加料お支払いについて</h2>
-  <p style="font-size:14px;line-height:1.7;background:#fff7ed;padding:12px;border-radius:4px;">
-    大会当日、${PAY_PLACE}でお支払いください。<br>
-    ※当日のキャンセル・欠席による参加料の返金はできかねますのでご了承ください。
-  </p>
-
-  ${signatureHtml}
-</div>`.trim();
+  const entry = { ...opts, result: payload };
+  const title = "申込を受け付けました";
 
   try {
+    const message = applicantMail(entry, title);
     const info = await transporter.sendMail({
       ...deliveryMessageId(opts.deliveryId),
       from: SMTP_FROM,
       to: { address: toEmail, name: "" },
-      subject,
-      text,
-      html,
-      attachments: await entryPdf.buildEntryMailAttachments(opts),
+      subject: `【${tournament.name || "大会"}】${title}`,
+      ...message,
+      attachments: await entryPdf.buildEntryMailAttachments(entry),
     });
     if (!info.ok) return { ok: false };
     return { ok: true, message_id: info.messageId };
@@ -494,7 +267,7 @@ async function sendAdminNotification(opts) {
     ...(result.options || []).map(o => `・${o.label}: ${o.qty}${o.unit || ""}`),
     formData.note ? `通信欄: ${formData.note}` : "",
     `合計: ${formatYen(total)}`,
-    `申込控えと参考徴収額をPDFで添付しています。発行日時が最新のものをご確認ください。`,
+    `申込控えと個人別参加費明細（参考）をPDFで添付しています。発行日時が最新のものをご確認ください。`,
     ``,
     adminUrl ? `管理画面: ${adminUrl}` : "",
   ].filter(Boolean).join("\n") + "\n\n" + signatureText;
@@ -547,20 +320,19 @@ async function sendEntryChangeNotification(opts) {
     ? `${b.event || ""}: ${b.name || ""}${b.team ? "（" + b.team + "）" : ""} が取り消されました`
     : `${b.event || ""}: ${b.target || b.name || ""} → ${(a && (a.target || a.name)) || ""}`;
   const subject = `【${t.name || "大会"}】${title}がありました`;
-  const text = [
+  const text = applicant ? "" : [
     `${opts.actor === "admin" ? "本部" : "申込者"}による${title}がありました。`,
     ``,
     `■ 大会: ${t.name || ""}${t.date ? "（" + t.date + "）" : ""}`,
     `■ 内容: ${detail}`,
     opts.reason ? `■ 理由: ${opts.reason}` : "",
     ``,
-    `修正後の申込控えと参考徴収額をPDFで添付しています。最新の発行日時の控えをご確認ください。`,
-    applicant && opts.appOrigin ? `申込内容の確認・修正: ${opts.appOrigin}/entry/status?tournament=${encodeURIComponent(t.id)}` : "",
+    `修正後の申込控えと個人別参加費明細（参考）をPDFで添付しています。最新の発行日時の控えをご確認ください。`,
     opts.adminUrl ? `管理画面: ${opts.adminUrl}` : "",
     ``,
     signatureText,
   ].filter(s => s !== undefined && s !== null).join("\n");
-  const html = `
+  const html = applicant ? "" : `
 <div style="font-family:'Hiragino Sans','Yu Gothic UI',system-ui,sans-serif;max-width:600px;margin:0 auto;padding:20px;color:#1c1917;">
   <div style="border-top:4px solid ${isCancel ? "#b45309" : "#b91c1c"};padding-top:14px;">
     <h1 style="font-size:18px;margin:4px 0 14px;">${esc(title)}がありました</h1>
@@ -570,14 +342,16 @@ async function sendEntryChangeNotification(opts) {
     <tr><td style="padding:8px;background:#faf9f7;">内容</td><td style="padding:8px;font-weight:bold;">${esc(detail)}</td></tr>
     ${opts.reason ? `<tr><td style="padding:8px;background:#faf9f7;">理由</td><td style="padding:8px;">${esc(opts.reason)}</td></tr>` : ""}
   </table>
-  <p style="font-size:14px;color:#57534e;margin-top:14px;">修正後の申込控えと参考徴収額をPDFで添付しています。最新の発行日時の控えをご確認ください。</p>
-  ${applicant && opts.appOrigin ? `<p><a href="${esc(opts.appOrigin + "/entry/status?tournament=" + encodeURIComponent(t.id))}">申込内容の確認・修正</a></p>` : ""}
+  <p style="font-size:14px;color:#57534e;margin-top:14px;">修正後の申込控えと個人別参加費明細（参考）をPDFで添付しています。最新の発行日時の控えをご確認ください。</p>
   ${opts.adminUrl ? `<p style="margin-top:12px;"><a href="${esc(opts.adminUrl)}" style="display:inline-block;padding:9px 16px;background:#211d18;color:#fff;border-radius:4px;text-decoration:none;font-size:13px;">管理画面で確認する</a></p>` : ""}
   ${signatureHtml}
 </div>`;
   try {
+    const message = applicant
+      ? applicantMail(opts, isCancel ? "出場を取り消しました" : "申込内容を変更しました", [detail, opts.reason].filter(Boolean).join("　"))
+      : { text, html };
     const info = await bulkTransporter().sendMail({ ...deliveryMessageId(opts.deliveryId), from: SMTP_FROM || SMTP_USER,
-      to: applicant ? {address: to, name: ""} : to, subject, text, html,
+      to: applicant ? {address: to, name: ""} : to, subject, ...message,
       attachments: await entryPdf.buildEntryMailAttachments(opts) });
     return info;
   } catch (err) {

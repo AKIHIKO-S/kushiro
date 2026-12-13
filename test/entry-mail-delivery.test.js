@@ -68,18 +68,18 @@ test("申込保存・集計とメールを分離し、失敗した運営通知�
   for (const message of mail) {
     assert.equal(message.attachments.length, 2);
     assert.ok(message.attachments.every(a => Buffer.isBuffer(a.content) && a.content.subarray(0, 5).toString() === "%PDF-"));
-    assert.match(message.text, /中学男子シングルス.*検証 選手/);
-    assert.match(message.text, /学年: 中2.*学校名: 架空中学/);
     assert.doesNotMatch(message.text, /2085-04-10/);
     assert.match(message.text, /https:\/\/forms\.gle\/CSP5RwciRL7GFALM6/);
-    assert.match(message.text, /Mail：kushirotta@gmail\.com\nURL：https:\/\/www\.kushirotta\.jp\//);
   }
+  const admin = mail.find(m => typeof m.to === "string");
+  assert.match(admin.text, /中学男子シングルス.*検証 選手/);
+  assert.match(admin.text, /学年: 中2.*学校名: 架空中学/);
   const applicant = mail.find(m => m.to.address);
-  assert.match(applicant.text, /参加者別の徴収額（参考）[\s\S]*検証 選手（架空クラブ）  ¥500/);
-  assert.match(applicant.html, /参加者別の徴収額（参考）[\s\S]*検証 選手（架空クラブ）[\s\S]*¥500/);
+  assert.match(applicant.text, /個人別参加費（参考）[\s\S]*検証 選手（架空クラブ）　500円/);
+  assert.match(applicant.html, /個人別参加費（参考）[\s\S]*検証 選手[\s\S]*架空クラブ[\s\S]*500円/);
   assert.match(applicant.html, /href="mailto:kushirotta@gmail\.com"/);
   assert.match(applicant.html, /href="https:\/\/forms\.gle\/CSP5RwciRL7GFALM6"/);
-  const mailCode = applicant.text.match(/申込番号: ([A-Z0-9-]+)/)[1];
+  const mailCode = applicant.text.match(/申込番号　([A-Z0-9-]+)/)[1];
   assert.equal(db.resolveSubmissionToken(mailCode).id, receipt.submission_id);
   assert.match(applicant.text, /platform\.example\.invalid\/entry\/status\?tournament=/);
   assert.doesNotMatch(mail.find(m => typeof m.to === "string").text, /申込番号:/);

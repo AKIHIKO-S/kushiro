@@ -72,7 +72,7 @@ test("修正PDFは本人と事務局へ送り、事務局だけ失敗した場�
   assert.equal(first[0].to.address,"club@example.invalid");
   assert.equal(first[1].to,"office@example.invalid");
   assert.doesNotMatch(first[0].text+first[0].html,/admin#|管理画面/);
-  assert.match(first[0].text,/修正後の申込控えと参考徴収額/);
+  assert.match(first[0].text,/変更後の申込合計[\s\S]*個人別参加費明細/);
   let state=db.entryChangeMailStatus(r.submission_id,change.group);
   assert.equal(state.office_state,"pending");
   assert.equal(state.applicant_state,"sent");
