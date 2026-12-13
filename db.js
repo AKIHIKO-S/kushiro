@@ -1339,16 +1339,33 @@ function reapplyEloForMatch(m) {
 }
 
 // ── プリペアドステートメント ───────────────────────────
-// 戦績の勝敗カウント (BYE・不戦勝は除外)。下記3つのプリペアド文で共用 (DRY)。
-const MATCH_WL_SUBQ =
-  `(SELECT COUNT(*) FROM matches m LEFT JOIN entrants we ON we.id=m.winner_entrant_id
-      WHERE (m.winner_id=p.id OR we.partner_player_id=p.id OR m.historical_winner_partner_id=p.id)
-        AND m.status!='void' AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_wins,
-      (SELECT COUNT(*) FROM matches m
-       LEFT JOIN entrants e1 ON e1.id=m.player1_entrant_id LEFT JOIN entrants e2 ON e2.id=m.player2_entrant_id
-       WHERE (m.loser_id=p.id OR m.historical_loser_partner_id=p.id OR (m.winner_entrant_id=m.player1_entrant_id AND e2.partner_player_id=p.id)
-         OR (m.winner_entrant_id=m.player2_entrant_id AND e1.partner_player_id=p.id))
-         AND m.status!='void' AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0) AS match_losses`;
+// 1試合・1選手を1回だけ数える。紙のペアIDと出場枠のペアIDが重複しても二重計上しない。
+const RANKING_MATCH_TOTALS = `
+  WITH played AS MATERIALIZED (
+    SELECT m.id, m.winner_id, m.loser_id, m.historical_winner_partner_id, m.historical_loser_partner_id,
+      we.partner_player_id AS winner_partner_id, le.partner_player_id AS loser_partner_id
+    FROM matches m
+    LEFT JOIN entrants we ON we.id=m.winner_entrant_id
+    LEFT JOIN entrants le ON le.id=CASE
+      WHEN m.winner_entrant_id=m.player1_entrant_id THEN m.player2_entrant_id
+      WHEN m.winner_entrant_id=m.player2_entrant_id THEN m.player1_entrant_id END
+    WHERE m.status!='void' AND m.loser_name!='BYE' AND m.winner_name!='BYE' AND COALESCE(m.is_walkover,0)=0
+  ), wins AS (
+    SELECT player_id, COUNT(*) AS count FROM (
+      SELECT id, winner_id AS player_id FROM played WHERE winner_id IS NOT NULL
+      UNION SELECT id, historical_winner_partner_id FROM played WHERE historical_winner_partner_id IS NOT NULL
+      UNION SELECT id, winner_partner_id FROM played WHERE winner_partner_id IS NOT NULL
+    ) GROUP BY player_id
+  ), losses AS (
+    SELECT player_id, COUNT(*) AS count FROM (
+      SELECT id, loser_id AS player_id FROM played WHERE loser_id IS NOT NULL
+      UNION SELECT id, historical_loser_partner_id FROM played WHERE historical_loser_partner_id IS NOT NULL
+      UNION SELECT id, loser_partner_id FROM played WHERE loser_partner_id IS NOT NULL
+    ) GROUP BY player_id
+  )
+`;
+const RANKING_MATCH_COLUMNS = "COALESCE(w.count,0) AS match_wins, COALESCE(l.count,0) AS match_losses";
+const RANKING_MATCH_JOINS = "LEFT JOIN wins w ON w.player_id=p.id LEFT JOIN losses l ON l.player_id=p.id";
 const stmts = {
   // 戦績/入賞は相関サブクエリ(p1件ごとにmatches/achievementsを走査)だと O(選手数×試合数) になり
   // 選手・試合が増えるほど重化。集約を GROUP BY で1パス化し LEFT JOIN で O(選手数+試合数) へ。出力は不変。
@@ -1522,19 +1539,22 @@ const stmts = {
   clearTournamentPlayers: sqlite.prepare(`DELETE FROM tournament_players WHERE tournament_id=?`),
 
   // 統計
+  checkDatabase: sqlite.prepare("SELECT 1 FROM sqlite_schema LIMIT 1"),
   countPlayers: sqlite.prepare(`SELECT COUNT(*) AS count FROM players WHERE merged_into IS NULL`),
   countTeams: sqlite.prepare(`SELECT COUNT(DISTINCT team) AS count FROM players WHERE team != '' AND merged_into IS NULL`),
   countAchievements: sqlite.prepare(`SELECT COUNT(*) AS count FROM achievements`),
   countMatches: sqlite.prepare(`SELECT COUNT(*) AS count FROM matches`),
   countTournaments: sqlite.prepare(`SELECT COUNT(*) AS count FROM tournaments`),
   topPlayers: sqlite.prepare(`
+    ${RANKING_MATCH_TOTALS}
     SELECT p.id, p.name, p.team, p.rating,
       (SELECT COUNT(*) FROM achievements a WHERE a.player_id=p.id AND a.place=1) AS wins,
       (SELECT COUNT(*) FROM achievements a WHERE a.player_id=p.id AND a.place=2) AS seconds,
       (SELECT COUNT(*) FROM achievements a WHERE a.player_id=p.id AND a.place=3) AS thirds,
       (SELECT COUNT(*) FROM achievements a WHERE a.player_id=p.id) AS total,
-      ${MATCH_WL_SUBQ}
+      ${RANKING_MATCH_COLUMNS}
     FROM players p
+    ${RANKING_MATCH_JOINS}
     WHERE p.merged_into IS NULL AND (
          (SELECT COUNT(*) FROM achievements a WHERE a.player_id=p.id) > 0
       OR (SELECT COUNT(*) FROM matches m WHERE m.winner_id=p.id OR m.loser_id=p.id) > 0)
@@ -1542,9 +1562,11 @@ const stmts = {
     LIMIT 20
   `),
   ratingRanking: sqlite.prepare(`
+    ${RANKING_MATCH_TOTALS}
     SELECT p.id, p.name, p.team, p.rating, p.gender, p.category,
-      ${MATCH_WL_SUBQ}
+      ${RANKING_MATCH_COLUMNS}
     FROM players p
+    ${RANKING_MATCH_JOINS}
     WHERE p.merged_into IS NULL
       AND (SELECT COUNT(*) FROM matches m WHERE m.winner_id=p.id OR m.loser_id=p.id) > 0
     ORDER BY rating DESC LIMIT 50
@@ -3748,15 +3770,19 @@ function exportAllData() {
 }
 
 // ── 統計 ────────────────────────────────────────────────
-function getStats() {
+function checkDatabase() {
+  return !!stmts.checkDatabase.get();
+}
+
+function getStats({ includeRankings = true } = {}) {
   return {
     playerCount: stmts.countPlayers.get().count,
     teamCount: stmts.countTeams.get().count,
     achievementCount: stmts.countAchievements.get().count,
     matchCount: stmts.countMatches.get().count,
     tournamentCount: stmts.countTournaments.get().count,
-    topPlayers: stmts.topPlayers.all(),
-    ratingRanking: stmts.ratingRanking.all(),
+    topPlayers: includeRankings ? stmts.topPlayers.all() : [],
+    ratingRanking: includeRankings ? stmts.ratingRanking.all() : [],
   };
 }
 
@@ -17263,7 +17289,7 @@ module.exports = {
   createMatch, createScheduledMatch, updateMatch, deleteMatch, getMatch, getMatchesByTournament,
   bulkImportMatches,
   addTournamentPlayer, removeTournamentPlayer, getTournamentPlayers,
-  exportAllData, importPlayers, getStats, getLastUpdated, getOpsFingerprint,
+  exportAllData, importPlayers, checkDatabase, getStats, getLastUpdated, getOpsFingerprint,
   lookupFurigana, calcElo, getRoundOrder,
   // 進行管理
   generateBracket, addBracketSeed, promoteToSeed, drawSingleBracket, computeDrawLeaves, bracketPositions,

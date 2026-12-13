@@ -1462,8 +1462,7 @@ app.get("/api/public/tournaments/:id/matches", requirePublicTournament, (req, re
 // 件数は誰にでも返す。選手名・所属・選手IDを含む上位一覧は、選手DBの公開スイッチがオンのときと、ログイン中の運営にだけ返す。
 // 非公開に戻したあとに古い一覧が残らないよう、キャッシュには置かせない。
 function sendStats(req, res) {
-  const stats = db.getStats();
-  if (!pubPlayersEnabled() && !isAdminAuthed(req)) { stats.topPlayers = []; stats.ratingRanking = []; }
+  const stats = db.getStats({ includeRankings: pubPlayersEnabled() || isAdminAuthed(req) });
   res.setHeader("Cache-Control", "no-store");
   res.json(stats);
 }
@@ -5919,7 +5918,8 @@ app.get("/api/health", (req, res) => {
   // 公開ヘルスチェックは最小限のみ (M1: バージョン/メモリ/環境などの内部情報は出さない)。
   // 詳細は admin 専用の /api/diagnostics で確認する。
   let dbOk = false;
-  try { db.getStats(); dbOk = true; } catch (e) { dbOk = false; }
+  try { dbOk = db.checkDatabase(); } catch (e) { dbOk = false; }
+  res.setHeader("Cache-Control", "no-store");
   res.json({ ok: dbOk, time: new Date().toISOString() });
 });
 

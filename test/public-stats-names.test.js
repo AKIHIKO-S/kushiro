@@ -115,3 +115,40 @@ test("非公開(選手DB・観戦とも)なら、どのGETも未ログインに�
   }
   assert.deepStrictEqual(found, []);
 });
+
+test("稼働確認はランキングを呼ばず、非公開の件数集計も順位を計算しない", async (t) => {
+  db.kvSet("public_players_enabled", "0");
+  const stats = t.mock.method(db, "getStats");
+  const health = await get("/api/health");
+  assert.strictEqual(health.status, 200);
+  assert.strictEqual(bodyOf(health).ok, true);
+  assert.match(health.cache, /no-store/);
+  assert.strictEqual(stats.mock.callCount(), 0);
+  await get("/api/public/stats");
+  assert.deepStrictEqual(stats.mock.calls[0].arguments, [{ includeRankings: false }]);
+  await get("/api/public/stats", { "x-admin-key": ADMIN });
+  assert.deepStrictEqual(stats.mock.calls[1].arguments, [{ includeRankings: true }]);
+});
+
+test("ランキングは紙のペアと出場枠のペアが重なっても同じ1試合を一度だけ数える", () => {
+  const raw = new (require("better-sqlite3"))(process.env.DB_PATH);
+  try {
+    const e1 = db.createEntrant({ tournament_id: t.id, event: "混合ダブルス", name: p1.name, player_id: p1.id,
+      partner_name: p1.name, partner_player_id: p1.id, is_doubles: true });
+    const e2 = db.createEntrant({ tournament_id: t.id, event: "混合ダブルス", name: p2.name, player_id: p2.id,
+      partner_name: p2.name, partner_player_id: p2.id, is_doubles: true });
+    const add = raw.prepare(`INSERT INTO matches
+      (id, tournament_id, event, status, winner_id, loser_id, winner_name, loser_name, is_walkover,
+       historical_winner_partner_id, historical_loser_partner_id, winner_entrant_id, player1_entrant_id, player2_entrant_id)
+      VALUES (?, ?, '混合ダブルス', 'completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const [id, loserName, walkover] of [["test-double",p2.name,0], ["test-walkover",p2.name,1], ["test-bye","BYE",0]]) {
+      add.run(id,t.id,p1.id,p2.id,p1.name,loserName,walkover,p1.id,p2.id,e1.id,e1.id,e2.id);
+    }
+    const {topPlayers, ratingRanking} = db.getStats();
+    assert.strictEqual(topPlayers.find(p => p.id === p1.id).match_wins, 2);
+    assert.strictEqual(ratingRanking.find(p => p.id === p1.id).match_wins, 2);
+    assert.strictEqual(ratingRanking.find(p => p.id === p2.id).match_losses, 2);
+  } finally {
+    raw.close();
+  }
+});
