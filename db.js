@@ -12280,7 +12280,8 @@ function _prepareEntryPlayerLinks(entry, tournament, schools = _entrySchoolResol
 
 // 統計の選択肢には対戦表や試合・登録者数の集計が要らない。並び順は大会一覧と共通。
 const statisticsTournaments = sqlite.prepare(`
-  SELECT id, name, date, level, state_json FROM tournaments WHERE id<>?
+  SELECT id, name, date, level FROM tournaments WHERE id<>?
+  AND CASE WHEN json_valid(state_json) THEN json_type(state_json, '$.historical_results_only') IS NOT 'true' ELSE 1 END
   ${TOURNAMENT_LIST_ORDER}
 `);
 function getEntryStatisticsTournaments() {

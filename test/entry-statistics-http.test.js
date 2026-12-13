@@ -17,6 +17,23 @@ test('申込集計モードの統計・Excel修正は管理者専用で、同じ
  assert.ok(!Object.hasOwn(summary, 'people'));
  assert.equal(details.people[0].entrant_id, e.id);
  assert.deepEqual({ ...summary, ...details, ...appearances, ...cumulative }, json);
+ const ledger=await partial('ledger');
+ assert.deepEqual(ledger.selected,summary.selected);
+ assert.deepEqual(ledger.kinds,{singles:1,doubles:0,team:0});
+ assert.ok(ledger.tournaments.every(t=>!Object.hasOwn(t,'settings')));
+ assert.ok(!Object.hasOwn(ledger.participation,'records'));
+ assert.ok(!Object.hasOwn(ledger,'normalized_entries'));
+ for(const part of ['ledger','analysis','unmatched']){
+   const res=await fetch(base+'/api/admin/entry-statistics?scope=annual&year=2025&part='+part,{headers});
+   assert.match(res.headers.get('cache-control'),/no-store/);
+   const result=await res.json();
+   if(part==='unmatched')assert.equal(result.unmatched_entries[0].entrant_id,e.id);
+   else {
+     assert.ok(!Object.hasOwn(result,'unmatched_entries'));
+     assert.ok(!JSON.stringify(result).includes(p.name));
+     assert.ok(result.groups.some(g=>g.id===tournament.id));
+   }
+ }
  assert.equal((await fetch(query + '&part=details')).status, 401);
  assert.equal((await fetch(base+'/api/admin/entry-statistics?scope=annual&year=2025')).status,401);
  const annualResponse=await fetch(base+'/api/admin/entry-statistics?scope=annual&year=2025',{headers});assert.equal(annualResponse.status,200);assert.match(annualResponse.headers.get('cache-control'),/no-store/);

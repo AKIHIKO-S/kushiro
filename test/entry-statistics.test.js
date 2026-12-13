@@ -211,6 +211,57 @@ test('概要用の原票は複・団体・未確定枠を含め明細と同じ�
   assert.equal(read().find(x => x.player_id === q.id).name, '架空 訂正後');
 });
 
+test('台帳の継続率は前年度実人数が分母。複の相方も1人とし、団体を移った選手は全体でのみ継続', () => {
+  const a = setup(2051), b = setup(2052);
+  const p = person('継続'), q = person('移籍'), r = person('前回のみ'), s = person('今回のみ');
+  for (const t of [a,b]) {
+    db.updateEntrySettings(t.id, { entries_open:0, event_config:EV });
+    db.updateTournament(t.id, { status:'completed' });
+    settings(t, { series_key:'継続集計', previous_tournament_id:t === a ? '' : a.id });
+    entry(t, p);
+    entry(t, p, { event:EV[1].name, is_doubles:1, partner_name:q.name, partner_player_id:q.id, team:t === a ? p.team : '移籍先' });
+  }
+  entry(a, r);
+  entry(b, s);
+  entry(b, r, { status:'cancelled' });
+  const data = stats.buildStatistics(db,b.id,{part:'ledger'});
+  assert.deepEqual(data.retention, { both:2, previous_only:1, current_only:1, rate:2/3 });
+  assert.deepEqual(data.kinds, { singles:2, doubles:1, team:0 });
+  assert.equal(data.groups.find(g=>g.name===p.team).retention.both,1);
+  assert.equal(data.groups.find(g=>g.name==='移籍先').retention.rate,null);
+  assert.equal(JSON.stringify(data).includes(q.id),false);
+  const ledger = () => stats.buildAnnualStatistics(db,2052,{part:'ledger'});
+  assert.deepEqual(ledger().retention,data.retention);
+  entry(b,r,{player_id:null});
+  assert.match(ledger().retention.reason,/未照合/);
+  assert.ok(!JSON.stringify(ledger()).includes(r.name));
+  assert.equal(stats.buildAnnualStatistics(db,2052,{part:'unmatched'}).unmatched_entries[0].name,r.name);
+});
+
+test('年度分析は5年度以内の明示された比較先だけをたどり、未対応の開催回を0扱いしない', () => {
+  const p = person('分析');
+  let previous = '';
+  for (let y=2060;y<=2065;y++) {
+    const t = setup(y);
+    entry(t,p);
+    settings(t,{series_key:'分析',previous_tournament_id:previous});
+    previous = t.id;
+  }
+  const extra = setup(2065);
+  settings(extra,{series_key:'分析'});
+  entry(extra,p);
+  const ledger=stats.buildAnnualStatistics(db,2065,{part:'ledger'});
+  assert.equal(ledger.history.length,2);
+  assert.equal(ledger.selected.unique_players,1);
+  assert.equal(ledger.selected.entries,2);
+  const result=stats.buildAnnualStatistics(db,2065,{part:'analysis'});
+  assert.deepEqual(result.history.map(t=>t.year),[2061,2062,2063,2064,2065]);
+  assert.deepEqual(result.groups.find(g=>g.id===previous).history.map(t=>t.entries),[1,1,1,1,1]);
+  assert.equal(result.groups.find(g=>g.id===extra.id).history[3],null);
+  assert.equal(result.comparisons.entries.delta,null);
+  assert.ok(!Object.hasOwn(result,'unmatched_entries'));
+});
+
 test('受付累積は366日で止め、範囲外の未確認時刻も検出する', () => {
  const start = '2021-04-01', player = { name: '架空 日付', player_id: 'one' };
  const row = applied_at => ({ status: 'confirmed', applied_at, people: [player], saved_fee: 100, estimated_fee: null });

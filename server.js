@@ -4131,7 +4131,7 @@ const entryStatistics = require("./lib/entry-statistics");
 app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
   res.set("Cache-Control","no-store");
   const r = req.query.scope === "annual"
-    ? entryStatistics.buildAnnualStatistics(db, req.query.year)
+    ? entryStatistics.buildAnnualStatistics(db, req.query.year, { part: req.query.part })
     : entryStatistics.buildStatistics(db, String(req.query.tournament_id || ""), { part: req.query.part });
   res.status(r.error ? r.status || 400 : 200).json(r);
 });

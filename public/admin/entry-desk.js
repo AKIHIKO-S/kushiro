@@ -1245,7 +1245,11 @@
 
   function showStatistics(tid) {
     S.view = "statistics"; S.tid = tid || "";
-    frame("statistics", root.EntryStatistics.mount({ tournamentId: S.tid }));
+    frame("statistics", root.EntryStatistics.mount({ tournamentId: S.tid, onSelect:id=>{
+      if (S.tid === id) return;
+      S.tid = id;
+      S.root.querySelector(".ed-top")?.replaceWith(top("statistics"));
+    } }));
   }
 
   root.EntryDesk = { route, hide, close: () => { closeSheet(); closeDrawer(true); }, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName, jttaConfirmedMark };
