@@ -15,6 +15,66 @@ const { createHistoricalReviewStore } = require("../historical-review");
 const store = createHistoricalReviewStore(process.env.DB_PATH);
 after(() => { store.close(); sql.close(); fs.rmSync(dir, { recursive:true, force:true }); });
 
+test("誤照合した出場枠を確認後に訂正し、同種目の全回戦だけへ反映する",()=>{
+  const t=db.createTournament({name:"ID訂正の合成大会"}),event="男子ダブルスID訂正";
+  const [wrong,right,partner,b,bp,c,cp]=Array.from({length:7},(_,i)=>db.createPlayer({name:`合成照合 ${i}`,team:"合成所属"}));
+  store.seedRoster(t.id,event,[
+    {slot:1,name:right.name,team:right.team,partner_name:partner.name,partner_team:partner.team,player_id:wrong.id,partner_player_id:partner.id},
+    {slot:2,name:b.name,team:b.team,partner_name:bp.name,partner_team:bp.team,player_id:b.id,partner_player_id:bp.id},
+    {slot:3,name:c.name,team:c.team,partner_name:cp.name,partner_team:cp.team,player_id:c.id,partner_player_id:cp.id},
+  ]);
+  for(const [round,loser_slot] of [["準決勝",2],["決勝",3]]) {
+    const result=store.addMatch(t.id,event,{round,winner_slot:1,loser_slot,kind:"played",winner_sets:3,loser_sets:1,evidence:"合成原本確認"},"test");
+    assert.ok(!result.error,result.error);
+  }
+  const rows=()=>sql.prepare("SELECT * FROM matches WHERE tournament_id=? ORDER BY id").all(t.id);
+  const entries=()=>sql.prepare("SELECT * FROM entrants WHERE tournament_id=?").all(t.id);
+  const before=rows(),beforeEntries=entries();
+  const data={slot:1,number:right.player_no,partner_number:partner.player_no,replace_identity:true};
+  assert.match(store.setIdentity(t.id,event,{...data,replace_identity:false},"owner").error,/別人/);
+  assert.match(store.setIdentity(t.id,event,data,"owner").error,/もう一度/);
+  assert.match(store.setIdentity(t.id,event,{...data,number:b.player_no,preview:true},"owner").error,/相手側/);
+  const preview=store.setIdentity(t.id,event,{...data,preview:true},"owner");
+  assert.equal(preview.matches,2);
+  assert.equal(preview.before.first.player_no,wrong.player_no);
+  assert.deepEqual(rows(),before);
+  const stale={...data,attested:true,identity_token:preview.identity_token};
+  sql.prepare("UPDATE matches SET review_note='別の確認' WHERE id=?").run(before[0].id);
+  assert.match(store.setIdentity(t.id,event,stale,"owner").error,/もう一度/);
+  sql.prepare("UPDATE matches SET review_note=? WHERE id=?").run(before[0].review_note,before[0].id);
+  const saved=store.setIdentity(t.id,event,stale,"owner");
+  assert.ok(!saved.error,saved.error);
+  assert.equal(saved.slots[0].number,right.player_no);
+  assert.deepEqual(rows(),before.map(m=>({...m,winner_id:right.id,player1_id:m.player1_id===wrong.id?right.id:m.player1_id,
+    player2_id:m.player2_id===wrong.id?right.id:m.player2_id})));
+  assert.deepEqual(entries(),beforeEntries);
+  assert.ok(!db.getPlayer(wrong.id).matches.some(m=>m.tournament_id===t.id));
+  assert.equal(db.getPlayer(right.id).matches.filter(m=>m.tournament_id===t.id).length,2);
+});
+
+test("登録済みシングルスのIDだけを訂正し、勝敗・得点・公開設定を保持して取り消せる",()=>{
+  const t=db.createTournament({name:"1試合ID訂正の合成大会"}),event="女子シングルス";
+  const [wrong,right,other]=["合成誤照合","合成本人","合成対戦者"].map(name=>db.createPlayer({name}));
+  const id="identity-only-single";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_id,loser_id,
+    winner_name,loser_name,player1_id,player1_name,player2_id,player2_name,winner_sets,loser_sets,sets_json,public_player_history)
+    VALUES(?,?,?,'決勝',7,'completed','historical_pdf',?,?,?,?,?,?,?,?,3,1,'[[11,8],[11,4],[8,11],[11,9]]',1)`)
+    .run(id,t.id,event,wrong.id,other.id,right.name,other.name,wrong.id,right.name,other.id,other.name);
+  const row=()=>sql.prepare("SELECT * FROM matches WHERE id=?").get(id),before=row();
+  const data={match_identity:{winner:[right.player_no],loser:[other.player_no]},replace_identity:true};
+  const save=options=>db.historicalReviewStore().saveMatchIdentity(t.id,event,id,{...data,...options},"owner",db.recordOp);
+  assert.match(save({replace_identity:false,preview:true}).error,/訂正/);
+  const preview=save({preview:true});assert.ok(!preview.error,preview.error);assert.deepEqual(row(),before);
+  assert.match(save({attested:true,token:"stale"}).error,/確認/);
+  const saved=save({attested:true,token:preview.token,winner_side:"loser",games:[5,0],public_player_history:0});
+  assert.equal(saved.linked_players,2);
+  const {review_by,review_at,...actual}=row();
+  const {review_by:oldBy,review_at:oldAt,...original}=before;
+  assert.deepEqual(actual,{...original,winner_id:right.id,player1_id:right.id,historical_identity_corrected:1});
+  assert.equal(db.undoLastOp(t.id).action,"historical_match_link");
+  assert.deepEqual(row(),before);
+});
+
 test("3回戦から勝ち上がった選手とスーパーシードの対戦を独立して登録する", () => {
   const tid = db.createTournament({name:"スーパーシード検証大会",date:"2026-09-01"}).id;
   const event = "女子シングルス";
@@ -224,6 +284,14 @@ test("原本出場枠のある登録済みダブルスを4人同時に照合し�
   assert.deepEqual(entrants(),beforeEntrants);
   assert.ok(people.every(p=>db.getPlayer(p.id).matches.some(m=>m.id===id && m.public_player_history===1)));
   assert.match(run(fields,{token:preview.token,attested:true}).error,/照合済み/);
+  const replacement=db.createPlayer({name:"合成再照合者",team:w.team});
+  const correctedFields={...fields,winner:[replacement.player_no,wp.player_no]};
+  const correction=run(correctedFields,{replace_identity:true,preview:true});
+  assert.ok(!correction.error,correction.error);
+  assert.equal(run(correctedFields,{replace_identity:true,attested:true,token:correction.token}).linked_players,4);
+  assert.equal(store.getMatchReview(t.id,event,id).sides.winner[0].number,replacement.player_no,"訂正後も再び照合画面を開ける");
+  assert.deepEqual(entrants(),beforeEntrants,"申込側のIDは変更しない");
+  assert.equal(db.undoLastOp(t.id).action,"historical_match_link");
   assert.equal(db.undoLastOp(t.id).action,"historical_match_link");
   assert.deepEqual(row(),original);
 });

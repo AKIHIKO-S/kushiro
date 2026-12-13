@@ -2732,10 +2732,13 @@ app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requir
     return res.status(result.error ? 400 : 200).json(result);
   }
   if (data.bulk_identity) return saveHistoricalBulkIdentity(req,res,data,null);
+  if (data.replace_identity===true && isPublicTournament(db.getTournamentMeta(req.params.id)))
+    return res.status(400).json({error:"公開中の大会は非公開にしてから照合IDを訂正してください"});
   const result = db.saveHistoricalIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
   if (!result.error && data.preview !== true) {
     publicPlayers._reset();
-    auditOwner(req,data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
+    auditOwner(req,data.replace_identity===true ? "historical_identity_correct" :
+      data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
   }
   res.status(result.error ? 400 : 200).json(result);
 });
@@ -2759,16 +2762,23 @@ app.get("/api/admin/historical-ledgers/:id/identity-candidates", requireOwner, (
 // 氏名をURLに残さず、候補の参照も出場枠の照合と同じ権限に限定する。
 app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOrigin, requireOwner, (req,res) => {
   res.set("Cache-Control", "no-store");
-  const {event, slot: number, role, query} = req.body || {};
+  const {event, slot: number, role, query, match_id, side, index} = req.body || {};
+  if (typeof event === "string" && event && event.length<=100 && typeof query === "string" && query.length<=60 &&
+      typeof match_id === "string" && match_id.length<=120 && ["winner","loser"].includes(side) && [0,1].includes(index)) {
+    const info=historicalReviewStore().getMatchReview(req.params.id,event,match_id);
+    const person=info.sides?.[side]?.[index];
+    if (!person) return res.status(404).json({error:"対戦者が見つかりません"});
+    const items=db.suggestPlayers(query,person.team,5,{requireNumber:true});
+    return res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
+  }
   if (typeof event !== "string" || !event || event.length > 100 ||
       !Number.isInteger(number) || !["first","partner"].includes(role) || typeof query !== "string" || query.length > 60) {
     return res.status(400).json({error:"種目・選手の検索条件を確認してください"});
   }
   const slot = historicalReviewStore().getIdentitySlot(req.params.id,event,number);
   if (!slot || (role === "partner" && !slot.partner_name)) return res.status(404).json({error:"出場枠が見つかりません"});
-  const linked = role === "partner" ? slot.partner_player_id : slot.player_id;
   const team = role === "partner" ? slot.partner_team : slot.team;
-  const items = linked ? [] : db.suggestPlayers(query,team,5,{requireNumber:true});
+  const items = db.suggestPlayers(query,team,5,{requireNumber:true});
   res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
 });
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {

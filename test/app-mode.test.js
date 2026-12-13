@@ -234,7 +234,12 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.equal((await readLookupLedger()).slots[0].identity_pending,true);
   const linked=(await saveLookup(identity)).slots[0];
   assert.deepEqual([linked.player_id,linked.partner_player_id],[people[0].id,people[2].id]);
-  assert.deepEqual(await lookup("森").then(r=>r.json()),{items:[]});
+  assert.equal((await lookup("森").then(r=>r.json())).items.length,2,"照合済みでも訂正先を検索できる");
+  const revised={...identity,number:people[1].player_no,replace_identity:true};
+  const revision=await saveLookup({...revised,preview:true});
+  assert.ok(revision.replacing);
+  assert.match((await saveLookup(revised)).error,/もう一度/);
+  assert.equal((await saveLookup({...revised,attested:true,identity_token:revision.identity_token})).slots[0].player_id,people[1].id);
   const all = await Promise.all(["戦績確認甲","戦績確認乙"].map(name=>fetch(BASE+"/api/players",{
     method:"POST",headers:adm,body:JSON.stringify({name})
   }).then(r=>r.json())));
@@ -279,6 +284,15 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   })});
   assert.strictEqual(match.status,201);
   const savedMatch=await match.json();
+  const matchLookup=(headers,extra={})=>fetch(ledgerURL+"/identity-candidates",{method:"POST",headers,
+    body:JSON.stringify({event:historyEvent,match_id:savedMatch.id,side:"winner",index:0,query:"森",...extra})});
+  assert.ok([401,403].includes((await matchLookup({...adm,Origin:BASE})).status));
+  assert.equal((await matchLookup({...historyHeaders,Origin:"https://example.com"})).status,403);
+  assert.equal((await matchLookup(historyHeaders,{match_id:"missing"})).status,404);
+  assert.equal((await matchLookup(historyHeaders,{side:"loser",index:1})).status,404);
+  const matchedCandidates=await matchLookup(historyHeaders);
+  assert.equal(matchedCandidates.headers.get("cache-control"),"no-store");
+  assert.equal((await matchedCandidates.json()).items.length,2);
   for (const p of all) {
     const url=BASE+"/api/players/"+p.id+"/match-records";
     const r=await fetch(url,{headers:adm});

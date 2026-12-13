@@ -5,6 +5,85 @@ const path = require("node:path");
 
 const playwrightPath = process.env.KTTA_PLAYWRIGHT_MODULE;
 
+test("照合済み枠と登録済み試合のIDを氏名検索で訂正し、確認前は保存しない", {
+  skip: !playwrightPath && "KTTA_PLAYWRIGHT_MODULE を指定すると実行します", timeout:30000,
+},async t=>{
+  const {chromium}=require(playwrightPath);
+  const browser=await chromium.launch({executablePath:process.env.KTTA_TEST_CHROME});
+  t.after(()=>browser.close());
+  for(const width of [375,1440]) {
+    const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(4500);
+    const event="男子シングルス",tournament={id:"correction-cup",name:"合成ID訂正大会"};
+    const wrong={number:"111111",name:"合成 誤照合",team:"合成北"};
+    const right={number:"222222",name:"合成 本人",team:"合成南"};
+    const other={number:"333333",name:"合成 相手",team:"合成東"};
+    const slots=[{slot:1,name:right.name,team:right.team,player_id:"wrong",number:wrong.number,identity_pending:false},
+      {slot:2,name:other.name,team:other.team,player_id:"other",number:other.number,identity_pending:false}];
+    const match={id:"match-correction",round:"決勝",winner_name:right.name,loser_name:other.name,winner_slot:1,loser_slot:2,
+      winner_sets:3,loser_sets:1,identity_editable:true,identity_pending:false};
+    const roster={tournament,event,has_roster:true,slots,matches:[match],candidates:[],pending:[],issues:[],
+      summary:{entrants:2,matches:1,pending:0,absent:0,identity_slots:0}};
+    const info={id:match.id,round:"決勝",rounds:["決勝"],games:[3,1],current_slots:{winner:1,loser:2},slots:[],
+      sides:{winner:[{...wrong,candidates:[],can_create:false}],loser:[{...other,candidates:[],can_create:false}]}};
+    const origin="http://correction-test.local",base="/api/admin/historical-ledgers/"+tournament.id;
+    const saves=[],lookups=[],errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.route(origin+"/**",async route=>{
+      const req=route.request(),url=new URL(req.url()),send=json=>route.fulfill({json});
+      if(url.pathname===base)return send(url.searchParams.has("event")?roster:{tournament,events:[event]});
+      if(url.pathname===base+"/identity-candidates") {
+        if(req.method()==="GET")return send({first:[],partner:[],first_number:wrong.number,partner_number:"",registration:{first:{allowed:false},partner:{allowed:false}}});
+        lookups.push(req.postDataJSON());return send({items:[right]});
+      }
+      if(url.pathname===base+"/identity") {
+        const data=req.postDataJSON();saves.push(data);
+        return send(data.preview?{first:right,partner:null,replacing:true,before:{first:{...wrong,player_no:wrong.number}},matches:1,identity_token:"slot-token"}:roster);
+      }
+      if(url.pathname===base+"/matches/"+match.id+"/review") {
+        if(req.method()==="GET")return send(info);
+        const data=req.postDataJSON();saves.push(data);
+        const record=p=>({slot:null,players:[p]});
+        return send(data.preview?{before:{round:"決勝",games:[3,1],winner:record(wrong),loser:record(other)},
+          after:{round:"決勝",games:[3,1],winner:record(right),loser:record(other)},holds:[],token:"match-token"}:{ledger:roster,linked_players:2});
+      }
+      const file=path.join(__dirname,"../public",url.pathname);
+      if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file});
+      return route.fulfill({status:404,body:""});
+    });
+    await page.goto(origin+"/admin/historical-results.html?"+new URLSearchParams({tournament:tournament.id,event}));
+    await page.locator("#batchIndividual").click();await page.locator("#identitySlot").selectOption("1");
+    const number=page.locator("#firstNumber");
+    await page.waitForFunction(()=>document.querySelector("#firstNumber").value==="111111");
+    assert.equal(await number.getAttribute("readonly"),"");
+    await page.getByLabel("照合済みのIDを訂正",{exact:true}).check();
+    await page.locator("#firstSearch").fill("合");await page.locator("#firstResults").selectOption(right.number);
+    assert.equal(await number.inputValue(),right.number);
+    page.once("dialog",d=>{assert.match(d.message(),/訂正前.*合成 誤照合/s);return d.dismiss();});
+    await page.getByRole("button",{name:"訂正内容を確認",exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector("#identitySubmit").disabled);
+    assert.equal(saves.length,1);assert.equal(saves[0].preview,true);
+    await page.locator("#replaceIdentity").uncheck();assert.equal(await number.inputValue(),wrong.number);
+    await page.locator("#historyBody").getByRole("button",{name:"選手IDだけを訂正",exact:true}).click();
+    const dialog=page.locator("#savedReview");
+    await dialog.getByLabel("照合済みのIDを訂正する",{exact:true}).first().check();
+    await dialog.getByRole("searchbox",{name:"選手を氏名・ふりがなで検索"}).first().fill("合");
+    await dialog.getByLabel("選手IDの候補",{exact:true}).first().selectOption(right.number);
+    assert.equal(await dialog.getByLabel("選手ID（6桁）",{exact:true}).first().inputValue(),right.number);
+    assert.equal(await page.locator("#savedReviewGames").isVisible(),false);
+    await page.locator("#savedReviewPreview").click();await page.locator("#savedReviewPlan").waitFor();
+    assert.equal(saves.length,2);assert.equal(saves[1].replace_identity,true);
+    assert.deepEqual(saves[1].match_identity,{winner:[right.number],loser:[other.number]});
+    assert.equal(await page.locator("#savedReviewCommit").isEnabled(),false);
+    assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    if(process.env.KTTA_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.KTTA_SCREENSHOT_DIR,`20261213_ID訂正_${width}.png`)});
+    await page.locator("#savedReviewAttest").check();await page.locator("#savedReviewCommit").click();
+    await page.waitForFunction(()=>!document.querySelector("#savedReview").open);
+    assert.equal(saves.length,3);assert.equal(saves[2].token,"match-token");
+    assert.equal(saves[2].attested,true);assert.equal(saves[2].games,undefined);
+    assert.equal(lookups.length,2);assert.deepEqual(errors,[]);
+    await page.close();
+  }
+});
+
 test("原本の氏名が不明な場合も、各選手の検索結果からIDを選べる", {
   skip: !playwrightPath && "KTTA_PLAYWRIGHT_MODULE に Playwright のパスを指定すると実行します",
   timeout: 30000,

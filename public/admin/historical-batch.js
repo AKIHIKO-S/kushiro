@@ -129,6 +129,10 @@
       if(canLink) {
         const action=make("button","quiet",needsReview?"原本と再照合":incomplete || m.identity_bulk?"選手IDを照合":"結果を訂正");
         action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
+        if(!needsReview && (m.identity_editable || m.player1_entrant_id && m.player2_entrant_id)) {
+          const correction=make("button","quiet","選手IDだけを訂正");correction.type="button";
+          correction.onclick=()=>openSaved(m,null,true);row.append(correction);
+        }
       } else if(incomplete) {
         row.append(make("p","sub","大会の試合管理から選手を確認してください。"));
       }
