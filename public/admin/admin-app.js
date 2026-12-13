@@ -6575,6 +6575,13 @@ Object.assign(A, {
  },
  renderPlayers() {
  if (!A.loadedLists.has("players")) return;
+ // 表示切替ボタン: 配布HTMLにイベント属性を置かず、ここで一度だけ結ぶ(CSPの許可範囲を広げない)
+ if (!A._playerModeBound) {
+   A._playerModeBound = true;
+   const lg = document.getElementById("plModeLedger"), lc = document.getElementById("plModeLegacy");
+   if (lg) lg.addEventListener("click", () => A.setPlayerMode("ledger"));
+   if (lc) lc.addEventListener("click", () => A.setPlayerMode("legacy"));
+ }
  if ((A.playerMode || "ledger") === "ledger" && window.KTTAPlayerLedger && document.getElementById("playerLedger")) {
    const host = document.getElementById("playerLedger");
    if (!A.ledger || !host.firstChild) A.ledger = window.KTTAPlayerLedger.mount(host, A);
