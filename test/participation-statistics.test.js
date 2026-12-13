@@ -29,6 +29,16 @@ test("参加記録だけの大会は0人ではなく人数が出て、件数と�
   assert.strictEqual(annual.totals.participation_tournaments, 2);
 });
 
+test("集計表の選手索引を複数大会で共有し、次の集計では同姓同名の追加を反映する", () => {
+  const p = db.createPlayer({ name: "架空 一郎", team: "架空中" });
+  const read = db.participation.createSourceReader();
+  assert.strictEqual(read("t-aaa")[0].person_id, p.id);
+  assert.strictEqual(read("t-bbb")[0].person_id, p.id);
+  db.createPlayer({ name: "架空 一郎", team: "別の合成団体" });
+  const out = S.buildStatistics(db, "participation:t-aaa", { part: "appearances" });
+  assert.strictEqual(out.player_appearances.find(x => x.name === p.name).player_id, "");
+});
+
 test("対応づけた大会は申込が無ければ参加記録、申込があれば申込だけ(二重に数えない)", () => {
   const t = db.createTournament({ name: "合成アプリ大会", date: "2026-05-01" });
   assert.strictEqual(db.participation.link("t-aaa", t.id).ok, true);

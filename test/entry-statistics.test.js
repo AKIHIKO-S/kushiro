@@ -191,6 +191,26 @@ test('部分取得を組み合わせると従来の統計と一致し、申込�
    [day.entries, day.unique_players, day.known_fee]), [[1, 1, 700], [1, 1, 700], [1, 1, 700], [2, null, 1400]]);
 });
 
+test('概要用の原票は複・団体・未確定枠を含め明細と同じで、次の取得には台帳の修正が反映される', () => {
+  const a = setup(2040), b = setup(2041), p = person('集計選手甲'), q = person('集計選手乙');
+  for (const t of [a, b]) {
+    settings(t, { series_key: '集計用原票確認' });
+    entry(t, p, { fee: null, division: '一般' });
+    entry(t, p, { event: EV[1].name, is_doubles: 1, partner_name: q.name, partner_player_id: q.id,
+      partner_gender: 'male', partner_region: '釧路', partner_team: '旧所属', fee: 1400 });
+    entry(t, q, { status: 'pending', player_id: null });
+    entry(t, p, { name: '架空団体', player_id: null, event: '団体戦', team_members: [q.name],
+      extra_json: JSON.stringify({ members: [{ player_id: q.id, team: '団体所属' }] }) });
+    const simple = db.getEntryStatisticsSource(t.id, { includeDetails: false });
+    const full = db.getEntryStatisticsSource(t.id);
+    assert.deepEqual(simple.entries, full.entries.map(e => ({ ...e, version: '', checks: [] })));
+  }
+  const read = () => stats.buildStatistics(db, b.id, { part: 'appearances' }).player_appearances;
+  assert.equal(read().find(x => x.player_id === q.id).count, 2);
+  db.updatePlayer(q.id, { name: '架空 訂正後', furigana: 'ていせいご' });
+  assert.equal(read().find(x => x.player_id === q.id).name, '架空 訂正後');
+});
+
 test('受付累積は366日で止め、範囲外の未確認時刻も検出する', () => {
  const start = '2021-04-01', player = { name: '架空 日付', player_id: 'one' };
  const row = applied_at => ({ status: 'confirmed', applied_at, people: [player], saved_fee: 100, estimated_fee: null });

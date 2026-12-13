@@ -12227,22 +12227,42 @@ function _prepareEntryPlayerLinks(entry, tournament) {
   });
 }
 
-// 統計と修正Excelの共通原票。連絡先・生年月日はこの境界から返さない。
-function getEntryStatisticsSource(tournamentId, { includeDetails = true } = {}) {
+// 統計の選択肢には対戦表や試合・登録者数の集計が要らない。並び順は大会一覧と共通。
+const statisticsTournaments = sqlite.prepare(`
+  SELECT id, name, date, level, state_json FROM tournaments WHERE id<>?
+  ${TOURNAMENT_LIST_ORDER}
+`);
+function getEntryStatisticsTournaments() {
+  return statisticsTournaments.all(MANUAL_TID);
+}
+const statisticsEntries = sqlite.prepare(`
+  SELECT id, event, is_doubles, name, furigana, team, gender, region, player_id,
+    partner_name, partner_furigana, partner_team, partner_gender, partner_region,
+    partner_player_id, category, division, fee, status, submission_id, applied_at,
+    note, team_members, extra_json
+  FROM entrants WHERE tournament_id=? ORDER BY event, seed, surname
+`);
+const statisticsGroups = sqlite.prepare("SELECT id, team_name FROM entry_submissions WHERE tournament_id=?");
+const statisticsPlayer = sqlite.prepare("SELECT id, name, furigana, branch, player_no, merged_into FROM players WHERE id=?");
+
+// 統計と修正Excelの共通原票。明細の版照合には元の全列が必要。
+function getEntryStatisticsSource(tournamentId, { includeDetails = true, resolvedPlayers = new Map() } = {}) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
-  const rows = entrantStmts.listByTournament.all(tournamentId);
-  const submissions = submissionStmts.listByTournament.all(tournamentId);
+  const rows = (includeDetails ? entrantStmts.listByTournament : statisticsEntries).all(tournamentId);
+  const submissions = (includeDetails ? submissionStmts.listByTournament : statisticsGroups).all(tournamentId);
   const subs = new Map(submissions.map(s => [s.id, s.team_name || ""]));
   const { cfg, cfgBy } = entryExportConfig(t);
   const feeRules = _feeResolver(t);
   const checksFor = includeDetails ? entryExportChecks(t, rows, submissions) : null;
   const groupKey = require("./lib/entry-statistics").groupKey;
-  const resolvedPlayers = new Map();
   const groupKeys = new Map();
   const person = (p, slot) => {
     const id = p.player_id;
-    if (id && !resolvedPlayers.has(id)) resolvedPlayers.set(id, stmts.getPlayer.get(resolvePlayerId(id)));
+    if (id && !resolvedPlayers.has(id)) {
+      const row = statisticsPlayer.get(id);
+      resolvedPlayers.set(id, row?.merged_into ? statisticsPlayer.get(resolvePlayerId(id)) : row);
+    }
     const pl = id && resolvedPlayers.get(id);
     // 承認済みIDを正本にし、改名・ふりがな修正・統合を過去の明細にも反映する。出場所属は当時の記録を残す。
     const valid=pl && !pl.merged_into;
@@ -17440,7 +17460,7 @@ module.exports = {
   checkSnapshotStorage: snapshots.inspect,
   // オーナー監査ログ (上級権限)
   logOwnerAction, getOwnerAudit,
-  getEntryExport, getEntryStatisticsSource, applyEntryStatisticsCorrections,
+  getEntryExport, getEntryStatisticsTournaments, getEntryStatisticsSource, applyEntryStatisticsCorrections,
   // 操作ログ + Undo
   snapshotMatchRows, collectForwardChain, recordOp, getOpLog, undoLastOp,
   // ベスト8 (準々決勝進出者)
