@@ -2086,7 +2086,7 @@ app.put("/api/players/:id/jtta", requireAdmin, (req, res) => {
   res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const r = db.playerJtta.set(req.params.id, {
-    jtta_id: body.jtta_id, jtta_name: body.jtta_name, jtta_furigana: body.jtta_furigana, verified: body.verified,
+    jtta_id: body.jtta_id, verified: body.verified,
   }, jttaVerifier(req));
   if (r.error) return res.status(r.status || 400).json({ error: r.error });
   res.json({ ok: true, jtta: r.jtta, warnings: r.warnings, changed: r.changed });

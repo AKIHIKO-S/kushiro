@@ -6563,8 +6563,24 @@ Object.assign(A, {
  }
  },
 
+ // 選手タブの表示切替: 台帳表示(既定)/従来の一覧(整備ツール・ID発行など)
+ setPlayerMode(mode) {
+   A.playerMode = mode === "legacy" ? "legacy" : "ledger";
+   const ledger = A.playerMode === "ledger";
+   document.getElementById("playerLedger").hidden = !ledger;
+   document.getElementById("playerLegacy").hidden = ledger;
+   document.getElementById("plModeLedger").setAttribute("aria-pressed", String(ledger));
+   document.getElementById("plModeLegacy").setAttribute("aria-pressed", String(!ledger));
+   A.renderPlayers();
+ },
  renderPlayers() {
  if (!A.loadedLists.has("players")) return;
+ if ((A.playerMode || "ledger") === "ledger" && window.KTTAPlayerLedger && document.getElementById("playerLedger")) {
+   const host = document.getElementById("playerLedger");
+   if (!A.ledger || !host.firstChild) A.ledger = window.KTTAPlayerLedger.mount(host, A);
+   else A.ledger.refresh();
+   return;
+ }
  const el = document.getElementById("playerList");
  clear(el);
  const q = normalizePlayerSearch(document.getElementById("pSearch")?.value);

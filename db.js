@@ -1378,7 +1378,12 @@ const TOURNAMENT_LIST_ORDER = `ORDER BY
       date DESC,
       created_at DESC`;
 // JTTA Park登録の紐づけ(別表・追加のみ・既存データに触れない)。公開側へは出さない。
-const playerJtta = require("./lib/player-jtta").create(sqlite);
+const playerJtta = require("./lib/player-jtta").create(sqlite, {
+  // JTTA Parkの表記が正。取込で選手DBの氏名・ふりがなを更新するときに使う(通常の選手編集と同じ更新経路)
+  getPlayer: (id) => stmts.getPlayer.get(id),
+  foldName: (s) => _foldNameVariants(s),
+  updateNames: (id, data) => updatePlayer(id, data),
+});
 
 const stmts = {
   // 戦績/入賞は相関サブクエリ(p1件ごとにmatches/achievementsを走査)だと O(選手数×試合数) になり

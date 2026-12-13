@@ -1417,6 +1417,7 @@ html body .toast { z-index: 100001; }
 <link rel="stylesheet" href="/admin/entry-desk.css?v=20261213-logo">
 <link rel="stylesheet" href="/admin/entry-statistics.css?v=20261203g">
 <link rel="stylesheet" href="/admin/record-history.css?v=20261213">
+<link rel="stylesheet" href="/admin/player-ledger.css?v=20261213b">
 <style>html:not([data-operator-role="owner"]) [data-owner-only] { display: none !important; }</style>
 </head>
 <body>
@@ -1620,6 +1621,12 @@ html body .toast { z-index: 100001; }
  <div class="card-title">選手データベース</div>
  <a href="/viewer?preview=1#search" target="_blank" rel="noopener">一般公開の見え方を確認</a>
  </div>
+ <div class="player-mode" role="group" aria-label="表示の切り替え">
+ <button type="button" class="btn btn-sm" id="plModeLedger" aria-pressed="true" onclick="A.setPlayerMode('ledger')">台帳表示</button>
+ <button type="button" class="btn btn-sm btn-ghost" id="plModeLegacy" aria-pressed="false" onclick="A.setPlayerMode('legacy')">従来の一覧(整備ツール)</button>
+ </div>
+ <div id="playerLedger"></div>
+ <div id="playerLegacy" hidden>
  <label for="pSearch"><strong>選手を探す</strong></label>
  <div class="player-filters">
  <input type="search" class="input" id="pSearch" placeholder="選手ID・氏名・ふりがな・所属" oninput="A.renderPlayers()">
@@ -1648,6 +1655,7 @@ html body .toast { z-index: 100001; }
  <button class="btn btn-sm btn-ghost" onclick="A.cleanupInvalidPlayers()">チーム名混入を削除</button>
  </div></details>
  <div id="playerList"></div>
+ </div>
  </div>
  </div>
 
@@ -1712,6 +1720,8 @@ window.addEventListener("DOMContentLoaded", () => A.init([
   "/shared/player-search.js",
   "/shared/player-match-records.js",
   "/admin/record-history.js?v=20261213",
+  "/shared/jtta-csv.js?v=20261213a",
+  "/admin/player-ledger.js?v=20261213b",
   "/admin/entry-desk.js?v=20261213-logo",
   "/admin/entry-statistics.js?v=20261213c",
   "/admin/participation.js?v=20261203f",

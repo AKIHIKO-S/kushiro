@@ -62,8 +62,8 @@ const put = (id, body, headers = asAdmin) => call("PUT", "/api/players/" + id + 
 
 test("行が無い選手は未確認。IDだけでは確認済みにならない", async () => {
   const none = json(await call("GET", "/api/players/" + p1.id + "/jtta", { headers: asAdmin }));
-  assert.deepStrictEqual(none.jtta, { jtta_id: "", jtta_name: "", jtta_furigana: "", verified: false, verified_at: "", verified_by: "" });
-  const r = await put(p1.id, { jtta_id: MARK_ID, jtta_name: MARK_NAME, jtta_furigana: MARK_FURI });
+  assert.deepStrictEqual(none.jtta, { jtta_id: "", verified: false, verified_at: "", verified_by: "" });
+  const r = await put(p1.id, { jtta_id: MARK_ID });
   assert.strictEqual(r.status, 200);
   const j = json(r).jtta;
   assert.strictEqual(j.jtta_id, MARK_ID);
@@ -86,8 +86,8 @@ test("確認済みにすると確認日・確認者が自動で付く。IDを消
   assert.strictEqual(ok.jtta.verified, true);
   assert.match(ok.jtta.verified_at, /^\d{4}-\d{2}-\d{2}$/);
   assert.ok(ok.jtta.verified_by.length > 0);
-  const kept = json(await put(p1.id, { jtta_name: MARK_NAME + "2" }));
-  assert.strictEqual(kept.jtta.verified, true, "氏名の直しだけでは確認済みは外れない");
+  const kept = json(await put(p1.id, { jtta_id: MARK_ID }));
+  assert.strictEqual(kept.jtta.verified, true, "同じIDで保存し直しても確認済みは外れない");
   assert.strictEqual(kept.jtta.verified_at, ok.jtta.verified_at);
   const cleared = json(await put(p1.id, { jtta_id: "" }));
   assert.strictEqual(cleared.jtta.verified, false);
@@ -101,9 +101,9 @@ test("確認済みにすると確認日・確認者が自動で付く。IDを消
 test("同じIDを別の選手が使うと警告する(保存はできる)", async () => {
   const r = json(await put(p3.id, { jtta_id: MARK_ID.toLowerCase() }));
   assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.warnings.length, 1);
-  assert.strictEqual(r.warnings[0].type, "duplicate_id");
-  assert.ok(r.warnings[0].players.some(p => p.id === p1.id));
+  const dup = r.warnings.filter(w => w.type === "duplicate_id");
+  assert.strictEqual(dup.length, 1);
+  assert.ok(dup[0].players.some(p => p.id === p1.id));
 });
 
 test("変化が無い保存は何も書かない(更新日・履歴を汚さない)", async () => {
@@ -135,24 +135,49 @@ test("管理者以外は読み書きできない", async () => {
   assert.ok([401, 403].includes(r.status));
 });
 
-test("一括取込: 氏名とふりがなの両方が一致した選手だけを3区分に分ける", async () => {
+test("一括取込: 氏名とふりがなが両方一致=自動、片方だけ一致=要選択、どちらも無い=未紐づけ", async () => {
   const rows = [
     { name: p3.name, furigana: "けんさ さぶろう", jtta_id: "７７０１" },      // 一致(全角数字は半角へ)
     { name: "同姓同名", furigana: "ドウセイ ドウメイ", jtta_id: "7702" },    // 同名複数(カナ・空白差は吸収)
-    { name: p3.name, furigana: "ちがう ふりがな", jtta_id: "7703" },         // ふりがなが違えば未紐づけ
+    { name: p3.name, furigana: "ちがう ふりがな", jtta_id: "7703" },         // 氏名だけ一致(表記の違いかもしれない)=要選択
     { name: "存在しない人", furigana: "そんざい しない", jtta_id: "7704" },
     { name: "", furigana: "", jtta_id: "7705" },
   ];
   const r = await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows, dry_run: true } });
   assert.strictEqual(r.status, 200);
   const j = json(r);
-  assert.deepStrictEqual(j.rows.map(x => x.status), ["match", "multiple", "none", "none", "invalid"]);
+  assert.deepStrictEqual(j.rows.map(x => x.status), ["match", "multiple", "multiple", "none", "invalid"]);
   assert.strictEqual(j.rows[0].jtta_id, "7701");
   assert.strictEqual(j.rows[0].player.id, p3.id);
   assert.strictEqual(j.rows[1].candidates.length, 2);
-  assert.deepStrictEqual(j.counts, { match: 1, multiple: 1, none: 2, invalid: 1 });
+  assert.deepStrictEqual(j.counts, { match: 1, multiple: 2, none: 1, invalid: 1 });
   // プレビューでは何も書かない
   assert.strictEqual(db.playerJtta.get(t1.id).jtta_id, "");
+  assert.strictEqual(j.rows[2].reason, "near");
+  assert.deepStrictEqual(j.rows[2].candidates.map(c => c.id), [p3.id]);
+  assert.deepStrictEqual(j.rows[2].candidates[0].changes.furigana, ["けんさ さぶろう", "ちがう ふりがな"]);
+});
+
+test("JTTA Parkの氏名・ふりがなが正: 取込で選手DBの表記を更新し、2回目からはIDで見つかる(冪等)", async () => {
+  const old = db.createPlayer({ name: "旧字 太郎", furigana: "きゅうじ たろう", team: "検査用クラブ", gender: "male" });
+  const rows = [{ name: "舊字 太郎", furigana: "きゅうじ たろう", jtta_id: "8801" }];   // 氏名の字体が違う
+  const pre = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows, dry_run: true } }));
+  assert.strictEqual(pre.rows[0].status, "multiple", "表記が違うので運営が選ぶ");
+  assert.deepStrictEqual(pre.rows[0].candidates[0].changes.name, ["旧字 太郎", "舊字 太郎"]);
+  const none = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows } }));
+  assert.strictEqual(none.skipped_multiple, 1);
+  assert.strictEqual(db.getPlayer(old.id).name, "旧字 太郎", "選ばなければ何も変えない");
+  const body = { rows, choices: { 0: old.id } };
+  const first = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body }));
+  assert.strictEqual(first.applied, 1);
+  assert.strictEqual(first.renamed, 1);
+  assert.strictEqual(db.getPlayer(old.id).name, "舊字 太郎");
+  assert.strictEqual(db.playerJtta.get(old.id).jtta_id, "8801");
+  // 2回目: すでにそのIDで紐づいているので選ばなくても同じ選手が見つかり、変化なし
+  const again = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows } }));
+  assert.strictEqual(again.applied, 0);
+  assert.strictEqual(again.unchanged, 1);
+  assert.strictEqual(again.renamed, 0);
 });
 
 // 自動バックアップは本番と同じく適用の前に取る。ここでは作成を即時に済ませ、適用の動作だけを見る。
@@ -166,11 +191,12 @@ test("一括取込の適用: 要選択は選んだ行だけ紐づけ、取込だ
     { name: "存在しない人", furigana: "そんざい しない", jtta_id: "7704" },
   ];
   const body = { rows, choices: { 1: t2.id } };
+  const before = snapshots;
   const first = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body }));
   assert.strictEqual(first.ok, true);
   assert.strictEqual(first.applied, 2);
   assert.strictEqual(first.backup, "fixture-snapshot", "適用の前に自動バックアップを取り、名前を返す");
-  assert.strictEqual(snapshots, 1);
+  assert.strictEqual(snapshots, before + 1);
   assert.strictEqual(first.unmatched, 1);
   assert.strictEqual(db.playerJtta.get(p3.id).jtta_id, "7701");
   assert.strictEqual(db.playerJtta.get(p3.id).verified, false);
@@ -179,12 +205,13 @@ test("一括取込の適用: 要選択は選んだ行だけ紐づけ、取込だ
   const second = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body }));
   assert.strictEqual(second.applied, 0);
   assert.strictEqual(second.unchanged, 2);
-  // 選択が無い要選択行は飛ばす
-  const skipped = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [rows[1]], choices: {} } }));
+  // 選択が無い要選択行は飛ばす(まだ紐づいていないIDにすると、同名2人のどちらか決められない)
+  const ambiguous = { ...rows[1], jtta_id: "7799" };
+  const skipped = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [ambiguous], choices: {} } }));
   assert.strictEqual(skipped.skipped_multiple, 1);
   assert.strictEqual(skipped.applied, 0);
   // 取込先に別の選手IDを送っても、候補以外は受け付けない
-  const forged = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [rows[1]], choices: { 0: p1.id } } }));
+  const forged = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [ambiguous], choices: { 0: p1.id } } }));
   assert.strictEqual(forged.applied, 0);
   // 「確認済みにする」を明示したときだけ確認済みになる
   const marked = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [rows[0]], mark_verified: true } }));
@@ -201,7 +228,7 @@ test("同じ選手に2行あると先の行だけを使い、行数の上限を�
 });
 
 test("公開側(未ログイン)のどのGETにも、JTTA ID・JTTA登録の氏名・ふりがなが出ない", async () => {
-  await put(p1.id, { jtta_id: MARK_ID, jtta_name: MARK_NAME, jtta_furigana: MARK_FURI, verified: true });
+  await put(p1.id, { jtta_id: MARK_ID, verified: true });
   db.kvSet("public_players_enabled", "1");
   const regexPaths = new Map([
     [String(/^\/(?:\.env(?:\..*)?|[^/]+\.env)$/i), ["/.env", "/.env.fixture", "/fixture.env"]],
@@ -264,7 +291,7 @@ test("編集履歴: JTTAの登録・変更が選手の履歴に出る", async ()
 });
 
 test("印刷・PDFの項目: JTTAは選んだときだけ載り、項目を省略した出力には載らない", async () => {
-  await put(p1.id, { jtta_id: MARK_ID, jtta_name: MARK_NAME, verified: true });
+  await put(p1.id, { jtta_id: MARK_ID, verified: true });
   const base = "/api/players/" + p1.id + "/match-report?output=print";
   const none = await call("GET", base, { headers: asAdmin });
   assert.strictEqual(none.status, 200);
@@ -275,4 +302,59 @@ test("印刷・PDFの項目: JTTAは選んだときだけ載り、項目を省�
   assert.ok(withJtta.text.includes(MARK_ID) && withJtta.text.includes("確認済"));
   const bad = await call("GET", base + "&fields=name,secret", { headers: asAdmin });
   assert.strictEqual(bad.status, 400);
+});
+
+test("台帳の画面部品: innerHTMLを使わず、管理画面にだけ読み込まれ、公開画面には読み込まれない", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "player-ledger.js"), "utf8");
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(src), "DOMはh()だけで組む");
+  const admin = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "index.html"), "utf8");
+  assert.ok(admin.includes("/admin/player-ledger.js") && admin.includes("/admin/player-ledger.css"));
+  for (const f of ["viewer/index.html", "players/index.html"]) {
+    const p = path.join(__dirname, "..", "public", f);
+    if (fs.existsSync(p)) assert.ok(!/player-ledger|jtta/i.test(fs.readFileSync(p, "utf8")), f + " にJTTAや台帳の部品が混ざっていない");
+  }
+});
+
+test("会員IDは9桁の半角数字。違っても保存でき、警告だけ出る。旧字・空白・かな種別の差は吸収して突合する", async () => {
+  const good = json(await put(p3.id, { jtta_id: "９００００００１２" }));
+  assert.strictEqual(good.jtta.jtta_id, "900000012");
+  assert.ok(!good.warnings.some(w => w.type === "format"));
+  const bad = await put(p3.id, { jtta_id: "12AB" });
+  assert.strictEqual(bad.status, 200, "形式が違っても保存はできる");
+  assert.ok(json(bad).warnings.some(w => w.type === "format"));
+  // 旧字の氏名と、カタカナのふりがな(JTTAの形式)
+  const kyu = db.createPlayer({ name: "髙山 検", furigana: "たかやま けん", team: "検査用クラブ", gender: "male" });
+  const rows = [{ name: "高山 検", furigana: "タカヤマ ケン", jtta_id: "900000777" }];
+  const pre = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows, dry_run: true } }));
+  assert.strictEqual(pre.rows[0].status, "match", "旧字・カタカナ差は吸収して自動で一致");
+  assert.strictEqual(pre.rows[0].player.id, kyu.id);
+  assert.ok(!pre.rows[0].id_format_warning);
+  const fmt = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows: [{ name: "高山 検", furigana: "たかやま けん", jtta_id: "77" }], dry_run: true } }));
+  assert.strictEqual(fmt.rows[0].id_format_warning, true);
+  const ap = json(await call("POST", "/api/players/jtta/import", { headers: asOwner, body: { rows } }));
+  assert.strictEqual(ap.applied, 1);
+  const after = db.getPlayer(kyu.id);
+  assert.strictEqual(after.name, "高山 検", "JTTAの表記へ更新");
+  assert.strictEqual(after.furigana, "たかやま けん", "ふりがなはKTTAの慣例どおりひらがなで保存");
+  assert.strictEqual(db.playerJtta.get(kyu.id).verified, false, "一括取込だけでは確認済みにしない");
+});
+
+test("JTTA会員一覧CSV: 列名を自動認識し、その他の列は無視。UTF-8(BOM付き)とShift_JIS、括弧の表記ゆれに対応", () => {
+  const csv = require("../public/shared/jtta-csv.js");
+  // 架空データだけ
+  const header = "会員ID,状況,請求,姓,名,姓（ｶﾅ）,名(カナ),英字名\n";
+  const body = "900000001,承認済み,支払い済み,検査,一郎,ケンサ,イチロウ,Kensa Ichiro\n\"900000002\",承認済み,未払い,試験,花子,シケン,ハナコ,\n";
+  const utf8 = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(header + body, "utf8")]);
+  const r1 = csv.toRows(csv.decode(utf8));
+  assert.strictEqual(r1.mode, "header");
+  assert.deepStrictEqual(r1.rows, [
+    { name: "検査 一郎", furigana: "ケンサ イチロウ", jtta_id: "900000001" },
+    { name: "試験 花子", furigana: "シケン ハナコ", jtta_id: "900000002" }]);
+  // Shift_JIS(TextDecoderで復号できる範囲)
+  const sjis = Uint8Array.from([0x89, 0xEF, 0x88, 0xF5, 0x49, 0x44]);   // 「会員ID」をShift_JISで
+  assert.strictEqual(csv.decode(sjis), "会員ID");
+  // 見出しが無い3列の表は、そのまま氏名/ふりがな/ID
+  const plain = csv.toRows("検査 二郎\tけんさ じろう\t900000003");
+  assert.strictEqual(plain.mode, "plain");
+  assert.strictEqual(plain.rows[0].jtta_id, "900000003");
 });
