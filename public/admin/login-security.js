@@ -68,7 +68,7 @@
       h("div", { className: "ls-or" }, "または"),
       button,
       feedback,
-      h("p", { className: "ls-note" }, "指紋・顔認証や画面ロックで入ります。はじめての方は、上でログインして端末を登録してください。"));
+      h("p", { className: "ls-note" }, "指紋・顔認証や画面ロックで入ります。"));
   }
 
   // ── 認証コード / 予備コードの入力 ──
@@ -287,21 +287,29 @@
     await render();
   }
 
-  // 予備コードがまだ無い人に、ログインのたびに1回だけ案内する
-  async function prompt(session) {
-    if (!session || session.kind !== "account") return;
-    const key = "ktta_login_setup_later";
-    const mark = String(session.expires_at || "");
-    try { if (root.sessionStorage.getItem(key) === mark) return; } catch { /* 使えなければ毎回案内する */ }
+  // 未登録のアカウントへの案内は、同じログインの間は一度だけにする。
+  let promptedSession;
+  async function prompt(session, { afterReauth = false } = {}) {
+    if (session?.kind !== "account" || !session.expires_at || !supported()) return;
+    const key = "ktta_passkey_reminder";
+    const mark = session.expires_at;
+    const alreadyShown = () => {
+      if (promptedSession === mark) return true;
+      try { return root.localStorage.getItem(key) === mark; } catch { return false; }
+    };
+    if (alreadyShown()) return;
     let status;
     try { status = await api.get("/api/auth/admin/security"); } catch { return; }
-    if (!status || status.error || status.backup_codes_left > 0 || document.querySelector(".modal-bg")) return;
-    const later = () => { try { root.sessionStorage.setItem(key, mark); } catch { /* 無視 */ } };
-    const modal = openModal("ログインの設定をしてください", h("div", {},
-      h("p", { className: "text-sm ls-lead" }, "予備コードがありません。認証コードのメールが届かないときに、代わりに使います。この端末のパスキーも、同じ画面で登録できます。"),
+    if (!status?.passkey_available || status.error || !Array.isArray(status.passkeys) || status.passkeys.length) return;
+    if (alreadyShown() || (!afterReauth && document.querySelector(".modal-bg"))) return;
+    promptedSession = mark;
+    try { root.localStorage.setItem(key, mark); } catch { /* ページ内の記録だけ使う */ }
+    const close = () => modal.querySelector(".modal-close").click();
+    const modal = openModal("パスキーを登録しませんか", h("div", {},
+      h("p", { className: "text-sm ls-lead" }, "パスキーを登録すると、次回から指紋・顔認証や端末の画面ロックでログインできます。"),
       h("div", { className: "ls-stack" },
-        primary("ログインの設定を開く", { onClick: () => { later(); modal.remove(); openSettings(); } }),
-        secondary("あとで", { onClick: () => { later(); modal.remove(); } }))), null, { trapFocus: true });
+        primary("登録画面を開く", { onClick: () => { close(); openSettings(); } }),
+        secondary("あとで", { onClick: close }))), null, { trapFocus: true });
   }
 
   root.LoginSecurity = { supported, passkeyBlock, openCodeStep, openSettings, prompt };

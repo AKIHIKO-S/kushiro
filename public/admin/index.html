@@ -1702,7 +1702,7 @@ html body .toast { z-index: 100001; }
 <script src="/shared/bracket-layout.js"></script>
 <script src="/shared/submission-editor.js?v=20261209b"></script>
 <script src="/admin/session-guard.js?v=20261203h"></script>
-<script src="/admin/login-security.js?v=20261204a"></script>
+<script src="/admin/login-security.js?v=20261213a"></script>
 <script src="/shared/player-search.js"></script>
 <script src="/shared/player-match-records.js"></script>
 <script src="/admin/entry-desk.js?v=20261213b"></script>
@@ -1939,6 +1939,7 @@ const A = {
      A.renderWho(session);
      toast("ログインしました。内容を確かめて、もう一度保存してください", "ok");
      api.flushQueue?.();
+     window.LoginSecurity?.prompt(session, { afterReauth: true });
      return true;
    };
  },
