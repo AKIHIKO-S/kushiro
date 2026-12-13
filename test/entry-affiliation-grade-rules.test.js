@@ -74,13 +74,15 @@ test("フォームHTML: gradeStateFor / ptStateFor が同じ規則で、団体�
   const html = entryForm.buildEntryFormHTML(t, EVENTS, { field_config: { version: 2, fields: { team_name: "required", player_team: "optional", grade: "optional" }, custom: [], event_overrides: {} }, submit_url: "/x" });
   const js = html.match(/function isStudentEvent[\s\S]*?function ptStateFor[\s\S]*?\n}\n/)[0]
     + html.match(/function fstFor[\s\S]*?\n}\n/)[0];
-  const fn = new Function("FIELD_CFG", js + "; return { gradeStateFor, ptStateFor };");
-  const r = fn({ fields: { player_team: "optional", grade: "optional" }, event_overrides: {} });
+  const browserEvents = JSON.parse(html.match(/const EVENTS = (.+);/)[1]);
+  const fn = new Function("FIELD_CFG", "EVENTS", js + "; return { gradeStateFor, ptStateFor };");
+  const r = fn({ fields: { player_team: "optional", grade: "optional" }, event_overrides: {} }, browserEvents);
   const ev = Object.fromEntries(EVENTS.map(e => [e.name, e]));
   assert.strictEqual(r.gradeStateFor(ev["一般男子シングルス"], "一般男子シングルス"), "hidden");
   assert.strictEqual(r.gradeStateFor(ev["中学男子シングルス"], "中学男子シングルス"), "required");
   assert.strictEqual(r.ptStateFor("一般男子シングルス"), "required");
-  const off = fn({ fields: { player_team: "hidden", grade: "hidden" }, event_overrides: {} });
+  assert.strictEqual(r.ptStateFor("中学男子シングルス"), "optional");
+  const off = fn({ fields: { player_team: "hidden", grade: "hidden" }, event_overrides: {} }, browserEvents);
   assert.strictEqual(off.gradeStateFor(ev["中学男子シングルス"], "中学男子シングルス"), "hidden");
   assert.strictEqual(off.ptStateFor("一般男子シングルス"), "hidden");
 });

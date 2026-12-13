@@ -13,7 +13,7 @@ const { eventKind, eventTypes, compareEventGroups } = require("./lib/player-hist
 const TTTieOrder = require("./public/shared/tie-order");   // 団体戦オーダー検証 (admin と同一実装)
 const appMode = require("./app-mode");
 const { summarizeEntries, isConfirmedEntry, savedEntryFee } = require("./lib/entry-summary");
-const { prepareEntryPlayerLinks } = require("./lib/entry-player-link");
+const { prepareEntryPlayerLinks, isMiddleSchoolEntry } = require("./lib/entry-player-link");
 const { participantFees } = require("./lib/participant-fees");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
@@ -10631,7 +10631,7 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
   }
   const isPair = !!(parseInt(ent.is_doubles) || 0);
   const slot = isPair ? (parseInt(args.slot) === 2 ? 2 : 1) : 1;
-  const link = _prepareEntryPlayerLinks({ type: "singles", name,
+  const link = _prepareEntryPlayerLinks({ type: "singles", name, event: ent.event, furigana: args.furigana,
     team: args.team !== undefined ? args.team : (slot === 2 ? ent.partner_team : ent.team), player_id: args.player_id }, t);
   if (link.error) return link;
 
@@ -10652,14 +10652,14 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
     patch.partner_surname = undefined;
     patch.partner_given_name = undefined;
     if (args.furigana !== undefined) patch.partner_furigana = String(args.furigana || "").trim();
-    if (args.team !== undefined) patch.partner_team = String(args.team || "").trim();
+    if (args.team !== undefined || link.entry.team) patch.partner_team = String(link.entry.team || "").trim();
     patch.partner_player_id = link.entry.player_id;
   } else {
     patch.name = link.entry.name || name;
     patch.surname = undefined;
     patch.given_name = undefined;
     if (args.furigana !== undefined) patch.furigana = String(args.furigana || "").trim();
-    if (args.team !== undefined) patch.team = String(args.team || "").trim();
+    if (args.team !== undefined || link.entry.team) patch.team = String(link.entry.team || "").trim();
     patch.player_id = link.entry.player_id;
   }
   // 学年・自由回答などの申告(extra_json)。ダブルスは players[slot-1] を差し替える。
@@ -11119,7 +11119,8 @@ function _planEntryEdit(t, ent, p, cfgMap, fr, actor) {
         ? { ...m, birth_date: old.birth_date } : m;
     });
   }
-  const linked = _prepareEntryPlayerLinks(next, t);
+  // 明示解除を含む明細の編集では、選んだIDの検証と学校名補完だけを行う。
+  const linked = _prepareEntryPlayerLinks(next, t, undefined, false);
   if (linked.error) return linked;
   next = linked.entry;
   if (kind === "team" && next.members_detail) next.extra_json = { ...next.extra_json, members: next.members_detail };
@@ -12212,11 +12213,61 @@ function getEntryExport(tournamentId) {
   };
 }
 
-function _prepareEntryPlayerLinks(entry, tournament) {
+// 学校名の根拠は、DBに登録されている中学校名か、大会日に有効な本人の所属。
+function _entrySchoolResolver(tournament) {
+  const cfg = _eventCfgOf(tournament);
+  let pool, knownSchools;
+  const schoolName = team => String(team || "").trim().replace(/(?:中学校|中学|中)$/u, "中学校");
+  const schoolStem = team => normalizeTeam(team).replace(/(?:中学校|中学|中)$/u, "");
+  const isSchool = team => /.+(?:中学校|中学|中)$/u.test(String(team || "").trim());
+  const uniq = list => [...new Map(list.map(team => [normalizeTeam(team), team])).values()];
+  const date = tournament.date || _todayJST();
+  return {
+    enabled: event => {
+      const name = String(event || "").trim();
+      return isMiddleSchoolEntry(tournament, name, Object.hasOwn(cfg, name) ? cfg[name] : null);
+    },
+    person({ name, team, player_id, furigana }) {
+      const tk = normalizeTeam(team);
+      const stem = schoolStem(team);
+      // 正式に登録されたクラブ名が学校の略称と同じ場合も、申告された所属を尊重する。
+      if (tk && !isSchool(team) && _suggestSource().teams.some(t => t.key === tk)) return null;
+      const furi = _normFuri(furigana);
+      let candidates = [];
+      if (player_id && typeof player_id === "string" && player_id.length <= 100) {
+        const raw = stmts.getPlayer.get(player_id.trim()) || sqlite.prepare("SELECT * FROM players WHERE player_no=?").get(player_id.trim());
+        const player = raw && stmts.getPlayer.get(resolvePlayerId(raw.id));
+        if (player) candidates = [player];
+      } else if (furi) {
+        pool ??= _loadPlayerMatchPool();
+        candidates = (pool.byKey.get(_playerNameKey(name)) || []).filter(p => p._furi === furi);
+      }
+      if (!tk && candidates.length > 1) return null;
+      const matches = [];
+      for (const player of candidates) {
+        const dated = affiliationAt(player.id, date).map(a => a.team).filter(isSchool);
+        const schools = uniq((dated.length ? dated : [player.team]).filter(isSchool).map(schoolName));
+        const fit = tk ? schools.filter(t => schoolStem(t) === stem) : schools;
+        if (fit.length === 1) matches.push({ team: fit[0], player_id: player.id });
+        if (fit.length > 1) return null;
+      }
+      if (matches.length === 1) return matches[0];
+      if (!stem || matches.length > 1) return null;
+      // 未登録選手でも既知の学校の略称なら表記を補う。氏名だけでIDは推定しない。
+      knownSchools ??= uniq(_suggestSource().teams.map(t => t.name).filter(isSchool).map(schoolName));
+      const schools = knownSchools.filter(t => schoolStem(t) === stem);
+      return schools.length === 1 ? { team: schools[0] } : null;
+    },
+  };
+}
+
+function _prepareEntryPlayerLinks(entry, tournament, schools = _entrySchoolResolver(tournament), infer = true) {
+  const middle = schools.enabled(entry.event);
   return prepareEntryPlayerLinks(entry, {
     nameKey: _playerNameKey,
     spaceKey: _normName,
-    teamKey: normalizeTeam,
+    teamKey: middle ? team => normalizeTeam(team).replace(/(?:中学|中)$/u, "中学校") : normalizeTeam,
+    school: middle ? person => schools.person({ ...person, furigana: infer ? person.furigana : "" }) : null,
     getPlayer: (id) => {
       const raw = stmts.getPlayer.get(id) || sqlite.prepare("SELECT * FROM players WHERE player_no=?").get(id);
       const p = raw && stmts.getPlayer.get(resolvePlayerId(raw.id));
@@ -12368,12 +12419,15 @@ function createEntry(tournamentId, data) {
     data.furigana = _clipEntry(data.furigana, 200);
     data.note = _clipEntry(data.note, 500);
 
-    const link = _prepareEntryPlayerLinks({ ...data, type: "singles" }, t);
+    const schools = _entrySchoolResolver(t);
+    const allMiddle = events.every(schools.enabled);
+    const link = _prepareEntryPlayerLinks({ ...data, type: "singles" }, t, { ...schools, enabled: () => allMiddle });
     if (link.error) return link;
+    data.team = link.entry.team;
     // 氏名だけで既存の別人へ結び付けない。明示ID、または氏名・読みの一意一致のみ。
     const match = matchPersonToPlayers({ name: data.name, furi: data.furigana }, _loadPlayerMatchPool());
     let player = link.entry.player_id ? stmts.getPlayer.get(link.entry.player_id) : null;
-    if (!player && match.status === "matched") {
+    if (!player && !allMiddle && match.status === "matched") {
       const checked = _prepareEntryPlayerLinks({ ...data, player_id: match.player_id, type: "singles" }, t);
       if (!checked.error) player = stmts.getPlayer.get(checked.entry.player_id);
     }
@@ -13196,10 +13250,13 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   for (const _e of entries) { if (_e && _e.extra_json && typeof _e.extra_json === "object") clipExtra(_e.extra_json, 0); }
 
   // 全行の明示IDを保存前に検証し、不一致なら申込原本も一部の出場も作らない。
+  const schools = _entrySchoolResolver(t);
+  const inferredSchoolLinks = [];
   for (let i = 0; i < entries.length; i++) {
-    const linked = _prepareEntryPlayerLinks(entries[i], t);
+    const linked = _prepareEntryPlayerLinks(entries[i], t, schools);
     if (linked.error) return linked;
     entries[i] = linked.entry;
+    inferredSchoolLinks[i] = linked.inferred;
   }
 
   // ── サーバ側 必須項目検証(クライアントを信用しない / opts.enforce のときのみ) ──
@@ -13338,7 +13395,8 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
         let n1 = String(ent.name1 || "").trim();
         let n2 = String(ent.name2 || "").trim();
         let team1 = String(ent.team1 || ent.team || "").trim();
-        let team2 = String(ent.team2 || ent.team1 || ent.team || "").trim();
+        let team2 = String(ent.team2 ||
+          (schools.enabled(evName) ? (!ent.team1 && ent.team) : ent.team1 || ent.team) || "").trim();
         if (!n1 && !n2) continue;
         // ペア希望(片方だけ記入): 選手2だけが書かれていたら選手1として扱い、選手2は空のまま登録する
         if (!n1 && n2) { n1 = n2; n2 = ""; team1 = String(ent.team2 || ent.team || "").trim() || team1; team2 = ""; }
@@ -13383,12 +13441,16 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       const e = createEntrant(data);
       createdEntrants.push(e);
       const manualMatch = {};
-      if (e.player_id) manualMatch.p1 = { status: "linked", player_id: e.player_id, reason: "申込時に候補を手動選択" };
-      if (e.partner_player_id) manualMatch.p2 = { status: "linked", player_id: e.partner_player_id, reason: "申込時に候補を手動選択" };
+      const schoolLinks = inferredSchoolLinks[_srcIdx];
+      for (const [slot, id] of [["p1", e.player_id], ["p2", e.partner_player_id]]) {
+        if (!id) continue;
+        manualMatch[slot] = { status: "linked", player_id: id,
+          reason: schoolLinks.has(slot) ? "氏名・ふりがな・中学校が一致" : "申込時に候補を手動選択" };
+      }
       if (Object.keys(manualMatch).length) sqlite.prepare("UPDATE entrants SET player_match=? WHERE id=?").run(JSON.stringify(manualMatch), e.id);
       // 選手照合の入力。entrant の furigana は空だと苗字辞書で補完されるため、照合には
       // 申込者が実際に書いたふりがなだけを使う(推定の読みで「一致」と判定しない)。
-      if (type !== "team") matchQueue.push({ entrant_id: e.id, persons: _declaredPersons(ent, type) });
+      if (type !== "team") matchQueue.push({ entrant_id: e.id, event: evName, persons: _declaredPersons(ent, type) });
       // 集計シートの各行を申込へ紐づけるための識別子。どの申込のどの行かを一意に辿れるよう、
       // 作成された entrant の id と、送信データ内での位置を控える
       // (重複でスキップされた行があると位置がずれるため、位置も一緒に持つ)。
@@ -13518,7 +13580,7 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
   if (matchQueue.length) {
     try {
       const pool = _loadPlayerMatchPool();
-      for (const q of matchQueue) _applyEntrantPlayerMatch(q.entrant_id, q.persons, pool, opts.confirm_player_links);
+      for (const q of matchQueue) _applyEntrantPlayerMatch(q.entrant_id, q.persons, pool, opts.confirm_player_links || schools.enabled(q.event));
     } catch (err) { console.error("[player-match]", err && err.message); }
   }
 
@@ -13841,7 +13903,7 @@ function _readPlayerMatch(e) {
   try { const o = JSON.parse((e && e.player_match) || "{}"); return o && typeof o === "object" ? o : {}; }
   catch (_) { return {}; }
 }
-function _applyEntrantPlayerMatch(entrantId, persons, pool, requiresConfirmation = false) {
+function _applyEntrantPlayerMatch(entrantId, persons, pool, requiresConfirmation = false, schoolMatch) {
   const e = entrantStmts.get.get(entrantId);
   if (!e) return null;
   const prev = _readPlayerMatch(e);
@@ -13851,15 +13913,24 @@ function _applyEntrantPlayerMatch(entrantId, persons, pool, requiresConfirmation
     const p = persons[i];
     if (!p || !p.name) return;
     if (prev[slot] && PLAYER_MATCH_DONE.has(prev[slot].status)) { out[slot] = prev[slot]; return; }   // 人の判断は上書きしない
+    const linked = i === 0 ? e.player_id : e.partner_player_id;
+    const school = !linked && schoolMatch?.({ ...p, furigana: p.furi, team: i === 0 ? e.team : e.partner_team });
+    if (school?.player_id) {
+      const field = i === 0 ? "team" : "partner_team";
+      sqlite.prepare(`UPDATE entrants SET ${field}=? WHERE id=?`).run(school.team, entrantId);
+      linkEntrantToPlayer(entrantId, school.player_id, i === 1);
+      out[slot] = { status: "linked", player_id: school.player_id, reason: "氏名・ふりがな・中学校が一致",
+        name: normalizeName(p.name), furigana: String(p.furi || "").trim(), first_time: _firstTimeOf(p) };
+      return;
+    }
     const r = matchPersonToPlayers(p, pool);
     if (r.status === "none") return;
     if (out.requires_confirmation && r.status === "matched") {
       r.status = "review";
-      r.reason = "氏名とふりがなが一致・本人確認待ち";
+      r.reason = schoolMatch ? "中学校と選手を確認してください" : "氏名とふりがなが一致・本人確認待ち";
       delete r.player_id;
     }
     out[slot] = Object.assign({ name: normalizeName(p.name), furigana: String(p.furi || "").trim() }, r);
-    const linked = i === 0 ? e.player_id : e.partner_player_id;
     if (r.status === "matched" && !linked) linkEntrantToPlayer(entrantId, r.player_id, i === 1);
   });
   sqlite.prepare("UPDATE entrants SET player_match=? WHERE id=?").run(JSON.stringify(out), entrantId);
@@ -13870,6 +13941,8 @@ function rematchTournamentPlayers(tournamentId) {
   const rows = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=? AND status!='cancelled'
     AND (team_members IS NULL OR team_members='')`).all(tournamentId);
   const pool = _loadPlayerMatchPool();
+  const tournament = stmts.getTournament.get(tournamentId);
+  const schools = tournament && _entrySchoolResolver(tournament);
   let n = 0;
   for (const e of rows) {
     const pm = _readPlayerMatch(e);
@@ -13878,7 +13951,9 @@ function rematchTournamentPlayers(tournamentId) {
       e.is_doubles ? { name: e.partner_name, furi: (pm.p2 && pm.p2.furigana) || "", first_time: pm.p2 && pm.p2.first_time } : null,
     ];
     if (!e.player_match) continue;   // 申込時の読みが残っていない行(旧申込)は推定の読みで照合しない
-    _applyEntrantPlayerMatch(e.id, persons, pool);
+    const middle = !!schools?.enabled(e.event);
+    if (middle && e.status === "rejected") continue;
+    _applyEntrantPlayerMatch(e.id, persons, pool, middle, middle ? schools.person : undefined);
     n++;
   }
   return { ok: true, rematched: n };
@@ -14177,6 +14252,13 @@ function resolveEntrantPlayerMatch(entrantId, slot, action, opts) {
         aliases.push(normalizeName(name));
         sqlite.prepare("UPDATE players SET name_aliases=? WHERE id=?").run(JSON.stringify(aliases), player.id);
       }
+      const tournament = stmts.getTournament.get(e.tournament_id);
+      const schools = tournament && _entrySchoolResolver(tournament);
+      if (schools?.enabled(e.event)) {
+        const field = isPartner ? "partner_team" : "team";
+        const school = schools.person({ name, team: e[field], player_id: player.id });
+        if (school?.player_id === player.id) sqlite.prepare(`UPDATE entrants SET ${field}=? WHERE id=?`).run(school.team, entrantId);
+      }
       linkEntrantToPlayer(entrantId, player.id, isPartner);
       pm[slot] = Object.assign({}, m, { status: "linked", player_id: player.id, by: String(opts.by || "").slice(0, 40) });
     } else if (action === "create") {
@@ -14235,6 +14317,8 @@ function planEntrantPlayerSync(tournamentId) {
   const rows = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=? AND COALESCE(status,'confirmed')='confirmed'
     AND (team_members IS NULL OR team_members='')`).all(String(tournamentId || ""));
   const pool = _loadPlayerMatchPool();
+  const t = stmts.getTournament.get(tournamentId);
+  const schools = t && _entrySchoolResolver(t);
   const plan = { link: [], create: [], review: [], no_furigana: [], already: 0, team_skipped: 0 };
   const createGroups = new Map();
   for (const e of rows) {
@@ -14250,7 +14334,18 @@ function planEntrantPlayerSync(tournamentId) {
       const item = { entrant_id: e.id, slot: s.slot, event: e.event, name: normalizeName(s.name), furigana: String(s.furi || "").trim(), team: s.team || "" };
       if (!_normFuri(s.furi)) { plan.no_furigana.push(item); continue; }
       const r = matchPersonToPlayers({ name: s.name, furi: s.furi, first_time: pm[s.slot] && pm[s.slot].first_time }, pool);
-      if (r.status === "matched") { plan.link.push({ ...item, player_id: r.player_id, player_no: (r.candidates[0] || {}).player_no || "" }); continue; }
+      const middle = !!schools?.enabled(e.event);
+      const school = middle && schools.person({ ...s, furigana: pm[s.slot]?.furigana || "" });
+      const id = middle ? school?.player_id : r.status === "matched" ? r.player_id : null;
+      if (id) {
+        const player = r.candidates.find(c => c.player_id === id) || stmts.getPlayer.get(id);
+        plan.link.push({ ...item, team: school?.team || item.team, player_id: id, player_no: player?.player_no || "" });
+        continue;
+      }
+      if (middle && r.status === "matched") {
+        plan.review.push({ ...item, reason: "中学校と選手を確認してください", candidates: r.candidates });
+        continue;
+      }
       const fresh = (r.status === "new") || (r.status === "review" && !(r.candidates || []).length && (r.first_time !== "no"));
       if (fresh) {
         const key = _playerNameKey(s.name) + "|" + _normFuri(s.furi);
