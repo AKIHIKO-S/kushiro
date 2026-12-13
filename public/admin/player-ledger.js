@@ -65,6 +65,7 @@
       tid: String(m.tournament_id || ""), manual: !!m.is_manual, date, year: fiscalYear(date),
       name: m.tournament_label || "大会名不明", event: m.event || "種目不明", round: m.round || "",
       order: i, opponent: d.opponent, club: d.opponentTeam, pair: d.partner || "",
+      paired: !!(d.partner || m.winner_partner_id || m.loser_partner_id || m.winner_partner_name || m.loser_partner_name),
       opponentIds: m.status === "completed" && !unresolved && !d.walkover && !opponents.includes(pid)
         ? [...new Set(opponents.filter(id => id && !own.includes(id)))] : [],
       team: (d.won ? m.winner_display_team ?? m.winner_team : m.loser_display_team ?? m.loser_team) || "",
@@ -104,6 +105,29 @@
     const out = new Map();
     for (const r of rows) { const k = key(r); if (!out.has(k)) out.set(k, []); out.get(k).push(r); }
     return out;
+  }
+  const STATS_RANK_BRACKET = /(?:\d+位[・、,/~〜–-]?|\d+[・、,/~〜–-])*\d+位(?:別)?(?:決勝)?トーナメント/gu;
+  const STATS_PHASE = /第?(?:\d+(?:回戦)?[~〜–-])?\d+回戦|[A-Z]+ブロック|(?:予選|決勝)?リーグ(?:戦)?|(?:予選|決勝)?トーナメント|総合(?:戦|決勝)|準々決勝|準決勝|決勝|予選|本戦/gu;
+  function statsEvent({ event, paired }, playerGender) {
+    const label = event.normalize("NFKC").replace(/\s+/gu, "");
+    const withoutRankBracket = label.replace(STATS_RANK_BRACKET, "");
+    const withoutPhase = withoutRankBracket.replace(STATS_PHASE, "");
+    const base = withoutPhase.replace(/[()・]/gu, "");
+    // 進行上の表記だけを外す。年代・学年・部別などが残る種目は独立させる。
+    const regular = base.match(/^(?:一般(?:の部)?)?(男子|女子|(?:男女)?混合|ミックス)?(シングルス?|ダブルス?|単|複)?(?:一般(?:の部)?)?$/u);
+    if (!regular) return event;
+    const [, division, type] = regular;
+    if (!type && withoutRankBracket === label && (!division || withoutPhase === label)) return event;
+    const mixed = /混合|ミックス/u.test(division || "");
+    const doubles = type ? /ダブル|複/u.test(type) : paired || mixed;
+    if (mixed) return doubles ? "混合ダブルス" : event;
+    const gender = division || (!doubles && (playerGender === "male" ? "男子" : playerGender === "female" ? "女子" : ""));
+    return (gender || "") + (doubles ? "ダブルス" : "シングルス");
+  }
+  function statsByEvent(rows, gender) {
+    return [...groupBy(rows, g => statsEvent(g, gender))]
+      .sort(([a], [b]) => kindOf(a) - kindOf(b) || a.localeCompare(b, "ja"))
+      .map(([event, games]) => ({ event, ...totals(games) }));
   }
   const byDateDesc = (a, b) => String(b[0].date).localeCompare(String(a[0].date)) || String(a[0].tid).localeCompare(String(b[0].tid));
   const splitPair = (text) => String(text || "").split("・").map(x => h("span", {}, x));
@@ -652,12 +676,9 @@
         h("span", { className: "stats-bar", "aria-hidden": "true" }, h("span", { style: { width: (100 * t.wins / scale) + "%" } }), h("span", { style: { width: (100 * t.losses / scale) + "%" } })),
         record(t), h("span", { className: "stats-count" }, h("b", {}, t.games), "試合"),
         h("span", { className: "stats-rate" }, "勝率 ", h("b", {}, t.games ? t.rate + "%" : "—")));
-      const kinds = [...new Set(g.map(x => x.event))].sort((a, b) => kindOf(a) - kindOf(b) || a.localeCompare(b, "ja"));
-      const catRow = (name) => {
-        const t = totals(g.filter(x => x.event === name));
-        return h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, t.appearances + "大会"), h("td", {}, record(t)),
-          h("td", { className: t.walkovers ? "stats-walkover" : null }, t.walkovers + "件"), h("td", {}, t.unresolved + "件"));
-      };
+      const kinds = statsByEvent(g, rec.full.gender);
+      const catRow = (t) => h("tr", {}, h("th", { scope: "row" }, t.event), h("td", {}, t.appearances + "大会"), h("td", {}, record(t)),
+        h("td", { className: t.walkovers ? "stats-walkover" : null }, t.walkovers + "件"), h("td", {}, t.unresolved + "件"));
       const latest = [...groupBy(g, x => x.tid).values()].sort(byDateDesc).slice(0, 2);
       const tRow = (rows) => {
         const t = totals(rows), finish = bestFinish(rows);
@@ -1028,5 +1049,5 @@
     return { refresh, select };
   }
 
-  root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear, rosterGroups, topOpponents };
+  root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear, rosterGroups, topOpponents, statsByEvent };
 })(typeof window !== "undefined" ? window : globalThis);

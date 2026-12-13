@@ -30,6 +30,43 @@ test("出場数は大会IDで重複を排除する", () => {
   assert.equal(t.appearances, 2);
 });
 
+test("種目別成績は一般・回戦・順位別トーナメントをまとめ、大会IDで出場数を数える", () => {
+  const rows = [
+    mk({ event: "男子シングルス（１〜４回戦）" }),
+    mk({ event: "一般男子シングルス", winner_id: "p-x", loser_id: ME }),
+    mk({ event: "男子1位2位トーナメント", tournament_id: "t2" }),
+    mk({ event: "男子シングルス Aブロック", tournament_id: "t2", is_walkover: 1 }),
+    mk({ event: "１・２位トーナメント", winner_id: "", loser_id: ME }),
+    mk({ event: "男子ダブルス（一般）３位・４位決勝トーナメント" }),
+    mk({ event: "一般男子ダブルス" }),
+    mk({ event: "男子3位4位トーナメント", winner_partner_id: "p-y" }),
+    mk({ event: "混合ダブルス（一般）" }),
+    mk({ event: "ミックスダブルス" }),
+  ];
+  const display = L.statsByEvent(rows, "male").map(t =>
+    [t.event, t.appearances, t.wins, t.losses, t.walkovers, t.unresolved]);
+  assert.deepEqual(display, [
+    ["混合ダブルス", 1, 2, 0, 0, 0],
+    ["男子ダブルス", 1, 3, 0, 0, 0],
+    ["男子シングルス", 2, 2, 1, 1, 1],
+  ]);
+  assert.equal(rows[0].event, "男子シングルス（１〜４回戦）");
+  const women = ["一般女子シングルス", "女子1位2位トーナメント", "1位2位トーナメント", "女子シングルス 第5回戦"];
+  assert.deepEqual(L.statsByEvent(women.map(event => mk({ event })), "female").map(t => [t.event, t.wins]),
+    [["女子シングルス", 4]]);
+});
+
+test("種目別成績は少年・学年・年代・部別を統合しない", () => {
+  const distinct = ["少年男子 シングルス", "少年女子 シングルス", "ジュニア男子シングルス 1位トーナメント",
+    "中1男子シングルス", "男子シングルス（60）1位・2位決勝トーナメント",
+    "男子シングルス 一般・30歳未満・決勝トーナメント", "混合ダブルス（120）", "男子シングルス（1部）",
+    "女子ダブルス（150・160）", "男子団体 1位トーナメント"];
+  const rows = distinct.concat("一般男子シングルス").map(event => mk({ event }));
+  const grouped = L.statsByEvent(rows, "male");
+  assert.deepEqual(new Set(grouped.map(t => t.event)), new Set([...distinct, "男子シングルス"]));
+  assert.ok(grouped.every(t => t.wins === 1));
+});
+
 test("対戦回数はID単位で上位5名。改名と同姓同名を区別し、同数なら直近の対戦を優先する", () => {
   const players = new Map(["a","b","c","d","e","f"].map(id => [id, { id, name: "合成 選手" }]));
   const rows = [...players.keys()].map((id, i) => mk({ loser_id: id, tournament_date: "2026-06-0" + (i + 1) }));

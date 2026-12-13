@@ -17,11 +17,12 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   const other = db.createPlayer({ name: "合成 見本", team: "検証西部", branch: "根室", gender: "male" });
   db.addAffiliation(player.id, { team: "兼籍先" });
   const events = ["混合ダブルス", "女子ダブルス", "女子シングルス"];
+  const finalEvent = { "女子ダブルス": "女子ダブルス（一般）", "女子シングルス": "女子1位2位トーナメント" };
   for (const date of ["2026-05-01", "2026-03-01", "2024-05-01", "2022-05-01"]) {
     const cup = db.createTournament({ name: "合成大会" + date, date, public_view_enabled: false });
     for (const event of events.slice().reverse()) {
       for (const [i, round] of ["準決勝", "決勝"].entries()) {
-        db.createMatch({ tournament_id: cup.id, event, round, round_order: i + 1,
+        db.createMatch({ tournament_id: cup.id, event: i && finalEvent[event] || event, round, round_order: i + 1,
           winner_id: player.id, winner_name: player.name, loser_id: other.id, loser_name: other.name,
           winner_sets: 3, loser_sets: 1, status: "completed" });
       }
@@ -81,7 +82,8 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   assert.ok((await row.boundingBox()).y < 470);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.doesNotMatch(await box.innerText(), /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}/i);
-  assert.deepEqual(await box.locator("details[open] h3").allTextContents(), events);
+  assert.deepEqual(await box.locator("details[open] h3").allTextContents(),
+    ["混合ダブルス", "女子ダブルス", finalEvent["女子ダブルス"], "女子シングルス", finalEvent["女子シングルス"]]);
   assert.deepEqual((await box.locator("details[open] .ledger-round").allTextContents()).slice(0, 2), ["準決勝", "決勝"]);
   assert.match(await box.locator(".identity .team").innerText(), /1大会出場/);
   await row.press("Enter");
@@ -90,6 +92,10 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await dlg.waitFor({ state: "hidden" });
   await row.waitFor();
   await box.locator('.actions [data-tab="overview"]').click();
+  const categories = box.locator(".stats-categories tbody tr");
+  assert.deepEqual(await categories.locator("th").allTextContents(), events);
+  assert.deepEqual(await categories.locator("td:nth-child(2)").allTextContents(), ["1大会", "1大会", "1大会"]);
+  assert.deepEqual(await categories.locator(".stats-win").allTextContents(), ["2勝", "2勝", "2勝"]);
   const top = box.locator(".stats-opponents");
   assert.equal(await top.locator("tbody tr").count(), 1);
   assert.match(await top.locator("button").innerText(), /検証西部/);
@@ -103,6 +109,7 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await dlg.waitFor({ state: "hidden" });
   await top.waitFor();
   await box.locator('.years [data-year=""]').click();
+  assert.deepEqual(await categories.locator("td:nth-child(2)").allTextContents(), ["4大会", "4大会", "4大会"]);
   assert.match(await top.locator(".stats-count").innerText(), /24回/);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await box.locator('.years [data-year="2026"]').click();
