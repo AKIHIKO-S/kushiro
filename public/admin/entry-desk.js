@@ -1015,6 +1015,10 @@
     return entry.people || (entry.kind === "team" ? (entry.members || []).map(name => ({ name }))
       : [{ name: entry.label, kana: entry.kana }]);
   }
+  function jttaConfirmedMark(verified) {
+    return verified === true ? h("span", { class: "ed-jtta-verified" },
+      h("span", { "aria-hidden": "true" }, "✓"), "JTTA確認済") : null;
+  }
   function unmatchedPlayers(entries) {
     const rows = entries.filter(entry => !["cancelled", "rejected"].includes(entry.status)).flatMap(entry =>
       entryPeople(entry).filter(person => person.name?.trim() && !person.player_id)
@@ -1038,6 +1042,7 @@
         h("div", { class: "ed-person__text" },
           h("div", { class: "ed-person__line" },
             h("b", {}, person.name || "氏名未記入"),
+            jttaConfirmedMark(person.jtta_verified),
             h("span", { class: "ed-person__team" + (person.team ? "" : " is-unknown") },
               person.team ? "所属 " + person.team : "所属未記入")),
           person.kana || !teamEntry ? h("small", {}, person.kana || "ふりがな空欄") : null),
@@ -1243,5 +1248,5 @@
     frame("statistics", root.EntryStatistics.mount({ tournamentId: S.tid }));
   }
 
-  root.EntryDesk = { route, hide, close: () => { closeSheet(); closeDrawer(true); }, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName };
+  root.EntryDesk = { route, hide, close: () => { closeSheet(); closeDrawer(true); }, refresh: () => (S.view === "desk" ? reload() : S.view === "list" ? showList() : S.view === "tour" ? showFullTournament(S.tid) : S.view === "statistics" ? showStatistics(S.tid) : null), shortEventName, jttaConfirmedMark };
 })(typeof window !== "undefined" ? window : globalThis);

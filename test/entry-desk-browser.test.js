@@ -17,7 +17,8 @@ function submission(sid, team, name, kana, event, status, issues = [], mail = []
     received_at: "2026-12-13 10:00:00", entries: Number(confirmed), by_event: confirmed ? { [event]: 1 } : {},
     issues, mail,
     players: [{ entrant_id: sid + "-entry", event, label: name, kana, status,
-      people: [{ name, team: "架空の所属", kana, player_id: sid === "sample-a" ? "123456" : null }] }],
+      people: [{ name, team: "架空の所属", kana, player_id: sid === "sample-a" ? "123456" : null,
+        jtta_verified: sid === "sample-a" }] }],
   };
 }
 
@@ -148,11 +149,14 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   assert.match(await sheet.innerText(), /仮名 太郎/);
   assert.match(await sheet.innerText(), /所属 架空の所属/);
   assert.equal(await sheet.getByRole("link", { name: /仮名 太郎の選手DB/ }).count(), 1);
+  assert.equal(await sheet.locator(".ed-jtta-verified").textContent(), "✓JTTA確認済");
   assert.equal(await row.getAttribute("aria-selected"), "true");
   assert.equal(await sheet.getAttribute("aria-modal"), null);
 
   await page.setViewportSize({ width: 375, height: 812 });
   await mobile.waitFor();
+  assert.equal(await sheet.locator(".ed-jtta-verified").isVisible(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   assert.equal(await sheet.getAttribute("aria-modal"), "true");
   const close = sheet.getByRole("button", { name: "閉じる" });
   assert.equal(await close.evaluate(el => el === document.activeElement), true);

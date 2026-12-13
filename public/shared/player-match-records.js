@@ -1,5 +1,10 @@
 "use strict";
 
+function playerMatchReportTitle(name) {
+  const safe = String(name || "").replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, " ").replace(/\s+/g," ").trim();
+  return (safe || "選手") + " 個人明細";
+}
+
 function filterPlayerMatchRecords(matches, query) {
   const normalize = typeof module === "undefined" ? normalizePlayerSearch : require("./player-search");
   const term = normalize(query);
@@ -29,4 +34,4 @@ function describePlayerMatch(playerId, m) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = { filterPlayerMatchRecords, describePlayerMatch };
+if (typeof module !== "undefined") module.exports = { filterPlayerMatchRecords, describePlayerMatch, playerMatchReportTitle };

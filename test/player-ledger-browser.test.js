@@ -82,6 +82,28 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await jtta.uncheck();
   assert.doesNotMatch(await dlg.locator(".paper").textContent(), /JTTA会員ID/);
   assert.equal(await dlg.locator(".paper").textContent(), await page.locator("body > .pl-paperonly .paper").textContent());
+  const oldTitle = await page.title();
+  await page.evaluate(() => { window.print = () => {
+    window.testPrintTitle = document.title;
+    window.dispatchEvent(new Event("afterprint"));
+  }; });
+  await dlg.getByRole("button", { name: "印刷・PDF保存" }).click();
+  assert.equal(await page.evaluate(() => window.testPrintTitle), player.name + " 個人明細");
+  assert.equal(await page.title(), oldTitle);
+  const identity = dlg.locator('[data-report="identity"]');
+  await identity.uncheck();
+  await dlg.getByRole("button", { name: "印刷・PDF保存" }).click();
+  assert.equal(await page.evaluate(() => window.testPrintTitle), "個人明細");
+  assert.equal(await page.title(), oldTitle);
+  await identity.check();
+  const downloadPromise = page.waitForEvent("download");
+  await page.evaluate(id => {
+    const a = document.createElement("a");
+    a.href = "/api/players/" + encodeURIComponent(id) + "/match-report?output=pdf&fields=matches";
+    document.body.append(a); a.click(); a.remove();
+  }, player.id);
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(), player.name + " 個人明細.pdf");
   await dlg.locator("[data-close]").click();
   await box.locator('.actions [data-tab="overview"]').click();
   await box.locator(".stats-tournament").first().click();

@@ -4369,14 +4369,17 @@ Object.assign(A, {
    rows.forEach(e => {
      const status = e.entry_status || "confirmed";
      const item = issueMap[e.id];
+     const mark = i => window.EntryDesk?.jttaConfirmedMark?.(e.jtta_verified?.[i]);
      const members = (e.team_members && e.team_members.length)
-       ? h("span", { className: "text-xs text-sub", style: { display: "block", fontWeight: 400 } }, e.team_members.join("、")) : null;
+       ? h("span", { className: "text-xs text-sub", style: { display: "block", fontWeight: 400 } },
+           e.team_members.map((name,i) => [i ? "、" : "", name, mark(i)]).flat()) : null;
      // 氏名: ダブルスは選手1/選手2を別の行にし、各自のふりがなを添える(相方名の二重表示・
      // ふりがな取り違えを解消。オーナー要望 2026-07-17)。連携済みは緑●、未連携は「連携」ボタン。
      const isTeamEntry = (e.team_members && e.team_members.length) || /団体|チーム/.test(e.entry_event || "");
      const nameLine = (nm, furi, linked, isPartner) => h("div", {},
        linked ? h("span", { title: "選手DB連携済み", style: { color: "#16a34a", marginRight: "3px", fontSize: "11px" } }, "●") : null,
        nm || "?",
+       e.team_members?.length ? null : mark(isPartner ? 1 : 0),
        furi ? h("span", { className: "text-xs text-sub", style: { fontWeight: 400, marginLeft: "4px" } }, `(${furi})`) : null,
        (!linked && !isTeamEntry && (nm && nm !== "?"))
          ? h("button", { className: "btn btn-sm btn-ghost", style: { marginLeft: "6px", padding: "1px 7px", fontSize: "10.5px" },
@@ -7483,7 +7486,7 @@ Object.assign(A, {
      h("summary", {}, "大会別の出場回数"),
      h("dl", {}, p.tournament_appearances.by_tournament.map(t => h("div", {},
        h("dt", {}, t.label), h("dd", {className:"num"}, t.count + " 回"))))) : null) : null,
- A.entryOnly && !isNew ? A._matchHistoryField(p.id,historySearch) : null,
+ A.entryOnly && !isNew ? A._matchHistoryField(p.id,historySearch,p.name) : null,
  h("div", { className: "two-col" },
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "所属チーム"),
@@ -7649,7 +7652,7 @@ Object.assign(A, {
 
  // ─── 個別戦績 (試合) の手動入力・削除 ───
  A.entryOnly ? null : !isNew ? h("div", { className: "field" },
- A._matchHistoryField(p.id,historySearch),
+ A._matchHistoryField(p.id,historySearch,p.name),
  // 追加フォーム
  h("div", { style: { display: "grid",
    gridTemplateColumns: "auto 1fr 1fr 70px auto", gap: "5px", marginTop: "6px",
@@ -7856,7 +7859,7 @@ Object.assign(A, {
    } catch (e) { toast("追加失敗: " + e.message, "err"); }
  },
  // ─── 個別戦績 (試合) ヘルパー ───
- _matchHistoryField(playerId, term) {
+ _matchHistoryField(playerId, term, name) {
    const search = h("input", {className:"input", id:"matchRecSearch", type:"search", value:term, placeholder:"大会名・種目・相手・ペア",
      maxlength:160, "aria-label":"過去の戦績を検索", "aria-controls":"matchRecList"});
    const options = [["name","氏名"], ["team","現在の所属"], ["summary","勝敗集計"], ["matches","対戦明細"]];
@@ -7871,7 +7874,7 @@ Object.assign(A, {
      const params = new URLSearchParams({ output:format, fields:selected.join(",") });
      if (search.value.trim()) params.set("q", search.value.trim());
      const url = "/api/players/" + encodeURIComponent(playerId) + "/match-report?" + params;
-     if (format === "pdf") return A.downloadAuthedFile(url, "選手戦績.pdf");
+     if (format === "pdf") return A.downloadAuthedFile(url, playerMatchReportTitle(name) + ".pdf");
      window.open(url, "_blank", "noopener");
    };
    return h("section", {className:"field match-rec", "aria-labelledby":"matchRecTitle"},

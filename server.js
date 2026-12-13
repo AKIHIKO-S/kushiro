@@ -2684,7 +2684,7 @@ app.get("/api/players/:id/match-report", requireAdmin, async (req, res, next) =>
     const document = report.makeReport(player, teams, matches, new Set(selected), q.trim(), selected.includes("jtta") ? db.playerJtta.get(player.id) : null);
     if (output === "pdf") {
       const buffer = await report.renderPdf(document);
-      return res.type("pdf").attachment("player-history.pdf").send(buffer);
+      return res.type("pdf").attachment(document.fileTitle + ".pdf").send(buffer);
     }
     const nonce = crypto.randomBytes(18).toString("base64");
     res.set("Content-Security-Policy", `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'`);
@@ -5899,6 +5899,7 @@ app.put("/api/tournaments/:id/court-layout", requireAdmin, (req, res) => {
 // ── 申込管理 (admin) ─────────────────────────────
 // 申込台帳(entry_note=連絡先PIIを含む)。利用元は admin の申込管理のみ → 要管理キー。
 app.get("/api/tournaments/:id/entries", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.json(db.getEntries(req.params.id, req.query.status));
 });
 app.post("/api/tournaments/:id/entries", requireAdmin, (req, res) => {

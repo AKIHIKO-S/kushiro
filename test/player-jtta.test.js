@@ -295,6 +295,7 @@ test("印刷・PDFの項目: JTTAは選んだときだけ載り、項目を省�
   const base = "/api/players/" + p1.id + "/match-report?output=print";
   const none = await call("GET", base, { headers: asAdmin });
   assert.strictEqual(none.status, 200);
+  assert.ok(none.text.includes("<title>" + p1.name + " 個人明細</title>"));
   assert.ok(!none.text.includes(MARK_ID), "項目を省略した出力にJTTA IDを載せない");
   const named = await call("GET", base + "&fields=name,team,summary,matches", { headers: asAdmin });
   assert.ok(!named.text.includes(MARK_ID));
@@ -302,6 +303,13 @@ test("印刷・PDFの項目: JTTAは選んだときだけ載り、項目を省�
   assert.ok(withJtta.text.includes(MARK_ID) && withJtta.text.includes("確認済"));
   const bad = await call("GET", base + "&fields=name,secret", { headers: asAdmin });
   assert.strictEqual(bad.status, 400);
+  const pdf = await call("GET", base.replace("output=print","output=pdf") + "&fields=matches", { headers: asAdmin });
+  assert.strictEqual(pdf.status, 200);
+  assert.match(pdf.headers["content-type"], /^application\/pdf/);
+  assert.ok(pdf.text.includes("%PDF-"));
+  assert.strictEqual(decodeURIComponent(pdf.headers["content-disposition"].split("filename*=UTF-8''")[1]),p1.name+" 個人明細.pdf");
+  const {playerMatchReportTitle} = require("../public/shared/player-match-records");
+  assert.strictEqual(playerMatchReportTitle("合成/<氏名>\n"),"合成 氏名 個人明細");
 });
 
 test("台帳の画面部品: innerHTMLを使わず、管理画面にだけ読み込まれ、公開画面には読み込まれない", () => {

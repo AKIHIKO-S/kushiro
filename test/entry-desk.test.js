@@ -124,10 +124,15 @@ test("受付台帳は選手単位の確定済みIDだけを返す。ペアと団
   const addPlayer = name => db.createPlayer({ name, team: club });
   const solo = addPlayer("見本 単一");
   const p1 = addPlayer("見本 一組");
-  addPlayer("見本 二組"); // 同名・同所属でも、IDを確定させた申込ではない
+  const unlinked = addPlayer("見本 二組"); // 同名・同所属でも、IDを確定させた申込ではない
   const member = addPlayer("見本 団一");
   const retired = addPlayer("見本 旧姓");
   const current = addPlayer("見本 新姓");
+  const jttaId = "100000001";
+  for (const person of [solo,member,retired,unlinked]) {
+    assert.ok(db.playerJtta.set(person.id,{jtta_id:jttaId,verified:true},"test").ok);
+  }
+  assert.ok(db.playerJtta.set(p1.id,{jtta_id:"100000002",verified:false},"test").ok);
   const sub = apply(t, club, [
     { event: "一般男子シングルス", type: "singles", name: solo.name, team: club, player_id: solo.id },
     { event: "男子ダブルス", type: "doubles", name1: p1.name, name2: "見本 二組", team1: club, team2: club, player_id1: p1.id },
@@ -137,9 +142,24 @@ test("受付台帳は選手単位の確定済みIDだけを返す。ペアと団
   ]);
   const before = db.getEntryDesk(t.id).rows.find(r => r.submission_id === sub);
   const people = (row, kind) => row.players.find(entry => entry.kind === kind).people;
+  const marks = people => people.map(p => p.jtta_verified === true);
   assert.deepStrictEqual(people(before, "singles").map(p => p.player_id), [solo.id]);
   assert.deepStrictEqual(people(before, "doubles").map(p => p.player_id), [p1.id, undefined]);
   assert.deepStrictEqual(people(before, "team").map(p => p.player_id), [member.id, retired.id, undefined]);
+  assert.deepStrictEqual(marks(people(before,"singles")), [true]);
+  assert.deepStrictEqual(marks(people(before,"doubles")), [false,false]);
+  assert.deepStrictEqual(marks(people(before,"team")), [true,true,false]);
+  const detail = db.getEntryDesk(t.id,{submissionId:sub});
+  assert.deepStrictEqual(marks(people(detail.row,"team")), [true,true,false]);
+  assert.ok(!JSON.stringify(detail).includes(jttaId));
+  assert.ok(!JSON.stringify(db.getEntryDesk(t.id,{summary:true})).includes("jtta_verified"));
+  const full = db.getEntries(t.id);
+  assert.deepStrictEqual(full.find(e=>e.entry_event==="一般男子シングルス").jtta_verified, [true]);
+  assert.deepStrictEqual(full.find(e=>e.entry_event==="男子ダブルス").jtta_verified, [false,false]);
+  assert.deepStrictEqual(full.find(e=>e.entry_event==="男子団体戦").jtta_verified, [true,true,false]);
+  assert.ok(!JSON.stringify(full).includes(jttaId));
+  assert.ok(db.playerJtta.set(p1.id,{verified:true},"test").ok);
+  assert.deepStrictEqual(marks(people(db.getEntryDesk(t.id,{submissionId:sub}).row,"doubles")), [true,false]);
 
   const result = db.mergePlayers(current.id, retired.id);
   assert.ok(!result.error, result.error);
@@ -147,6 +167,9 @@ test("受付台帳は選手単位の確定済みIDだけを返す。ペアと団
   assert.deepStrictEqual(people(after, "team").map(p => [p.name, p.player_id]), [
     [member.name, member.id], [retired.name, current.id], ["見本 団三", undefined],
   ]);
+  assert.deepStrictEqual(marks(people(after,"team")), [true,true,false]);
+  assert.ok(db.playerJtta.set(solo.id,{jtta_id:""},"test").ok);
+  assert.deepStrictEqual(marks(people(db.getEntryDesk(t.id,{submissionId:sub}).row,"singles")), [false]);
 });
 
 test("存在しない大会は error", () => {

@@ -11836,11 +11836,26 @@ function _deskLabel(e) {
   if (e.is_doubles && e.partner_name) return `${normalizeName(e.name)}・${normalizeName(e.partner_name)}`;
   return e.display_name || normalizeName(e.name || "");
 }
-function _deskPeople(e, members, teamEntry, activePlayerId) {
-  const slot = (name, team, kana, id) => {
-    const playerId = name && activePlayerId(id);
-    return { name, team, kana, ...(playerId ? { player_id: playerId } : {}) };
+function _entryPersonIdentityLookup() {
+  const identities = new Map();
+  const byActiveId = new Map();
+  return (id) => {
+    if (typeof id !== "string" || !id) return null;
+    if (!identities.has(id)) {
+      const resolved = resolvePlayerId(id);
+      if (!byActiveId.has(resolved)) {
+        const player = stmts.getPlayer.get(resolved);
+        byActiveId.set(resolved, player && !player.merged_into ? {
+          player_id: player.id, ...(playerJtta.get(player.id).verified ? { jtta_verified: true } : {}),
+        } : null);
+      }
+      identities.set(id, byActiveId.get(resolved));
+    }
+    return identities.get(id);
   };
+}
+function _deskPeople(e, members, teamEntry, identityFor) {
+  const slot = (name, team, kana, id) => ({ name, team, kana, ...(name ? identityFor(id) : null) });
   if (teamEntry) {
     const saved = _parseObj(e.extra_json).members;
     const details = Array.isArray(saved) ? saved : [];
@@ -11901,15 +11916,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
     if (!mail.some(j=>j.recipient==="change") || ["pending","failed"].includes(job.state)) mail.push(job);
   }
   const all = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=?`).all(t.id);
-  const playerIds = new Map();
-  function activePlayerId(id) {
-    if (typeof id !== "string" || !id) return null;
-    if (!playerIds.has(id)) {
-      const player = stmts.getPlayer.get(resolvePlayerId(id));
-      playerIds.set(id, player && !player.merged_into ? player.id : null);
-    }
-    return playerIds.get(id);
-  }
+  const identityFor = _entryPersonIdentityLookup();
   const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
   let cross = {};
   try { cross = findCrossGroupDuplicates(t.id, { rows: all, subTeam }); } catch (err) { console.error("desk cross dup:", err.message); }
@@ -11997,7 +12004,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
           ...shared,
           kind: teamEntry ? "team" : (e.is_doubles && e.partner_name ? "doubles" : "singles"),
           team_label: teamEntry ? String(e.display_name || e.name || e.team || "") : "",
-          members, people: _deskPeople(e, members, teamEntry, activePlayerId),
+          members, people: _deskPeople(e, members, teamEntry, identityFor),
           zendo: _deskZendo(e), pair_wish: _isPairWish(e),
         };
       }),
@@ -13550,6 +13557,7 @@ function getEntries(tournamentId, statusFilter) {
   // 支部を「DB通り」に出すための補完: entrant.region が空なら連携先の選手DBの branch を引く。
   const _brStmt = sqlite.prepare("SELECT branch FROM players WHERE id=?");
   const _plBranch = (pid) => { if (!pid) return ""; try { const r = _brStmt.get(pid); return (r && r.branch) || ""; } catch (e) { return ""; } };
+  const identityFor = _entryPersonIdentityLookup();
   let cross = {};
   try { cross = findCrossGroupDuplicates(tournamentId); } catch (err) { console.error("cross dup:", err.message); }
   return sqlite.prepare(sql).all(...params).map(e => ({
@@ -13572,6 +13580,7 @@ function getEntries(tournamentId, statusFilter) {
     partner_region: e.partner_region || _plBranch(e.partner_player_id), // 選手2の支部(DB通り)
     partner_player_id: e.partner_player_id || null,
     team_members: entrantMembers(e),            // Phase4: 団体メンバー(構造化)
+    jtta_verified: _deskPeople(e, entrantMembers(e), isTeamEntrant(e), identityFor).map(p => p.jtta_verified === true),
     entry_event: e.event,
     seed: e.seed,
     entry_round: e.entry_round || 1,            // スーパーシード: 登場ラウンド(1=1回戦から)

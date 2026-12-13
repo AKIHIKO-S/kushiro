@@ -575,7 +575,15 @@
       };
       const fs = h("fieldset", {}, h("legend", {}, "載せる項目"), boxes.map(([, title, c]) => h("label", { className: "check" }, c, title)), printBtn, h("small", {}, "A4縦・" + scope));
       fs.addEventListener("change", update);
-      printBtn.addEventListener("click", () => root.print());
+      printBtn.addEventListener("click", () => {
+        const previous = document.title;
+        const restore = () => { document.title = previous; };
+        const includeName = boxes.some(([key, , field]) => key === "identity" && field.checked);
+        document.title = includeName ? root.playerMatchReportTitle(p.name) : "個人明細";
+        root.addEventListener("afterprint", restore, { once: true });
+        try { root.print(); }
+        catch (e) { root.removeEventListener("afterprint", restore); restore(); throw e; }
+      });
       modal("印刷・PDFプレビュー", h("div", { className: "report-layout" }, fs, preview), "is-print");
       update();
     }
