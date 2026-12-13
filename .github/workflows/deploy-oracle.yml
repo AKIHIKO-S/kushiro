@@ -1,38 +1,36 @@
 # GitHub Actions: Oracle Cloud 自動デプロイ
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# main ブランチへの push で自動的に Oracle Cloud にデプロイ
+# 氏名検索のみの臨時配備用。この版は main に取り込まない。
 #
 # 事前設定 (GitHub Secrets):
 #   ORACLE_HOST     : Oracle Cloud インスタンスの Public IP
 #   ORACLE_SSH_KEY  : SSH 秘密鍵 (-----BEGIN OPENSSH PRIVATE KEY----- から含む全文)
 #   ORACLE_USER     : ユーザー名 (デフォルト: ubuntu)
 #
-# 使い方:
-#   git push  → 自動でこの workflow が走る
-#   1分以内に本番反映
+# 使い方: 専用ブランチを指定し、workflow_dispatch で一度実行する。
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-name: Deploy to Oracle Cloud
+name: Deploy historical player name search
 
 permissions:
   contents: read
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:   # 手動実行も可能
+  workflow_dispatch:
 
 concurrency:
   group: oracle-deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   # Node.js 20 廃止対応 (2026/6/2 以降) — 強制的に Node 24 を使用
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  RELEASE_SHA: 4fd5d74b76ffc75040f9f6653427a5633fb37a94
 
 jobs:
   # 守り: 回帰テスト(npm test)が通らなければデプロイしない (テストゲート)
   test:
+    if: github.ref == 'refs/heads/codex/historical-player-name-search-release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -40,6 +38,9 @@ jobs:
         node: [22, 24]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: ${{ matrix.node }}
@@ -55,6 +56,13 @@ jobs:
           git diff --exit-code -- public/admin/entry-statistics-ui.js
       - name: 回帰テスト
         run: npm test
+      - name: 氏名検索をChromeで確認
+        if: matrix.node == 24
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ktta-playwright" --no-audit --no-fund --no-package-lock playwright@1.66.0-alpha-2026-12-10
+          KTTA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/ktta-playwright/node_modules/playwright" \
+            KTTA_TEST_CHROME="$(command -v google-chrome)" \
+            node --test test/historical-identity-browser.test.js
 
   deploy:
     needs: test
@@ -64,51 +72,43 @@ jobs:
       # checkout は実際には不要 (deploy は SSH で実行)。スキップして高速化。
       - name: SSH and deploy
         uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
+        env:
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
         with:
           host: ${{ secrets.ORACLE_HOST }}
           username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
           key: ${{ secrets.ORACLE_SSH_KEY }}
           port: 22
           script_stop: true
+          envs: RELEASE_SHA
           script: |
             set -e
-            echo "=== KTTA Platform デプロイ開始 ==="
-            # 実行ユーザーを切り替えても、バックアップの世代管理が元の場所に戻れるようにする。
             cd /opt/ktta
-
-            # 最新コード取得 (ktta ユーザーとして実行)
-            # ※ --depth 1 は既存フルクローンを遡及的に shallow 化し、ロールバック(reset --hard <旧SHA>)を
-            #   壊すため使わない。完全履歴を保つ。
-            sudo -u ktta git -C /opt/ktta fetch origin main
-            # ロールバック用に「直前(=現在稼働)のSHA」を退避してから更新する。
-            sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
-            sudo -u ktta git -C /opt/ktta reset --hard origin/main
-
-            # 復元可能な大会DBの控えを作れなければ、依存更新と再起動には進まない。
-            sudo -u ktta bash /opt/ktta/deploy/backup.sh
-
-            # 依存更新
-            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
-
-            # サービス再起動
-            sudo /bin/systemctl restart ktta
-
-            # ヘルスチェック (5秒待機 → 確認)
-            sleep 5
-            curl -fs http://127.0.0.1:3000/api/health > /tmp/health.json
-            cat /tmp/health.json
-            # 専用DBの観戦トライアルが設置済みなら、同じコードへ更新する。本番モードは変えない。
-            if sudo systemctl is-active --quiet ktta-spectator-trial; then
-              sudo systemctl restart ktta-spectator-trial
-              curl --retry 30 --retry-connrefused --retry-delay 1 --max-time 10 -fsS http://127.0.0.1:3101/api/health
+            repo() { sudo -u ktta git -C /opt/ktta "$@"; }
+            verify_release() {
+              curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:3000/api/health || return 1
+              page=$(curl --max-time 5 -fsS http://127.0.0.1:3000/admin/historical-results.html) || return 1
+              printf '%s\n' "$page" | grep -Fq 'id="firstSearch"'
+            }
+            before=$(repo rev-parse HEAD)
+            echo "現在の本番: $before"
+            test -z "$(repo status --porcelain --untracked-files=no)"
+            if [ "$before" = "$RELEASE_SHA" ]; then
+              verify_release
+              exit 0
             fi
-            echo ""
-
-            echo "=== デプロイ完了 ==="
-
-      - name: Notify on failure
-        if: failure()
-        run: |
-          echo "::error::Oracle Cloud デプロイ失敗"
-          echo "ロールバック: SSH接続して 'sudo -u ktta git -C /opt/ktta reset --hard \$(cat /opt/ktta/.last_good_sha) && sudo systemctl restart ktta'"
-          echo "(.last_good_sha = 今回更新前=直前に稼働していたコミット。HEAD~1 は shallow 環境で失敗するため使わない)"
+            test "$before" = 8740d940a606bf8fcc0769ec4e6e2ca99780944e
+            repo fetch origin refs/heads/codex/historical-player-name-search
+            test "$(repo rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+            test "$(repo rev-parse "$RELEASE_SHA^")" = "$before"
+            repo diff --quiet "$before" "$RELEASE_SHA" -- package.json package-lock.json
+            sudo -u ktta env KEEP_DAYS=36500 bash /opt/ktta/deploy/backup.sh
+            sudo -u ktta bash -c 'printf "%s\n" "$1" > /opt/ktta/.last_good_sha' sh "$before"
+            repo switch --detach "$RELEASE_SHA"
+            if ! sudo /bin/systemctl restart ktta || ! verify_release; then
+              echo "本番の確認に失敗したため、コードを配備前の版に戻します。"
+              repo switch --detach "$before"
+              sudo /bin/systemctl restart ktta
+              exit 1
+            fi
+            echo "配備済み: $(repo rev-parse HEAD)"
