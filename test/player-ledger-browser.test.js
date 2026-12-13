@@ -10,11 +10,11 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
 }, async t => {
   const key = randomBytes(32).toString("hex");
   Object.assign(process.env, { DB_PATH: ":memory:", ADMIN_KEY: key, KTTA_APP_MODE: "entry" });
-  const { chromium } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
+  const { chromium, webkit } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
   const { app } = require("../server");
   const db = require("../db");
-  const player = db.createPlayer({ name: "合成 見本", team: "検証東部" });
-  const other = db.createPlayer({ name: "合成 見本", team: "検証西部" });
+  const player = db.createPlayer({ name: "合成 見本", team: "検証東部", branch: "釧路", gender: "female" });
+  const other = db.createPlayer({ name: "合成 見本", team: "検証西部", branch: "根室", gender: "male" });
   db.addAffiliation(player.id, { team: "兼籍先" });
   const events = ["混合ダブルス", "女子ダブルス", "女子シングルス"];
   for (const date of ["2026-05-01", "2026-03-01", "2024-05-01", "2022-05-01"]) {
@@ -31,7 +31,10 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await once(server, "listening");
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const base = "http://127.0.0.1:" + server.address().port;
-  const browser = await chromium.launch({ executablePath: process.env.KTTA_TEST_CHROME });
+  const useWebKit = process.env.KTTA_TEST_ENGINE === "webkit";
+  const browser = await (useWebKit ? webkit : chromium).launch({
+    executablePath: useWebKit ? process.env.KTTA_TEST_WEBKIT : process.env.KTTA_TEST_CHROME,
+  });
   t.after(() => browser.close());
   const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
   const session = await ctx.request.post(base + "/api/auth/admin/session", { data: { key, operator: "合成運営" } });
@@ -43,6 +46,27 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await page.goto(base + "/admin/#players");
   const box = page.locator("#playerLedger"), dlg = box.locator("dialog[open]");
   const roster = box.locator(".pl-list input[type=search]");
+  const sort = box.getByRole("combobox", { name: "選手の並べ方" });
+  await roster.waitFor();
+  assert.deepEqual(await sort.locator("option").allTextContents(), await page.locator("#pView option").allTextContents());
+  await sort.selectOption("team");
+  await box.locator(".pl-group summary").filter({ hasText: "検証西部" }).waitFor();
+  await sort.selectOption("branch");
+  const filterBtn = box.locator(".pl-sort button");
+  await filterBtn.click();
+  const fields = box.locator("#plFilters select");
+  assert.ok((await fields.nth(0).locator("option").allTextContents()).includes("釧路支部"));
+  await fields.nth(0).selectOption("釧路支部");
+  await fields.nth(1).selectOption("女子");
+  await fields.nth(2).selectOption("none");
+  assert.equal(await box.locator(".pl-hits").innerText(), "1 名");
+  assert.match(await box.locator(".person").innerText(), /検証東部/);
+  await fields.nth(1).selectOption("男子");
+  assert.equal(await box.locator(".pl-hits").innerText(), "0 名");
+  await box.getByRole("button", { name: "絞り込み解除" }).click();
+  assert.equal(await box.locator(".pl-hits").innerText(), "2 名");
+  await filterBtn.click();
+  await sort.selectOption("accordion");
   await box.locator(".pl-mobile-tools summary").click();
   await box.locator(".pl-mobile-tools [data-act=add]").waitFor();
   await box.locator(".pl-mobile-tools summary").click();
@@ -53,6 +77,7 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await east.click();
   const row = box.locator("details[open] .match").first();
   await row.waitFor();
+  assert.ok((await box.locator(".pl-golist").boundingBox()).y >= 22);
   assert.ok((await row.boundingBox()).y < 470);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.doesNotMatch(await box.innerText(), /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}/i);
@@ -61,6 +86,42 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   assert.match(await box.locator(".identity .team").innerText(), /1大会出場/);
   await row.press("Enter");
   assert.equal(await dlg.locator("h2").textContent(), "試合詳細");
+  await page.goBack();
+  await dlg.waitFor({ state: "hidden" });
+  await row.waitFor();
+  await box.locator('.actions [data-tab="overview"]').click();
+  await page.goBack();
+  await row.waitFor();
+  await page.goBack();
+  await roster.waitFor();
+  assert.equal(await roster.inputValue(), "合成　見本");
+  assert.equal(new URL(page.url()).hash, "#players");
+  await page.goForward();
+  await row.waitFor();
+  const swipe = (dx, dy) => box.locator(".identity").evaluate((el, delta) => {
+    function fire(type, x, y) {
+      const event = new Event(type, { bubbles: true });
+      const contacts = [{ clientX: x, clientY: y }];
+      Object.defineProperties(event, {
+        touches: { value: type === "touchstart" ? contacts : [] },
+        changedTouches: { value: contacts },
+      });
+      el.dispatchEvent(event);
+    }
+    fire("touchstart", 60, 105);
+    fire("touchend", 60 + delta.dx, 105 + delta.dy);
+  }, { dx, dy });
+  await box.locator('.actions [data-tab="overview"]').click();
+  await swipe(35, 120);
+  assert.ok(await box.locator(".stats-pane").isVisible());
+  await swipe(160, 6);
+  await row.waitFor();
+  await swipe(160, 6);
+  await roster.waitFor();
+  assert.equal(await roster.inputValue(), "合成　見本");
+  await east.click();
+  await row.waitFor();
+  await row.click();
   await page.keyboard.press("Escape");
   await box.locator(".pl-older").selectOption("2022");
   assert.equal(await box.locator(".match").count(), 6);
@@ -111,6 +172,9 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await box.locator('.actions [data-tab="edit"]').click();
   const form = box.locator(".pl-editform");
   await form.locator("[name=team]").fill("改訂後所属");
+  await page.goBack();
+  await dlg.getByRole("button", { name: "編集に戻る" }).click();
+  assert.equal(await form.locator("[name=team]").inputValue(), "改訂後所属");
   assert.equal(await form.locator("[name=effective]").evaluate(el => el.required), true);
   await form.locator("[name=effective]").fill("2026-06-01");
   await form.locator(".pl-jedit").click();

@@ -46,6 +46,27 @@ test("年度は4月始まり", () => {
   assert.equal(L.fiscalYear(""), 0);
 });
 
+test("従来一覧と同じ7通りの並べ方で、支部なしや性別未設定の選手も残す", () => {
+  const roster = [
+    { id: "a", furigana: "あ", branch: "釧路", team: "合成部", category: "general", gender: "female", appearances: 1, rating: 1500 },
+    { id: "b", furigana: "い", branch: "釧路支部", team: "合成部", category: "high", gender: "female", appearances: 3, rating: 1500 },
+    { id: "c", furigana: "か", team: "", category: "general", gender: "", appearances: 2, rating: 1600 },
+    { id: "d", furigana: "さ", team: "合成部", gender: "male" },
+  ];
+  TT.CATS = [{ l: "高校生" }, { l: "一般" }];
+  TT.catLabel = key => key === "high" ? "高校生" : "一般";
+  TT.officialBranch = value => /^釧路/.test(value || "") ? "釧路支部" : "";
+  const kana = s => /[あい]/.test(s) ? "あ行" : s + "行";
+  const groups = view => L.rosterGroups(roster, view, kana).map(([name, ps]) => [name, ps.map(p => p.id).join("")]);
+  assert.deepEqual(groups("accordion"), [["あ行","ab"],["か行","c"],["さ行","d"]]);
+  assert.deepEqual(groups("branch"), [["釧路支部","ba"],["支部なし","cd"]]);
+  assert.deepEqual(groups("gender"), [["男子","d"],["女子","ba"],["未設定","c"]]);
+  assert.deepEqual(groups("team"), [["合成部","bad"],["無所属","c"]]);
+  assert.deepEqual(groups("category"), [["高校生","b"],["一般","cad"]]);
+  assert.deepEqual(groups("rating"), [["","cabd"]]);
+  assert.deepEqual(groups("flat"), [["","abcd"]]);
+});
+
 test("配布HTMLにイベント属性の呼び出しを置かず、台帳の文字列でHTMLを組まない", () => {
   const html = fs.readFileSync(path.join(__dirname, "../public/admin/index.html"), "utf8");
   assert.ok(!/onclick="A\.setPlayerMode/.test(html), "引数つきの呼び出しはCSPの許可対象外");
