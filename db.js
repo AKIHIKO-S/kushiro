@@ -1377,6 +1377,9 @@ const TOURNAMENT_LIST_ORDER = `ORDER BY
       END ASC,
       date DESC,
       created_at DESC`;
+// JTTA Park登録の紐づけ(別表・追加のみ・既存データに触れない)。公開側へは出さない。
+const playerJtta = require("./lib/player-jtta").create(sqlite);
+
 const stmts = {
   // 戦績/入賞は相関サブクエリ(p1件ごとにmatches/achievementsを走査)だと O(選手数×試合数) になり
   // 選手・試合が増えるほど重化。集約を GROUP BY で1パス化し LEFT JOIN で O(選手数+試合数) へ。出力は不変。
@@ -2691,6 +2694,8 @@ function mergePlayers(survivorId, dupId, opts = {}) {
       refs["coach_players.moved"] = cpMoved;
       sqlite.prepare(`UPDATE coach_players SET player_id = ? WHERE player_id = ?`).run(survivorId, dupId);
     }
+    // JTTA登録: 残す側に無ければ統合元の登録を引き継ぐ(取り消しで戻す)
+    if (playerJtta.moveOnMerge(survivorId, dupId)) refs["player_jtta.moved"] = [dupId];
     // survivor の空欄を dup の値で補完 + 出場回数を合算 (undo 用に補完前の値を記録)
     const before = { furigana: survivor.furigana || "", team: survivor.team || "",
       branch: survivor.branch || "", note: survivor.note || "",
@@ -2786,6 +2791,7 @@ function unmergePlayers(mergeId, opts = {}) {
       sqlite.prepare(`INSERT OR IGNORE INTO coach_players (coach_id, player_id) VALUES (?,?)`)
         .run(row.coach_id, log.dup_id);
     }
+    if ((refs["player_jtta.moved"] || []).length) playerJtta.moveBack(log.survivor_id, log.dup_id);
     // 空欄補完の取り消し: 「マージで dup の値が入った(=元は空欄で、今も dup の値のまま)」フィールドだけ空欄へ戻す。
     // マージ後に手で書き換えた値は温存する。
     const cur = stmts.getPlayer.get(log.survivor_id);
@@ -17420,6 +17426,7 @@ module.exports = {
   getPlayerOpponents, getPlayerEventStats,
   // 個別戦績 (手動)
   createManualMatch, getPlayerMatchesForEdit,
+  playerJtta,
   // 申込
   createEntry, createTeamEntry, getEntries,
   setEntrantStatus, setEntrantSeed, setEntrantEntryRound, suggestSeeds,

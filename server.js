@@ -2062,6 +2062,52 @@ app.get("/api/players", requireAdmin, (req, res) => {
 app.get("/api/players/teams-without-branch", requireAdmin, (req, res) => {
   res.json(db.teamsMissingBranches());
 });
+// ═══ JTTA Park登録の紐づけ(管理画面のみ。公開側へは一切出さない) ═══
+// 確認者は、メールのアカウントなら運営が設定した表示名、無ければ担当コード。
+function jttaVerifier(req) {
+  const s = sessionOf(req);
+  if (s && s.kind === "account") {
+    const name = db.operatorAccounts.profile(s.principal_id)?.name;
+    return String(name || accountAuditCode(s.principal_id) || "運営").slice(0, 40);
+  }
+  return validOperatorCode(req.auth && req.auth.principal_id !== "server-key" ? req.auth.principal_id : "") || "運営";
+}
+app.get("/api/players/jtta-summary", requireAdmin, (req, res) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
+  res.json(db.playerJtta.summary());
+});
+app.get("/api/players/:id/jtta", requireAdmin, (req, res) => {
+  const id = db.resolvePlayerId ? db.resolvePlayerId(req.params.id) : req.params.id;
+  if (!db.getPlayer(id)) return res.status(404).json({ error: "選手が見つかりません" });
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
+  res.json({ jtta: db.playerJtta.get(id) });
+});
+app.put("/api/players/:id/jtta", requireAdmin, (req, res) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const r = db.playerJtta.set(req.params.id, {
+    jtta_id: body.jtta_id, jtta_name: body.jtta_name, jtta_furigana: body.jtta_furigana, verified: body.verified,
+  }, jttaVerifier(req));
+  if (r.error) return res.status(r.status || 400).json({ error: r.error });
+  res.json({ ok: true, jtta: r.jtta, warnings: r.warnings, changed: r.changed });
+});
+// 一括紐づけ: 氏名+ふりがな+JTTA IDの表。プレビュー(dry_run)→適用。氏名とふりがなの両方が一致した選手だけを対象にする。
+app.post("/api/players/jtta/import", requireOwner, backupBeforeBulk, (req, res) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (!Array.isArray(body.rows) || !body.rows.length) return res.status(400).json({ error: "取り込む表が空です" });
+  if (body.rows.length > 5000) return res.status(400).json({ error: "一度に取り込めるのは5,000行までです" });
+  if (body.dry_run) {
+    const rows = db.playerJtta.previewRows(body.rows);
+    const count = status => rows.filter(r => r.status === status).length;
+    return res.json({ ok: true, dry_run: true, rows,
+      counts: { match: count("match"), multiple: count("multiple"), none: count("none"), invalid: count("invalid") } });
+  }
+  const choices = body.choices && typeof body.choices === "object" ? body.choices : {};
+  const result = db.playerJtta.importApply(body.rows, { choices, markVerified: body.mark_verified === true, actor: jttaVerifier(req) });
+  db.logOwnerAction({ action: "JTTA一括紐づけ", operator: ownerAuditCode(req) });
+  res.json(withBackup(req, { ok: true, ...result }));
+});
 app.get("/api/players/:id", requireAdmin, (req, res) => {
   const player = db.getPlayer(req.params.id, { includeAppearanceBreakdown: true });
   if (!player) return res.status(404).json({ error: "選手が見つかりません" });
@@ -2598,7 +2644,7 @@ app.get("/api/players/:id/match-report", requireAdmin, async (req, res, next) =>
   if ((output !== "pdf" && output !== "print") || typeof q !== "string" || q.length > 160) {
     return res.status(400).json({ error: "出力形式と検索条件を確認してください" });
   }
-  if (!selected.length || selected.some(field => !report.fields.includes(field))) {
+  if (!selected.length || selected.some(field => !report.fields.includes(field) && !report.optionalFields.includes(field))) {
     return res.status(400).json({ error: "出力する項目を選んでください" });
   }
   try {
@@ -2606,7 +2652,7 @@ app.get("/api/players/:id/match-report", requireAdmin, async (req, res, next) =>
     if (!player) return res.status(404).json({ error: "選手が見つかりません" });
     const teams = selected.includes("team") ? [...new Set(db.currentAffiliations(player.id).map(a => a.team).filter(Boolean))] : [];
     const matches = selected.includes("summary") || selected.includes("matches") ? db.getPlayerMatchesForEdit(player.id, player) : [];
-    const document = report.makeReport(player, teams, matches, new Set(selected), q.trim());
+    const document = report.makeReport(player, teams, matches, new Set(selected), q.trim(), selected.includes("jtta") ? db.playerJtta.get(player.id) : null);
     if (output === "pdf") {
       const buffer = await report.renderPdf(document);
       return res.type("pdf").attachment("player-history.pdf").send(buffer);
