@@ -94,6 +94,10 @@ const ENTRY_MODE_API = [
   [/^\/api\/participation\/(preview|apply|remove|seasons|stats|list|link)$/],
   [/^\/api\/players\/(cleanup-invalid|normalize-categories|normalize-branches|infer-branches|infer-furigana|apply-fill|entry-furigana\/preview|entry-furigana\/apply|rename-team|rename-teams|rename-teams\/read|teams-without-branch|branches-by-team)$/],
   [/^\/api\/players\/(?!jtta-summary$)[^/]+$/],
+  // JTTA Park登録の紐づけ(選手台帳)。申込集計モードでも台帳を開けるよう、管理者/オーナー限定の4本だけ通す
+  [/^\/api\/players\/jtta-summary$/, ["GET", "HEAD"]],
+  [/^\/api\/players\/[^/]+\/jtta$/, ["GET", "HEAD", "PUT"]],
+  [/^\/api\/players\/jtta\/import$/, ["POST"]],
   [/^\/api\/players\/[^/]+\/match-records$/, ["GET", "HEAD"]],
   [/^\/api\/players\/[^/]+\/match-report$/, ["GET", "HEAD"]],
   [/^\/api\/players\/[^/]+\/issue-number$/, ["POST"]],
