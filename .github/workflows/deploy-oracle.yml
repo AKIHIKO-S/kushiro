@@ -79,7 +79,8 @@ jobs:
           username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
           key: ${{ secrets.ORACLE_SSH_KEY }}
           port: 22
-          script_stop: true
+          # 行ごとの終了判定はシェルの条件分岐を変えるため、set -e と明示的な確認を使う。
+          script_stop: false
           envs: RELEASE_SHA
           script: |
             set -e
@@ -95,6 +96,7 @@ jobs:
             test -z "$(repo status --porcelain --untracked-files=no)"
             if [ "$before" = "$RELEASE_SHA" ]; then
               verify_release
+              echo "配備済みを確認: $before"
               exit 0
             fi
             test "$before" = 8740d940a606bf8fcc0769ec4e6e2ca99780944e
