@@ -131,6 +131,7 @@ function _formPreamble(tournament, opts, events) {
  *   payment_note: 支払方法の説明
  */
 const EVENT_GENDER_SRC = require("fs").readFileSync(require("path").join(__dirname, "public", "shared", "event-gender.js"), "utf8").replace(/<\/script/gi, "<\\/script");
+const { connectEntryAnalytics } = require("./lib/entry-analytics");
 function buildEntryFormHTML(tournament, events, opts) {
   opts = opts || {};
   const submitUrl = opts.submit_url || "";
@@ -1680,6 +1681,7 @@ const SUBMIT_URL = ${escapeJs(submitUrl)};  // 送信先。同一オリジン(�
 const EVENTS = ${eventsJson};
 const FIELD_CFG = ${fieldCfgJson};
 const ENTRY_OPTIONS = ${optionsJson};
+${opts.analytics_relay ? connectEntryAnalytics.toString() : ""}
 // オプションの数量を読み、上限を超えていれば入力欄ごと丸めてから小計を返す。
 function optionsTotal() {
   let sum = 0;
@@ -2629,6 +2631,7 @@ function showConfirmModal(data) {
 
 // 同じ画面内の再試行では同じ鍵。鍵そのものは入力内容から推測できない乱数にする。
 let ttLastEntry = null;
+let ttEntryMetrics = null;
 let ttPendingEntry = null;
 let ttPendingFields = [];
 let ttPendingExpiryTimer = null;
@@ -2955,6 +2958,7 @@ async function submitForm(e) {
     showMessage("少なくとも 1 種目に 1名以上の参加者を登録してください。", "err");
     return false;
   }
+  if (!pending) ttEntryMetrics?.start();
   const opId = pending ? pending.opId : ttOpId(data);
   data.receipt_key = ttLastEntry.receiptKey;
   if (ttDuplicateReview?.opId !== opId) ttClearDuplicateReview();
@@ -3030,6 +3034,9 @@ async function submitForm(e) {
     }
     const { resp, result } = response;
     if (resp.ok && result?.ok === true && (!platform || ttHasReceiptProof(result))) {
+      if (platform && result.receipt_state === "accepted" && result.applicant_token && !result.already_registered) {
+        ttEntryMetrics?.complete();
+      }
       ttClearPending();
       ttClearDuplicateReview();
       // ★ 送信成功 → LINE 共有用コピーカードを表示
@@ -3099,6 +3106,7 @@ async function submitForm(e) {
       };
       // 新規申込ボタン
       document.getElementById("ttNewBtn").onclick = function() {
+        ttEntryMetrics?.reset();
         ttLastEntry = null;
         document.getElementById("entryForm").reset();
         document.getElementById("entryForm").querySelectorAll(".form-section").forEach(s => s.style.display = "");
@@ -3925,6 +3933,7 @@ function ttImportExcel(inp) {
         if (!d || d.error) { show(false, (d && d.error) || "読み取りに失敗しました"); return; }
         await ttReviewImportedPlayers(d);
         var res = ttApplyImport(d);
+        if (res.count || Object.keys(d.contact || {}).length) ttEntryMetrics?.start();
         var lines = [];
         if (!res.count && !Object.keys(d.contact || {}).length) lines.push("読み込める記入がありませんでした。テンプレートに記入してから読み込んでください。");
         else lines.push(res.evCount + "種目・" + res.count + "件を入力欄に入れました。内容を確かめてから「申込内容を送信」を押してください。");
@@ -4291,6 +4300,10 @@ try {
   recalcTotal();
   if (TT_ONE) ttOneBuild(); else if (!ttWizBuild()) ttBuildRail();
   ttFormSync();
+  ${opts.analytics_relay ? `if (TT_ONE) {
+    try { ttEntryMetrics = connectEntryAnalytics(${escapeJs(opts.analytics_relay)}, document.getElementById("entryForm")); }
+    catch (_) { /* 計測の可否は申込処理に影響させない。 */ }
+  }` : ""}
   ttRestorePending();
 } catch (e) {
   if (window.__ttShowFatal) window.__ttShowFatal(e && e.message);

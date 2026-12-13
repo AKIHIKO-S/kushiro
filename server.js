@@ -50,6 +50,7 @@ const entryWorkbook = require("./lib/entry-workbook");
 const importQuality = require("./tools/import_quality");   // 取込プレビューの品質警告(notices)を全経路へ後付け
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
 const entryForm = require("./entry_form");
+const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
 const { conditional } = require("./lib/http-cache");          // 条件付きGET(ETag/304)で未変化ポーリングを軽量化
@@ -6383,6 +6384,11 @@ app.get("/entry/:id", (req, res) => {
     const origin = configuredLinkBase()?.origin || "";
     const postUrl = origin + "/api/public/tournaments/" + encodeURIComponent(tournament.id) + "/submit-team-entry";
     const challenge = process.env.TURNSTILE_SITEKEY ? " https://challenges.cloudflare.com" : "";
+    const capacity = db.getEntryCapacityState(tournament.id);
+    const analytics = IS_PROD && origin === ENTRY_ANALYTICS_ORIGIN &&
+      req.get("Host") === new URL(ENTRY_ANALYTICS_ORIGIN).host &&
+      !capacity?.closed && !capacity?.total_full && !isAdminAuthed(req);
+    const frameSources = [challenge.trim(), analytics ? new URL(ENTRY_ANALYTICS_RELAY).origin : ""].filter(Boolean);
 
     const html = entryForm.buildEntryFormHTML(tournament, events, {
       submit_url: postUrl,
@@ -6392,7 +6398,8 @@ app.get("/entry/:id", (req, res) => {
       payment_note: tournament.entry_payment_note || "",
       turnstile_sitekey: process.env.TURNSTILE_SITEKEY || "",
       field_config: db.resolveFieldConfig(tournament),   // 必須項目設定(空なら既定=現行フォーム相当)
-      capacity: db.getEntryCapacityState(tournament.id), // 定員・残り枠(満員種目は選べなくする)
+      capacity, // 定員・残り枠(満員種目は選べなくする)
+      analytics_relay: analytics ? ENTRY_ANALYTICS_RELAY : "",
       entry_options: db.resolveEntryOptions(tournament),  // 有料オプション(弁当・懇親会など)
     });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -6402,7 +6409,7 @@ app.get("/entry/:id", (req, res) => {
       "script-src 'nonce-" + nonce + "'" + challenge, "script-src-attr 'unsafe-inline'",
       "style-src 'self' 'unsafe-inline'", "font-src 'self' data: " + origin, "img-src 'self' data: blob: " + origin,
       "connect-src 'self' " + origin, "form-action 'self' " + origin,
-      challenge ? "frame-src" + challenge : "frame-src 'none'",
+      frameSources.length ? "frame-src " + frameSources.join(" ") : "frame-src 'none'",
     ].join("; "));
     res.send(html);
   } catch (e) {
