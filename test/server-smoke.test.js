@@ -10,15 +10,17 @@ const fs = require("fs");
 
 const PORT = 3912;
 const KEY = "smoke-admin-key-xyz";
+const OWNER = "smoke-owner-key-2468";
 const BASE = `http://127.0.0.1:${PORT}`;
 const DB = "/tmp/ktta_smoke_" + process.pid + ".db";
 let srv;
 
 const jhead = { "Content-Type": "application/json" };
 const akhead = { ...jhead, "X-Admin-Key": KEY };
+const owhead = { ...akhead, "X-Owner-Key": OWNER };
 const adminPut = (p, b) => fetch(BASE + p, { method: "PUT", headers: akhead, body: JSON.stringify(b) }).then(r => r.json());
-const adminPost = async (p, b) => {
-  const out = await fetch(BASE + p, { method: "POST", headers: akhead, body: JSON.stringify(b) }).then(r => r.json());
+const adminPost = async (p, b, headers = akhead) => {
+  const out = await fetch(BASE + p, { method: "POST", headers, body: JSON.stringify(b) }).then(r => r.json());
   // 既存の公開閲覧系スモークは、明示公開した大会だけを対象にする。
   if (p === "/api/tournaments" && out && out.id) await adminPut(`/api/tournaments/${out.id}`, { public_view_enabled: true });
   return out;
@@ -35,7 +37,7 @@ async function playerSession(playerId) {
 before(async () => {
   srv = spawn(process.execPath, ["server.js"], {
     cwd: path.join(__dirname, ".."),
-    env: { ...process.env, PORT: String(PORT), ADMIN_KEY: KEY, DB_PATH: DB, NODE_ENV: "test", SSE_MAX: "10", OWNER_KEY: "smoke-owner-key-2468", PUBLIC_BASE_URL: BASE, SMTP_USER: "", SMTP_PASS: "" },
+    env: { ...process.env, PORT: String(PORT), ADMIN_KEY: KEY, DB_PATH: DB, NODE_ENV: "test", SSE_MAX: "10", OWNER_KEY: OWNER, PUBLIC_BASE_URL: BASE, SMTP_USER: "", SMTP_PASS: "" },
     stdio: "ignore",
   });
   for (let i = 0; i < 80; i++) {
@@ -579,14 +581,14 @@ test("(t) 名簿取込 /roster/commit が open フラグを転送する(エン�
     { type: "singles", event: "男子シングルス", name: "丁 四郎", team: "海ク", region: "札幌", gender: "male", division: "一般" },
   ];
   // open:true を HTTP で送る → event_config に open が付き、SS必須の readiness block が出る
-  const r = await adminPost(`/api/tournaments/${t.id}/roster/commit`, { mode: "direct", open: true, entries });
+  const r = await adminPost(`/api/tournaments/${t.id}/roster/commit`, { mode: "direct", open: true, entries }, owhead);
   assert.ok(r.ok && r.created === 4, "取込成功: " + JSON.stringify(r));
   const rdy = await fetch(BASE + `/api/tournaments/${t.id}/bracket/draw-readiness?event=${encodeURIComponent("男子シングルス")}`, { headers: akhead }).then(x => x.json());
   assert.ok((rdy.issues || []).some(i => i.code === "open_needs_super_seed"), "open転送でSS必須blockが発火(critical回帰防止): " + JSON.stringify(rdy.issues));
   // open:false(未指定)なら SS必須は付かない
   const t2 = await adminPost("/api/tournaments", { name: "roster-http2", date: "2027-11-02" });
   await adminPut(`/api/tournaments/${t2.id}/entry-settings`, { entries_open: 1, event_config: [] });
-  await adminPost(`/api/tournaments/${t2.id}/roster/commit`, { mode: "direct", entries });
+  await adminPost(`/api/tournaments/${t2.id}/roster/commit`, { mode: "direct", entries }, owhead);
   const rdy2 = await fetch(BASE + `/api/tournaments/${t2.id}/bracket/draw-readiness?event=${encodeURIComponent("男子シングルス")}`, { headers: akhead }).then(x => x.json());
   assert.ok(!(rdy2.issues || []).some(i => i.code === "open_needs_super_seed"), "open未指定はSS必須なし");
 });
@@ -596,7 +598,7 @@ test("(u) 名簿取込→POST /bracket が entrant_ids で生成でき、DELETE 
   await adminPut(`/api/tournaments/${t.id}/entry-settings`, { entries_open: 1, event_config: [] });
   const entries = [];
   for (let i = 1; i <= 6; i++) entries.push({ type: "singles", event: "男子シングルス", name: "選手" + i, team: "ク" + i, gender: "male", division: "一般" });
-  const imp = await adminPost(`/api/tournaments/${t.id}/roster/commit`, { mode: "direct", entries });
+  const imp = await adminPost(`/api/tournaments/${t.id}/roster/commit`, { mode: "direct", entries }, owhead);
   assert.ok(imp.ok && imp.created === 6, "取込6: " + JSON.stringify(imp));
   // entrant_ids を取得して POST /bracket(旧player_ids不要=バグ修正)
   const ents = await fetch(BASE + `/api/tournaments/${t.id}/entrants`, { headers: akhead }).then(r => r.json());
@@ -605,7 +607,7 @@ test("(u) 名簿取込→POST /bracket が entrant_ids で生成でき、DELETE 
   const g = await adminPost(`/api/tournaments/${t.id}/bracket`, { event: "男子シングルス", entrant_ids: ids, regenerate: true });
   assert.ok(!g.error && g.total_matches > 0, "entrant_idsで生成: " + JSON.stringify(g));
   // DELETE /bracket: 表だけ削除→matches 0・entrants 残存
-  const del = await fetch(BASE + `/api/tournaments/${t.id}/bracket?event=${encodeURIComponent("男子シングルス")}`, { method: "DELETE", headers: akhead }).then(r => r.json());
+  const del = await fetch(BASE + `/api/tournaments/${t.id}/bracket?event=${encodeURIComponent("男子シングルス")}`, { method: "DELETE", headers: owhead }).then(r => r.json());
   assert.ok(del.ok, "表削除: " + JSON.stringify(del));
   const after = await fetch(BASE + `/api/tournaments/${t.id}/bracket?event=${encodeURIComponent("男子シングルス")}`, { headers: akhead }).then(r => r.json());
   const matchCount = (after.matches || after.rounds || []).length;
@@ -639,7 +641,7 @@ test("(y) 旧・木の直接編集APIは410(表を編集に統合済み)・存�
     { method: "POST", headers: akhead, body: JSON.stringify({ event: "男子シングルス", regenerate: true, force: true }) });
   assert.strictEqual(gen.status, 403, "generateはongoingで403");
   const del = await fetch(BASE + `/api/tournaments/${t.id}/bracket?event=` + encodeURIComponent("男子シングルス"),
-    { method: "DELETE", headers: akhead });
+    { method: "DELETE", headers: owhead });
   assert.strictEqual(del.status, 403, "DELETEはongoingで403");
 });
 
@@ -789,7 +791,7 @@ test("(ad) 申込の後日修正・入金・参加料集計: 申込者は自分�
   assert.strictEqual(added.view.entries.length, 2);
   // 本部が出場者を直接消すと履歴に残る
   const addedEnt = added.view.entries.find(e => e.name === "架空 追加");
-  const del = await fetch(BASE + `/api/entrants/${addedEnt.entry_id}`, { method: "DELETE", headers: akhead });
+  const del = await fetch(BASE + `/api/entrants/${addedEnt.entry_id}`, { method: "DELETE", headers: owhead });
   assert.strictEqual(del.status, 200);
 
   // 締切後: 申込者は選手を直せない、本部は直せる

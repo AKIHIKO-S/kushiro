@@ -144,6 +144,8 @@
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
         loginSettings(closeSheet),
+        h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().exportReportCSV(true); } }, "全選手 CSV"),
+        !app().entryOnly && !app().spectatorOnly ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().exportReportCSV(false); } }, "全試合 CSV") : null,
         s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openOwnerPanel(); } }, "システム管理（オーナー）") : null,
         s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openSettings(); } }, "管理設定") : null,
         h("button", { class: "ed-btn ed-btn--danger", type: "button", onclick: () => app().logout() }, "ログアウト")),
@@ -283,7 +285,8 @@
     S.main.append(
       h("div", { class: "ed-head" }, h("div", {},
         h("h1", {}, t.name || "(名前なし)"),
-        h("div", { class: "ed-head__meta" }, [t.date ? jpDate(t.date, true) : "", t.venue].filter(Boolean).join("・"))),
+        h("div", { class: "ed-head__meta" }, [t.date ? jpDate(t.date, true) : "", t.venue].filter(Boolean).join("・")),
+        root.KTTARecordHistory?.create("tournament", t.id)),
         historicalResultsLink(t)),
       h("section", { class: "ed-card" },
         h("h2", {}, "組合せを取り込む(JSON)"),
@@ -572,7 +575,8 @@
         h("h1", {}, t.name, st[0] ? h("span", { class: "ed-state" + st[1] }, st[0]) : null),
         h("div", { class: "ed-head__meta" },
           [t.date ? jpDate(t.date, true) : "", t.venue, t.deadline ? "締切 " + jpDate(t.deadline, true) : "締切 未設定"].filter(Boolean).join("・"),
-          l ? " " : "", l ? h("b", {}, l) : null)),
+          l ? " " : "", l ? h("b", {}, l) : null),
+        root.KTTARecordHistory?.create("tournament", t.id)),
       historicalResultsLink(t));
   }
 
@@ -665,7 +669,7 @@
       ]),
       phase(3, "締切後", "集計と書類を出す", st === "closed", closeButtons()),
       backupCard(),
-      h("div", { class: "ed-foot" }, h("button", { class: "ed-link", type: "button", onclick: deletedSheet }, "削除した申込を見る（元に戻せます）")),
+      app().session?.owner ? h("div", { class: "ed-foot" }, h("button", { class: "ed-link", type: "button", onclick: deletedSheet }, "削除した申込を見る（元に戻せます）")) : null,
     ]);
     renderList();
   }
@@ -785,12 +789,12 @@
       h("div", { class: "ed-btns" },
         h("button", { class: "ed-btn ed-btn--quiet", type: "button", disabled: toCancel.length ? null : "", onclick: () => cancelMany(toCancel) },
           toCancel.length ? "取り消す(" + toCancel.length + "件)" : "取り消せる申込なし"),
-        h("button", { class: "ed-btn ed-btn--danger", type: "button", disabled: toDelete.length ? null : "", onclick: () => deleteMany(toDelete) },
-          toDelete.length ? "削除する(" + toDelete.length + "件)" : "削除する"),
+        app().session?.owner ? h("button", { class: "ed-btn ed-btn--danger", type: "button", disabled: toDelete.length ? null : "", onclick: () => deleteMany(toDelete) },
+          toDelete.length ? "削除する(" + toDelete.length + "件)" : "削除する") : null,
         h("button", { class: "ed-btn", type: "button", onclick: () => { S.sel.clear(); renderList(); } }, "選択をやめる")),
-      h("p", { class: "ed-sub ed-bulk__note" }, toDelete.length === chosen.length
+      app().session?.owner ? h("p", { class: "ed-sub ed-bulk__note" }, toDelete.length === chosen.length
         ? "選んだ申込は取り消し済みです。削除できます(削除前の内容は控えに残り、あとで戻せます)。"
-        : "削除できるのは、先に取り消した申込だけです。" + (toDelete.length ? "いま選んだ中の取り消し済み " + toDelete.length + " 件だけが削除の対象になります。" : "")));
+        : "削除できるのは、先に取り消した申込だけです。" + (toDelete.length ? "いま選んだ中の取り消し済み " + toDelete.length + " 件だけが削除の対象になります。" : "")) : null);
   }
   const nameList = (rs) => rs.slice(0, 5).map(r => r.team_name || "(団体名なし)").join("、") + (rs.length > 5 ? " ほか" + (rs.length - 5) + "件" : "");
   // まとめて取り消し: 戻せる操作なので確認は出さず、すぐ取り消して「元に戻す」を出す
@@ -1068,6 +1072,7 @@
     const live = r.players.filter(p => p.status !== "cancelled");
     return [
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDateTime(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
+      root.KTTARecordHistory?.create("submission", r.submission_id),
       unmatchedPlayers(r.players),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
@@ -1084,7 +1089,7 @@
         live.length ? h("button", { class: "ed-btn ed-btn--quiet", type: "button", onclick: () => cancelNow(r, live) }, "この申込を取り消す") : null,
         live.length ? h("button", { class: "ed-btn", type: "button",
           onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html?team=" + encodeURIComponent(r.team_name || ""), "領収書_" + (r.team_name || "")) }, "この団体の領収書を印刷") : null),
-      live.length
+      !app().session?.owner ? (live.length ? null : h("p", { class: "ed-sub" }, "この申込は取り消し済みです。")) : live.length
         ? h("div", { class: "ed-danger" }, h("p", { class: "ed-sub" }, "取り消しは出場を数から外すだけで、あとで元に戻せます。申込そのものを台帳から消す削除は、取り消した申込だけできます。"))
         : h("div", { class: "ed-danger" },
           h("p", { class: "ed-sub" }, "この申込は取り消し済みです。台帳から消すときは削除します（削除前の内容は控えに残り、あとで戻せます）。"),

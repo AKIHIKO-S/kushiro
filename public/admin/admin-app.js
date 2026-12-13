@@ -32,6 +32,7 @@ Object.assign(A, {
  async startAuthenticated(session) {
  document.documentElement.classList.remove("auth-pending");
  A.renderWho(session);
+ document.getElementById("playerReportCsv")?.addEventListener("click", () => A.exportReportCSV(true));
  if (initialOperatorInvite) A.openLogin(initialOperatorInvite);
  else window.LoginSecurity?.prompt(session);
 
@@ -237,7 +238,8 @@ Object.assign(A, {
    const box = document.getElementById("adminWho");
    const out = document.getElementById("adminLogout");
    if (!box || !session || !session.authenticated) return;
-   const role = session.principal_type === "owner" ? "オーナー" : "運営";
+   document.documentElement.dataset.operatorRole = session.principal_type === "owner" ? "owner" : "general";
+   const role = session.principal_type === "owner" ? "オーナー" : "一般";
    const name = session.label || (session.kind === "account" ? "運営アカウント" : "管理キー");
    box.textContent = "";
    const parts = [h("span", { className: "admin-who__name", title: name }, name), h("span", { className: "admin-who__role" }, role)];
@@ -1077,7 +1079,7 @@ Object.assign(A, {
    h("div", { className: "t-card-actions",
      onClick: (e) => e.stopPropagation() },
      h("button", { className: "btn btn-sm", onClick: () => A.openTournament(t.id) }, "管理"),
-     h("button", { className: "btn btn-sm btn-danger", onClick: () => A.deleteTournament(t.id) }, "削除"),
+     A.session?.owner ? h("button", { className: "btn btn-sm btn-danger", onClick: () => A.deleteTournament(t.id) }, "削除") : null,
    ),
  ));
  });
@@ -1377,6 +1379,7 @@ Object.assign(A, {
  ),
  h("div", { className: "text-sm text-sub mt-1" },
  `${fmtDate(t.date) || "日付未定"} ・ ${t.venue || "会場未定"}`),
+ window.KTTARecordHistory?.create("tournament", t.id),
  ),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.editTournament(t) },
  "大会情報を編集"),
@@ -2289,7 +2292,10 @@ Object.assign(A, {
      `受付 ${v.submission.created_at || ""}`, v.submission.updated_at ? `・最終修正 ${v.submission.updated_at}` : "",
      h("br"), `出場 ${v.counts.live}件・のべ${v.counts.people}人${v.counts.cancelled ? "・取消 " + v.counts.cancelled + "件" : ""}`);
    const form = h("div", {});
-   box.append(info, form);
+   box.append(info);
+   const history = window.KTTARecordHistory?.create("submission", sid);
+   if (history) box.append(history);
+   box.append(form);
    window.KTTASubEditor.render(form, v, { admin: true });
    let m = null;
    const save = h("button", { className: "btn", onClick: async () => {
@@ -5550,7 +5556,7 @@ Object.assign(A, {
  ),
  h("div", { className: "row-actions" },
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.openEditMatch(m) }, "編集"),
- h("button", { className: "btn btn-sm btn-danger", onClick: () => A.deleteMatch(m.id) }, "削除"),
+ A.session?.owner ? h("button", { className: "btn btn-sm btn-danger", onClick: () => A.deleteMatch(m.id) }, "削除") : null,
  ),
  );
  },
@@ -5770,6 +5776,8 @@ Object.assign(A, {
  if (typeof O !== "undefined" && O.tournamentId) O.reload();
  } }, "保存"),
  );
+ const history = window.KTTARecordHistory?.create("match", m.id);
+ if (history) body.prepend(history);
  openModal("試合を編集", body, foot);
  },
 
@@ -7234,6 +7242,7 @@ Object.assign(A, {
    const body = h("div", {},
      h("div", { className: "text-sm text-sub", style: { marginBottom: "8px", lineHeight: "1.6" } },
        "「", h("b", {}, name || "(氏名なし)"), "」", team ? "（" + team + "）" : "", " を選手データベースに連携します。既存の選手を選ぶか、いなければ新規登録してください。"),
+     window.KTTARecordHistory?.create("entrant", entrant.id),
      h("div", { className: "field" }, h("label", { className: "field-label" }, "選手を検索"), searchInput),
      listBox);
    openModal("選手DBに連携" + (isPartner ? "（相方）" : ""), body,
@@ -7430,6 +7439,7 @@ Object.assign(A, {
  !isNew ? h("div", { className: "field" },
  h("label", { className: "field-label", for: "plPlayerNo" }, "選手ID（6桁）"),
  h("input", { className: "input", id: "plPlayerNo", value: p.player_no || "未付与", readonly: true })) : null,
+ !isNew ? window.KTTARecordHistory?.create("player", p.id) : null,
  h("div", { className: "two-col" },
  h("div", { className: "field" },
  h("label", { className: "field-label" }, "氏名 *"),
@@ -7679,7 +7689,7 @@ Object.assign(A, {
  document.querySelector(".modal-bg")?.remove();
  await A.reload();
  } }, "保存");
- if (!isNew) {
+ if (!isNew && A.session?.owner) {
    const message = h("p", { role: "alert" });
    body.appendChild(h("details", { className: "player-tools" }, h("summary", {}, "選手の削除"),
      h("button", { type: "button", className: "btn btn-ghost", onClick: e => A.deletePlayer(p, e.currentTarget, message) }, "この選手を削除"), message));
@@ -8077,14 +8087,15 @@ Object.assign(A, {
    });
  },
 
- async exportOwnerCSV(players) {
+ async exportReportCSV(players) {
    if (!(await A.confirmPersonalExport(players ? "全選手CSV" : "全試合CSV"))) return;
    const name = players ? "players" : "matches";
    const r = await A.ownerFetch("/api/export/all?report=" + name + "_csv").catch(() => null);
-   if (!r?.ok || !Array.isArray(r.json?.rows)) return toast("書き出せませんでした。オーナーでログインしているか確認してください。", "err");
+   if (!r?.ok || !Array.isArray(r.json?.rows)) return toast("書き出せませんでした。ログイン状態を確認してください。", "err");
    const columns = players ? ["名前", "ふりがな", "所属", "性別", "出場", "試合勝", "試合負"]
      : ["大会", "日付", "種目", "ラウンド", "勝者", "勝者所属", "敗者", "敗者所属", "勝セット", "敗セット", "セット詳細"];
-   downloadCSV(name + ".csv", [columns, ...r.json.rows]);
+   downloadCSV(name + ".csv", [columns, ...r.json.rows.map(row => row.map(cell =>
+     typeof cell === "string" && /^[\t\r\n ]*[=+\-@]/.test(cell) ? "'" + cell : cell))]);
  },
 
  async resetAll() { return A.ownerDeleteAllPlayers(); },   // 全選手削除はオーナー権限の安全フローへ集約
@@ -8108,11 +8119,11 @@ Object.assign(A, {
    return { res, status: res.status, ok: res.ok, json };
  },
  // オーナーキーのロック解除。未解除/失効ならモーダルで入力→/api/owner/verify。成功で true。
- async ensureOwner() {
+ async ensureOwner(requireKey = false) {
    try {
-     const result = await A.ownerFetch("/api/owner/verify");
-     if (result.ok) return true;
-     if (result.status === 503) {
+     const result = !requireKey && await A.ownerFetch("/api/owner/verify");
+     if (result?.ok) return true;
+     if (result?.status === 503) {
        toast("オーナー機能は未設定です。サーバー管理者に設定をご依頼ください。", "err");
        return false;
      }
@@ -8127,7 +8138,10 @@ Object.assign(A, {
        if (!key) { msg.textContent = "オーナーキーを入力してください"; return; }
        const raw = await fetch("/api/auth/owner/session", { method:"POST", headers:{"Content-Type":"application/json"}, credentials:"same-origin", body:JSON.stringify({key:key,operator:(opInput.value||"").trim()}) });
        const j = await raw.json().catch(() => ({}));
-       if (raw.ok && j.ok) { bg.remove(); resolve(true); return; }
+       if (raw.ok && j.ok) {
+         try { A.renderWho(await api.refreshSession()); } catch {}
+         bg.remove(); resolve(true); return;
+       }
        msg.textContent = raw.status === 429 ? "試行回数が多すぎます。しばらく待ってから再試行してください。" : "オーナーキーが違います。";
      };
      keyInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
@@ -8142,11 +8156,21 @@ Object.assign(A, {
        h("button", { className: "btn btn-ghost", onClick: () => { bg.remove(); resolve(false); } }, "キャンセル"),
        h("button", { className: "btn btn-ok", onClick: submit }, "ロック解除"));
      const bg = openModal("オーナー権限の確認", body, foot);
+     const observer = new MutationObserver(() => {
+       if (!bg.isConnected) { observer.disconnect(); resolve(false); }
+     });
+     observer.observe(document.body, { childList: true });
    });
  },
  // 上級管理者ホーム(普段は隠す)。危険操作の集約先。
- async openOperatorAccounts() {
+ async openOperatorAccounts({ permissions = false } = {}) {
    const list = h("ul", { className: "stack", style: { listStyle: "none", padding: "0", margin: "0" } });
+   const unlock = h("button", { className: "btn btn-sm btn-ghost hidden", type: "button",
+     onClick: async e => {
+       e.currentTarget.closest(".modal-bg")?.remove();
+       await A.ensureOwner(true);
+       A.openOperatorAccounts({ permissions: true });
+     } }, "オーナーキーで権限変更を解除");
    const feedback = h("p", { className: "text-sm", role: "status" }, "読み込み中…");
    const email = h("input", { id: "operatorInviteEmail", className: "input", type: "email", maxlength: 254, required: true, autocomplete: "off" });
    const send = h("button", { type: "submit", className: "btn", style: { minHeight: "44px" } }, "招待メールを送る");
@@ -8173,7 +8197,9 @@ Object.assign(A, {
        // 権限の付与・剥奪はオーナーキーで入った人だけに出す。判定はサーバーの今のセッションが正
        // (ページを開いた後でオーナーキーを入れても、ページ表示時の情報が古いまま残るため)
        const keyHolder = r.json.can_grant === true;
-       for (const account of r.json.accounts) {
+       unlock.classList.toggle("hidden", keyHolder || !permissions);
+       const accounts = permissions ? r.json.accounts.filter(a => a.status === "active") : r.json.accounts;
+       for (const account of accounts) {
          const disabled = account.status === "disabled";
          // 確認の文面は氏名を先に(未登録ならメール)。操作の取り違えを防ぐためメールも併記する
          const who = account.name ? account.name + "（" + account.email + "）" : account.email;
@@ -8220,13 +8246,13 @@ Object.assign(A, {
          const item = h("li", { style: { padding: "10px 0", borderBottom: "1px solid var(--border)", ...(awaiting ? { background: "#fffbeb" } : {}) } },
            h("div", { style: { fontWeight: 700, overflowWrap: "anywhere" } }, account.name || "（氏名未登録）"),
            h("div", { className: "text-sm", style: { overflowWrap: "anywhere" } }, account.email),
-           h("div", { className: "text-xs", style: { color: awaiting ? "#92400e" : "var(--sub)", fontWeight: awaiting ? 700 : 400 } }, labels[account.status] + (account.owner ? "・オーナー権限あり" : "")),
-           awaiting
+           h("div", { className: "text-xs", style: { color: awaiting ? "#92400e" : "var(--sub)", fontWeight: awaiting ? 700 : 400 } }, labels[account.status] + (account.owner ? "・オーナー" : "・一般")),
+           permissions ? ownerBtn : awaiting
              ? h("div", { className: "flex gap-2 flex-wrap" }, approveBtn, rejectBtn)
              : h("div", { className: "flex gap-2 flex-wrap" }, nameBtn, retry, disabled ? null : stop, ownerBtn));
          if (awaiting) list.prepend(item); else list.append(item);   // 承認待ちは一覧の先頭に出す
        }
-       if (!r.json.accounts.length) list.append(h("li", { className: "text-sm text-sub" }, "まだ個別アカウントはありません。"));
+       if (!accounts.length) list.append(h("li", { className: "text-sm text-sub" }, permissions ? "利用中の個別アカウントはありません。" : "まだ個別アカウントはありません。"));
        if (feedback.textContent === "読み込み中…") feedback.textContent = "";
      } catch { feedback.textContent = "アカウントを取得できませんでした。"; }
    };
@@ -8236,7 +8262,10 @@ Object.assign(A, {
      if (!window.confirm(address + " に設定メールを送りますか？")) return;
      change("/api/owner/operators/invite", { email: address }, "招待メールを送りました。");
    } }, h("div", { className: "operator-auth-field" }, h("label", { for: email.id, className: "field-label" }, "招待するメールアドレス"), email), send);
-   openModal("運営アカウント", h("div", {}, form, feedback,
+   const roles = h("dl", { className: "text-sm" },
+     h("dt", {}, h("strong", {}, "一般")), h("dd", {}, "個別の選手・申込明細の編集、CSV・Excel・PDFなどの帳票出力"),
+     h("dt", {}, h("strong", {}, "オーナー")), h("dd", {}, "一般の操作に加え、大会・選手・申込の削除、選手DBの統合、名簿の一括編集、システム管理"));
+   openModal(permissions ? "権限付与設定" : "運営アカウント", h("div", {}, permissions ? roles : form, permissions ? unlock : null, feedback,
      h("h3", { className: "text-sm", style: { margin: "16px 0 0" } }, "アカウント一覧"), list), null, { trapFocus: true });
    await load();
  },
@@ -8288,6 +8317,10 @@ Object.assign(A, {
        h("button", { className: "btn btn-sm", onClick: () => {
          document.querySelector(".modal-bg")?.remove(); A.openOperatorAccounts();
        } }, "運営アカウントを管理")]),
+     card("権限付与設定", "利用中のアカウントの権限を確認・変更します。", [
+       h("button", { className: "btn btn-sm", onClick: () => {
+         document.querySelector(".modal-bg")?.remove(); A.openOperatorAccounts({ permissions: true });
+       } }, "権限付与設定を開く")]),
      card("選手DBの一般公開", "選手DBの公開ページ(/players)を、一般に見せるかどうかを切り替えます。初期設定は非公開で、押す前に確認が出ます。", [
        h("button", { className: "btn btn-sm", onClick: () => { document.querySelector(".modal-bg")?.remove(); A.openPublicPlayersPanel(); } }, "公開の状態を見る・切り替える")]),
      card("バックアップ / 復元", "今のデータをまるごと控え(バックアップ)として保存・PCへ保存・元に戻す。", [
@@ -8296,8 +8329,8 @@ Object.assign(A, {
        h("button", { className: "btn btn-sm btn-ok", onClick: () => A.ownerDownloadDB() }, "ダウンロード")]),
      card("全データ書き出し（データ用ファイル）", "全選手・大会・試合のデータをファイルに書き出します。", [
        h("button", { className: "btn btn-sm", onClick: () => A.exportJSON() }, "全データ JSON"),
-       h("button", { className: "btn btn-sm", onClick: () => A.exportOwnerCSV(true) }, "全選手 CSV"),
-       A.entryOnly ? null : h("button", { className: "btn btn-sm", onClick: () => A.exportOwnerCSV(false) }, "全試合 CSV")]),
+       h("button", { className: "btn btn-sm", onClick: () => A.exportReportCSV(true) }, "全選手 CSV"),
+       A.entryOnly ? null : h("button", { className: "btn btn-sm", onClick: () => A.exportReportCSV(false) }, "全試合 CSV")]),
      card("選手登録台帳と統合", "選手登録リスト(Excel)と今の選手DBを照らし合わせ、台帳の内容で更新・統合・新規登録します。選手は削除しません。まず件数だけ確かめ、実行時は自動でバックアップを取ります。", [
        h("button", { className: "btn btn-sm", onClick: () => A.ownerRegistrySync() }, "台帳を選んで照合する")]),
      card("全選手の削除", "全選手レコードを削除（実行前に自動バックアップ＋件数の打鍵確認）。", [
@@ -9756,6 +9789,8 @@ const O = {
    h("button", { className: "btn btn-ghost",
      onClick: () => document.querySelector(".modal-bg")?.remove() }, "キャンセル"),
  );
+ const history = window.KTTARecordHistory?.create("match", m.id);
+ if (history) body.prepend(history);
  openModal(`結果修正: ${m.event} ${m.round} (${m.match_label || m.match_no})`, body, foot);
  },
 
@@ -14230,8 +14265,8 @@ const EnT = {
  h("button", { className: "btn btn-sm btn-ghost",
  onClick: () => EnT.openLink(e) }, "DB連携"),
  " ",
- h("button", { className: "btn btn-sm btn-danger",
- onClick: () => EnT.deleteEntrant(e) }, "削除"),
+ A.session?.owner ? h("button", { className: "btn btn-sm btn-danger",
+ onClick: () => EnT.deleteEntrant(e) }, "削除") : null,
  );
  tr.appendChild(actCell);
  return tr;

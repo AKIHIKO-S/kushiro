@@ -20,7 +20,7 @@ const routes = [
   ["GET", "/api/owner/db-download"], ["HEAD", "/api/owner/db-download"], ["POST", "/api/owner/restore-upload"],
   ["GET", "/api/owner/audit"], ["GET", "/api/owner/access-audit"], ["GET", "/api/export/all"],
   ["GET", "/api/diagnostics"], ["POST", "/api/diagnostics/clear"],
-  ["GET", "/api/export/all?report=players_csv"], ["GET", "/api/export/all?report=matches_csv"],
+  ["GET", "/api/export/all?report=not_a_report"],
   ["GET", entry + "/entry-backup.json"], ["GET", entry + "/entry-backup.xlsx"],
   ["POST", entry + "/entry-restore/preview"], ["POST", entry + "/entry-restore"],
 ];
@@ -72,9 +72,13 @@ test("認証済み管理者は大会帳票のみ、オーナーは重要ファ�
     assert.equal((await call("GET", url, owner)).status, 200, url);
   }
   for (const report of ["players_csv", "matches_csv"]) {
-    const r = await call("GET", "/api/export/all?report=" + report, owner);
-    assert.equal(r.status, 200);
-    assert.ok(Array.isArray((await r.json()).rows));
+    const url = "/api/export/all?report=" + report;
+    assert.equal((await call("GET", url)).status, 401);
+    for (const operator of [owner, admin]) {
+      const r = await call("GET", url, operator);
+      assert.equal(r.status, 200);
+      assert.ok(Array.isArray((await r.json()).rows));
+    }
   }
   const save = await call("POST", "/api/admin/snapshots", owner);
   assert.equal(save.status, 200);

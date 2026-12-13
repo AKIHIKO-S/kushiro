@@ -25,6 +25,7 @@ const ENTRY_MODE_API = [
   [/^\/api\/auth\/applicant\/recover$/, ["POST"]],
   [/^\/api\/auth\/admin\/register$/, ["POST"]],
   [/^\/api\/admin\/notifications$/, ["GET", "HEAD"]],
+  [/^\/api\/admin\/record-history\/[^/]+\/[^/]+$/, ["GET", "HEAD"]],
   [/^\/api\/auth\/admin\/(password|password-reset|activate)$/, ["POST"]],
   // 2段階認証とパスキー(ログインの2段階目と、本人の「ログインの設定」)
   [/^\/api\/auth\/admin\/(code|code\/resend|backup-code|passkey\/options|passkey\/verify|passkeys|passkeys\/options|backup-codes)$/, ["POST"]],

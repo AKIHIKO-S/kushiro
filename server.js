@@ -42,6 +42,7 @@ const multer = require("multer");
 const appMode = require("./app-mode");
 const QRCode = require("qrcode");     // ローカルQR生成(会場オフラインで外部QRサービスに依存しないLAN接続案内用)
 const db = require("./db");
+const { recordRequest } = require("./lib/record-history");
 const { historicalReviewStore } = db;
 const { MAX_OWNER_ACCOUNTS, PASSWORD_MIN, normalizeName, validName, normalizeEmail, validEmail, validPassword, boundedPassword } = require("./lib/operator-accounts");
 const reports = require("./reports");
@@ -636,7 +637,28 @@ function requireOwner(req, res, next) {
   // 開発環境だけ既存テストのために管理キーへフォールバックする。
   return requireAdmin(req, res, next);
 }
+function requireLedgerOwner(req, res, next) {
+  if (OWNER_KEY && sessionOf(req)?.principal_type === "admin") {
+    return res.status(403).json({ error: "削除・台帳の一括整備はオーナーのみ操作できます" });
+  }
+  return requireOwner(req, res, next);
+}
 const PASSWORD_RULE_MESSAGE = "パスワードは" + PASSWORD_MIN + "文字以上で、英字・数字・記号(! # $ % など)をそれぞれ1つ以上入れてください(128文字以内)";
+app.use((req, res, next) => {
+  if (!/^\/api\//i.test(req.path) || !["POST","PUT","PATCH","DELETE"].includes(req.method)) return next();
+  const publicEntry = /^\/api\/public\/tournaments\/[^/]+\/submit-team-entry\/?$/i.test(req.path);
+  return recordRequest(() => {
+    const a = req.auth;
+    if (!a) return publicEntry ? { role: "applicant" } : null;
+    if (["admin","owner"].includes(a.principal_type)) {
+      const s = sessionOf(req);
+      if (s?.kind === "account" && s.principal_id === a.principal_id)
+        return { role: a.principal_type + "_account", id: a.principal_id };
+      return { role: a.principal_type + "_key", id: validOperatorCode(a.principal_id === "server-key" ? "" : a.principal_id) };
+    }
+    return ["applicant","coach","referee"].includes(a.principal_type) ? { role: a.principal_type } : null;
+  }, next);
+});
 // 招待・再設定メールに載せる管理画面のURL。本番は PUBLIC_BASE_URL(HTTPS・パスなし)だけを使う(Hostヘッダを信用しない)。
 function configuredLinkBase() {
   try {
@@ -1842,20 +1864,20 @@ app.put("/api/submissions/:sid", requireAdmin, async (req, res) => {
     view: db.getSubmissionEditView(req.params.sid, { admin: true }) });
 });
 
-// 申込1件の削除(誤操作防止: 理由必須・削除前の中身を控えに残し、元に戻せる)。取り消しと同じ運営権限。
+// 取消は運営担当でも扱えるが、台帳からの削除・復元はオーナーに限る。
 function _opCode(req) { try { return ownerAuditCode(req) || String((req.auth && req.auth.principal_id) || "").slice(0, 40); } catch (_) { return ""; } }
-app.post("/api/submissions/:sid/delete", requireAdmin, (req, res) => {
+app.post("/api/submissions/:sid/delete", requireLedgerOwner, (req, res) => {
   const reason = String((req.body && req.body.reason) || "").trim();
   if (!reason) return res.status(400).json({ error: "削除する理由を書いてください。" });
   const r = db.deleteSubmission(req.params.sid, { reason, operator: _opCode(req) });
   if (r.error) return res.status(r.error.includes("見つかりません") ? 404 : 409).json(r);
   res.json(r);
 });
-app.get("/api/tournaments/:id/deleted-submissions", requireAdmin, (req, res) => {
+app.get("/api/tournaments/:id/deleted-submissions", requireLedgerOwner, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ items: db.listDeletedSubmissions(req.params.id) });
 });
-app.post("/api/deleted-submissions/:bid/restore", requireAdmin, (req, res) => {
+app.post("/api/deleted-submissions/:bid/restore", requireLedgerOwner, (req, res) => {
   const r = db.restoreDeletedSubmission(req.params.bid);
   if (r.error) return res.status(409).json(r);
   res.json(r);
@@ -2009,10 +2031,7 @@ app.post("/api/mail/test", requireOwner, async (req, res) => {
 // 個人情報を含む書き出しの記録。氏名などは残さず、日時・種類・担当コードだけをオーナーの監査ログへ。
 // 担当コード: 管理キーは入力された操作担当コード、メールのアカウントは内部IDの先頭8文字(acct-xxxxxxxx)
 const EXPORT_LOG_KINDS = { players_csv: "書き出し:選手CSV", matches_csv: "書き出し:試合CSV", entrants_csv: "書き出し:出場者CSV" };
-app.post("/api/admin/export-log", (req, res, next) => {
-  const kind = req.body?.kind;
-  return (kind === "players_csv" || kind === "matches_csv" ? requireArchiveOwner : requireAdmin)(req, res, next);
-}, (req, res) => {
+app.post("/api/admin/export-log", requireAdmin, (req, res) => {
   const kind = req.body?.kind;
   if (typeof kind !== "string" || !Object.hasOwn(EXPORT_LOG_KINDS, kind)) return res.status(400).json({ error: "書き出しの種類が正しくありません" });
   const action = EXPORT_LOG_KINDS[kind];
@@ -2022,6 +2041,23 @@ app.post("/api/admin/export-log", (req, res, next) => {
   res.json({ ok: true });
 });
 app.all("/api/public/search", (req, res) => res.status(404).json({ error: "公開選手検索は提供していません" }));
+
+app.get("/api/admin/record-history/:kind/:id", requireAdmin, (req, res) => {
+  const history = db.getRecordHistory(req.params.kind, req.params.id);
+  if (!history) return res.sendStatus(404);
+  const labels = { admin_key:"一般・管理キー",owner_key:"オーナーキー",applicant:"申込者",coach:"監督",referee:"審判" };
+  const people = new Map();
+  const row = entry => {
+    if (!entry) return null;
+    const { actor_role, actor_id, ...event } = entry;
+    if (actor_role.endsWith("_account")) {
+      if (!people.has(actor_id)) people.set(actor_id, db.operatorAccounts.profile(actor_id)?.name || accountAuditCode(actor_id));
+      return { ...event, actor: people.get(actor_id), role: actor_role === "owner_account" ? "オーナー" : "一般" };
+    }
+    return { ...event, actor: actor_id || labels[actor_role] || "記録なし", role: actor_id ? labels[actor_role] || "" : "" };
+  };
+  res.json({ recorded: row(history.recorded), edited: row(history.edited), rows: history.rows.map(row) });
+});
 
 // ═══ 管理API（選手CRUD） ══════════════════════════════
 // GET も requireAdmin(note=内部メモ・rating 等の生データを返すため。利用元は admin UI のみ。
@@ -2064,7 +2100,7 @@ app.post("/api/registered-teams", requireAdmin, (req, res) => {
   if (r && r.error) return res.status(400).json(r);
   res.status(201).json(r);
 });
-app.delete("/api/registered-teams/:id", requireAdmin, (req, res) => {
+app.delete("/api/registered-teams/:id", requireLedgerOwner, (req, res) => {
   res.json(db.deleteRegisteredTeam(req.params.id));
 });
 // ─── 楽観ロック(同時編集の衝突検知) ──────────────────────────────
@@ -2145,11 +2181,11 @@ app.post("/api/players/cleanup-invalid", requireOwner, backupBeforeBulk, (req, r
   res.json(withBackup(req, db.cleanupInvalidPlayers({ dry_run: dry })));
 });
 // 所属(校名)から小/中/高/大カテゴリを一括自動振り分け (#247)
-app.post("/api/players/normalize-categories", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-categories", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerCategories({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // 支部名の一括整形(取込と同じ normalizeShibuName ルール)。dry_run でプレビュー。
-app.post("/api/players/normalize-branches", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-branches", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerBranches({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // この大会の出場者の支部を1つにそろえる(オーナー限定)。dry_run でプレビュー、適用の直前に自動バックアップ。
@@ -2163,10 +2199,10 @@ app.post("/api/tournaments/:id/players-branch", requireOwner, backupBeforeBulk, 
   res.json(withBackup(req, r));
 });
 // 空欄の支部を入力済みの選手(所属→支部の多数決)から推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-branches", requireAdmin, (req, res) => {
+app.post("/api/players/infer-branches", requireLedgerOwner, (req, res) => {
   res.json(db.inferPlayerBranches({ dry_run: !!(req.body && req.body.dry_run) }));
 });
-app.post("/api/players/branches-by-team", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/branches-by-team", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.setBranchesByTeam(b.changes, { dry_run: !!b.dry_run });
   if (r.error) return res.status(400).json(r);
@@ -2174,10 +2210,10 @@ app.post("/api/players/branches-by-team", requireAdmin, backupBeforeBulk, (req, 
 });
 // 申込フォームのふりがなを選手DBへ登録(運営): 照合プレビュー → 適用。補完は空欄だけ、上書きは食い違い行の個別指定だけ。
 // 適用の直前に自動バックアップ。監査には件数と担当コードだけ(氏名・ふりがなは残さない)。
-app.post("/api/players/entry-furigana/preview", requireAdmin, (req, res) => {
+app.post("/api/players/entry-furigana/preview", requireLedgerOwner, (req, res) => {
   res.json(db.previewEntryFurigana());
 });
-app.post("/api/players/entry-furigana/apply", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/entry-furigana/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryFurigana((req.body || {}).changes);
   auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
   res.json(withBackup(req, r));
@@ -2188,13 +2224,13 @@ app.post("/api/participation/preview", requireAdmin, (req, res) => {
   const r = db.participation.preview(req.body || {});
   res.status(r.error ? 400 : 200).json(r);
 });
-app.post("/api/participation/apply", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const r = db.participation.apply(req.body || {});
   if (r.error) return res.status(400).json(r);
   auditOwner(req, "participation_import " + r.tournaments.length + "大会 " + r.inserted + "件", "");
   res.json(withBackup(req, r));
 });
-app.post("/api/participation/remove", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/remove", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const r = db.participation.remove((req.body || {}).ext_id);
   if (r.error) return res.status(404).json(r);
   auditOwner(req, "participation_remove " + r.removed + "件", "");
@@ -2212,11 +2248,11 @@ app.post("/api/participation/link", requireAdmin, (req, res) => {
 app.get("/api/participation/seasons", requireAdmin, (req, res) => res.json({ seasons: db.participation.seasons() }));
 app.get("/api/participation/stats", requireAdmin, (req, res) => res.json(db.participation.stats(req.query.season)));
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-furigana", requireAdmin, (req, res) => {
+app.post("/api/players/infer-furigana", requireLedgerOwner, (req, res) => {
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));
 });
 // 推測補完のうち人が選んだ行だけを確定書き込み(field=branch|furigana, changes=[{id,to}])。
-app.post("/api/players/apply-fill", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/apply-fill", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyInferredFill(b.field, b.changes);
   if (r.error) return res.status(400).json(r);
@@ -2240,14 +2276,14 @@ app.post("/api/players/rename-teams", requireOwner, backupBeforeBulk, (req, res)
   res.json(withBackup(req, r));
 });
 // 所属名の統一(表記ゆれの一括変更 例:鳥取中学→鳥取中学校)。dry_run で件数プレビュー。
-app.post("/api/players/rename-team", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/players/rename-team", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.renameTeam(b.from, b.to, { dry_run: !!b.dry_run });
   if (r.error) return res.status(400).json(r);
   res.json(withBackup(req, r));
 });
 
-app.delete("/api/players/:id", requireAdmin, (req, res) => {
+app.delete("/api/players/:id", requireLedgerOwner, (req, res) => {
   const r = db.deletePlayer(req.params.id);
   if (r && r.error) return res.status(409).json(r);   // 統合済み/リダイレクト先は削除不可
   res.json({ ok: true });
@@ -2263,13 +2299,13 @@ app.get("/api/player-merge/candidates", requireAdmin, (req, res) => {
 });
 // 重複候補の「別人(統合しない)」判定: 押した組は以後候補に出さない。取り消しで戻る。
 app.get("/api/player-merge/not-same", requireAdmin, (req, res) => { res.setHeader("Cache-Control", "no-store"); res.json(db.listPlayersNotSame()); });
-app.post("/api/player-merge/not-same", requireAdmin, (req, res) => {
+app.post("/api/player-merge/not-same", requireLedgerOwner, (req, res) => {
   const b = req.body || {};
   const r = db.markPlayersNotSame(b.a, b.b, _opCode(req));
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.post("/api/player-merge/not-same/remove", requireAdmin, (req, res) => {
+app.post("/api/player-merge/not-same/remove", requireLedgerOwner, (req, res) => {
   const b = req.body || {};
   res.json(db.unmarkPlayersNotSame(b.a, b.b));
 });
@@ -2427,7 +2463,7 @@ app.post("/api/admin/coaches/:id/set-code", requireAdmin, (req, res) => {
   if (r.error) return res.status(400).json(r);
   issuedCoachCode(res, r.coach);
 });
-app.delete("/api/admin/coaches/:id", requireAdmin, (req, res) => { db.deleteCoachAccount(req.params.id); res.json({ ok: true }); });
+app.delete("/api/admin/coaches/:id", requireLedgerOwner, (req, res) => { db.deleteCoachAccount(req.params.id); res.json({ ok: true }); });
 // ── 共同監督メンバー (複数顧問で共有 / 年度引き継ぎ) #292 ──
 app.get("/api/admin/coaches/:id/members", requireAdmin, (req, res) => {
   res.json({ members: db.listCoachMembers(req.params.id) });
@@ -2452,7 +2488,7 @@ app.post("/api/admin/coach-members/:mid/set-code", requireAdmin, (req, res) => {
   if (r.error) return res.status(400).json(r);
   issuedCoachCode(res, r.member);
 });
-app.delete("/api/admin/coach-members/:mid", requireAdmin, (req, res) => {
+app.delete("/api/admin/coach-members/:mid", requireLedgerOwner, (req, res) => {
   res.json(db.deleteCoachMember(req.params.mid));
 });
 // マイ番号(プッシュ)登録済みの選手一覧 (#288 Admin可視化)
@@ -2508,7 +2544,7 @@ app.post("/api/admin/coach-announcements", requireAdmin, async (req, res) => {
   }
   res.status(201).json({ announcement: r, pushed });
 });
-app.delete("/api/admin/coach-announcements/:id", requireAdmin, (req, res) => {
+app.delete("/api/admin/coach-announcements/:id", requireLedgerOwner, (req, res) => {
   res.json(db.deleteCoachAnnouncement(req.params.id));
 });
 // ── Admin: 選手DB 修正/削除 申請の審査 ──
@@ -2517,8 +2553,8 @@ app.get("/api/admin/player-requests", requireAdmin, (req, res) => {
 });
 app.post("/api/admin/player-requests/:id/resolve", requireAdmin, (req, res) => {
   const b = req.body || {};
-  const r = db.resolvePlayerRequest(req.params.id, b.action, b.note);
-  if (r.error) return res.status(400).json(r);
+  const r = db.resolvePlayerRequest(req.params.id, b.action, b.note, { canDelete: req.auth?.principal_type === "owner" || (!IS_PROD && !OWNER_KEY) });
+  if (r.error) return res.status(r.owner_required ? 403 : 400).json(r);
   res.json(r);
 });
 
@@ -2526,7 +2562,7 @@ app.post("/api/admin/player-requests/:id/resolve", requireAdmin, (req, res) => {
 app.post("/api/players/:id/achievements", requireAdmin, (req, res) => {
   res.status(201).json(db.addAchievement(req.params.id, req.body));
 });
-app.delete("/api/achievements/:id", requireAdmin, (req, res) => {
+app.delete("/api/achievements/:id", requireLedgerOwner, (req, res) => {
   db.deleteAchievement(req.params.id); res.json({ ok: true });
 });
 
@@ -2545,7 +2581,7 @@ app.post("/api/affiliations/:id/end", requireAdmin, (req, res) => {
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.delete("/api/affiliations/:id", requireAdmin, (req, res) => {
+app.delete("/api/affiliations/:id", requireLedgerOwner, (req, res) => {
   const r = db.deleteAffiliation(req.params.id);
   if (r.error) return res.status(404).json(r);
   res.json(r);
@@ -2595,7 +2631,7 @@ app.post("/api/players/:id/match-records", requireAdmin, (req, res) => {
   res.status(201).json(r);
 });
 // 試合戦績を削除 (手動・通常どちらも。通常はブラケット整合に注意)
-app.delete("/api/match-records/:id", requireAdmin, (req, res) => {
+app.delete("/api/match-records/:id", requireLedgerOwner, (req, res) => {
   db.deleteMatch(req.params.id); res.json({ ok: true });
 });
 
@@ -2773,7 +2809,7 @@ app.put("/api/matches/:id", requireAdmin, (req, res) => {
   if (!match) return res.status(404).json({ error: "試合が見つかりません" });
   res.json(match);
 });
-app.delete("/api/matches/:id", requireAdmin, (req, res) => {
+app.delete("/api/matches/:id", requireLedgerOwner, (req, res) => {
   db.deleteMatch(req.params.id); res.json({ ok: true });
 });
 
@@ -2786,7 +2822,7 @@ app.post("/api/tournaments/:id/players", requireAdmin, (req, res) => {
   db.addTournamentPlayer(req.params.id, player_id, event || "", seed || 0);
   res.json({ ok: true });
 });
-app.delete("/api/tournaments/:id/players/:pid", requireAdmin, (req, res) => {
+app.delete("/api/tournaments/:id/players/:pid", requireLedgerOwner, (req, res) => {
   db.removeTournamentPlayer(req.params.id, req.params.pid);
   res.json({ ok: true });
 });
@@ -2821,7 +2857,7 @@ app.post("/api/tournaments/:id/entrants", requireAdmin, (req, res) => {
 });
 // 名簿(出場者)の一括削除(取込やり直し用)。?event=種目 で種目単位 / 省略で大会まるごと。
 // 結果入力済みがあれば force 必須。削除前に必ずバックアップを取り、失敗時は中止(復旧点を保証)。
-app.delete("/api/tournaments/:id/entrants", requireAdmin, async (req, res) => {
+app.delete("/api/tournaments/:id/entrants", requireLedgerOwner, async (req, res) => {
   const event = req.query.event || "";
   const force = req.query.force === "1" || (req.body && req.body.force);
   const st = db.rosterStats(req.params.id, event);
@@ -3483,7 +3519,7 @@ app.post("/api/tournaments/:id/roster/preview", requireAdmin, upload.single("fil
   }
 });
 // 名簿取込の確定(プレビューで修正済みの entries を受けて entrants を冪等作成)
-app.post("/api/tournaments/:id/roster/commit", requireAdmin, (req, res) => {
+app.post("/api/tournaments/:id/roster/commit", requireLedgerOwner, (req, res) => {
   const r = db.importRoster(req.params.id, {
     mode: req.body?.mode, open: req.body?.open === true,
     split_gender: req.body?.split_gender === true,   // direct: 種目名を男子/女子(/混合)に分割
@@ -3561,7 +3597,7 @@ app.post("/api/entrants/:id/member-from-player", requireAdmin, (req, res) => {
   const e = db.getEntrant(req.params.id);
   res.json({ ...r, bracket_rev: e ? db.bracketRev(e.tournament_id, e.event) : null });
 });
-app.delete("/api/entrants/:id", requireAdmin, (req, res) => {
+app.delete("/api/entrants/:id", requireLedgerOwner, (req, res) => {
   // 組合せ画面からの削除は base_rev(クエリ)で楽観ロック。entrant 削除は配置枠も書き換えるため、
   // 他端末が抽選/組合せを変更済みなら 409 で弾く。base_rev 未指定(従来の一覧からの削除)は通す。
   const saved = db.withEntryChangeTransaction(() => {
@@ -3612,7 +3648,7 @@ app.post("/api/entrants/:id/create-player", requireAdmin, (req, res) => {
 // 組合せ表 Excel アップロード → Node.js パーサー (旧 Python 版から移行)
 // /entrants/upload-excel と同等のロジックを kumiawase エンドポイントでも提供
 app.post("/api/tournaments/:id/kumiawase/upload",
-  requireAdmin, upload.single("file"), async (req, res) => {
+  requireLedgerOwner, upload.single("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
   const filePath = req.file.path;
   const event = req.body.event || "";
@@ -3895,7 +3931,7 @@ app.get("/api/templates/bracket-import.xlsx", (req, res) => {
 });
 
 app.post("/api/tournaments/:id/entrants/upload-excel",
-  requireAdmin, upload.single("file"), async (req, res) => {
+  requireLedgerOwner, upload.single("file"), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
   const xlsxPath = req.file.path;
   const regenerate = req.body.regenerate === "1" || req.body.regenerate === "true";
@@ -4033,7 +4069,7 @@ app.get("/api/admin/entry-statistics/:id/corrections.xlsx",requireAdmin,(req,res
   res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-corrections.xlsx","Cache-Control":"no-store"}).end(buildCorrectionWorkbook(source));
 });
 const entryCorrectionsUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024}}).single("file");
-app.post("/api/admin/entry-statistics/:id/corrections/read",requireAdmin,entryCorrectionsUpload,(req,res)=>{
+app.post("/api/admin/entry-statistics/:id/corrections/read",requireLedgerOwner,entryCorrectionsUpload,(req,res)=>{
   if(!req.file)return res.status(400).json({error:"修正Excelを選んでください"});
   try{
     const {parseCorrectionWorkbook}=require("./lib/entry-correction-workbook");
@@ -4043,7 +4079,10 @@ app.post("/api/admin/entry-statistics/:id/corrections/read",requireAdmin,entryCo
     res.status(result.error?result.status||400:200).json(result);
   }catch(e){res.status(400).json({error:"修正Excelを読み取れませんでした。最新のテンプレートを使ってください"});}
 });
-app.post("/api/admin/entry-statistics/:id/corrections",requireAdmin,(req,res,next)=>{
+app.post("/api/admin/entry-statistics/:id/corrections",(req,res,next)=>{
+  const single = Array.isArray(req.body?.changes) && req.body.changes.length === 1;
+  return (single ? requireAdmin : requireLedgerOwner)(req,res,next);
+},(req,res,next)=>{
   if(req.body?.preview===true||req.body?.dry_run)return next();return backupBeforeBulk(req,res,next);
 },(req,res)=>{
   const r=db.applyEntryStatisticsCorrections(req.params.id,req.body?.changes,{preview:req.body?.preview===true||!!req.body?.dry_run});
@@ -4678,7 +4717,7 @@ app.get("/api/tournaments/:id/bracket", requireAdmin, (req, res) => {
   res.json(db.getBracket(req.params.id, req.query.event || ""));
 });
 
-app.delete("/api/tournaments/:id/bracket", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.delete("/api/tournaments/:id/bracket", requireLedgerOwner, blockOngoingBracketEdit, (req, res) => {
   const event = req.query.event || req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   if (bracketRevStale(req.params.id, event, req.body)) return sendBracketConflict(res, req.params.id, event);
@@ -4695,7 +4734,7 @@ app.get("/api/tournaments/:id/bracket/validate", requireAdmin, (req, res) => {
 });
 
 // 作成済みトーナメント表の全削除(全種目一括・名簿は残す)。結果入力済みがあれば needs_force。
-app.delete("/api/tournaments/:id/brackets", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.delete("/api/tournaments/:id/brackets", requireLedgerOwner, blockOngoingBracketEdit, (req, res) => {
   const force = !!(req.body && req.body.force) || req.query.force === "1";
   const r = db.deleteAllBrackets(req.params.id, { force });
   if (r.error) return res.status(r.needs_force ? 409 : 400).json(r);
@@ -5852,7 +5891,7 @@ app.post("/api/tournaments/:id/entries/:pid/fix", requireAdmin, (req, res) => {
 app.get("/api/tournaments/:id/player-matches", requireAdmin, (req, res) => {
   res.json(db.getPlayerMatchReview(req.params.id));
 });
-app.post("/api/tournaments/:id/player-matches/rematch", requireAdmin, (req, res) => {
+app.post("/api/tournaments/:id/player-matches/rematch", requireLedgerOwner, (req, res) => {
   res.json(db.rematchTournamentPlayers(req.params.id));
 });
 // 申込された選手の選手DB連携(プレビュー→適用)。適用の直前にバックアップを取る。統合(マージ)はしない。
@@ -5860,7 +5899,7 @@ app.get("/api/tournaments/:id/player-sync/plan", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(db.planEntrantPlayerSync(req.params.id));
 });
-app.post("/api/tournaments/:id/player-sync/apply", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/player-sync/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyEntrantPlayerSync(req.params.id, { expected: b.expected, by: _opCode(req) });
   if (r.error) return res.status(r.status || 400).json(r);
@@ -5873,7 +5912,7 @@ app.post("/api/entrants/:id/player-match", requireAdmin, (req, res) => {
   if (r.error) return res.status(r.status || 400).json(r);
   res.json(r);
 });
-app.post("/api/tournaments/:id/entry-issues/bulk-fix", requireAdmin, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/entry-issues/bulk-fix", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.bulkFixEntrantInference(req.params.id, req.body || {})));
 });
 app.put("/api/tournaments/:id/entry-settings", requireAdmin, (req, res) => {
@@ -5888,7 +5927,10 @@ app.put("/api/tournaments/:id/entry-settings", requireAdmin, (req, res) => {
 });
 
 // ═══ インポート/エクスポート ══════════════════════════
-app.get("/api/export/all", requireArchiveOwner, (req, res) => {
+app.get("/api/export/all", (req, res, next) => {
+  return (["players_csv", "matches_csv"].includes(req.query.report) ? requireAdmin : requireArchiveOwner)(req, res, next);
+}, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const report = req.query.report;
   if (report === undefined) {
     auditOwner(req, "export_all");
@@ -5911,7 +5953,7 @@ app.get("/api/export/all", requireArchiveOwner, (req, res) => {
   }
   res.status(400).json({ error: "書き出しの種類が正しくありません" });
 });
-app.post("/api/import/players", requireAdmin, (req, res) => {
+app.post("/api/import/players", requireLedgerOwner, (req, res) => {
   res.json(db.importPlayers(req.body.players || []));
 });
 

@@ -511,7 +511,7 @@
         finally { file.value = ""; }
       } });
       return h("section", { class: "es-corrections" }, h("details", {}, h("summary", {}, "名簿・参加費を修正する"), text("選手IDが紐づく氏名・かなは選手DBで修正します。申込明細の変更は確認後に適用します。"),
-        h("div", { class: "es-actions" }, button("修正用Excelを取得", () => download("/corrections.xlsx", "申込統計_修正用"), { class: "es-button" }), h("label", { class: "es-file" }, "修正用Excelを読み込む", file))), h("div", { id: "es-correction-preview", role: "region", "aria-label": "修正内容の確認" }));
+        h("div", { class: "es-actions" }, button("修正用Excelを取得", () => download("/corrections.xlsx", "申込統計_修正用"), { class: "es-button" }), doc.documentElement.dataset.operatorRole === "owner" ? h("label", { class: "es-file" }, "修正用Excelを読み込む", file) : null)), h("div", { id: "es-correction-preview", role: "region", "aria-label": "修正内容の確認" }));
     }
     // 取り込み・取り消し・対応づけはモーダルで行い、閉じたら数字を読み直す
     function openRecords() { return root.ParticipationUI && root.ParticipationUI.open({ onClose: () => { if (alive()) load(); } }); }
@@ -523,7 +523,7 @@
       // 申込が0の大会は、参加記録を対応づけていないだけのことがある(大会名からは自動で決めない)
       const unlinked = (p.records || []).filter(r => !r.tournament_id).length;
       if (p.origin === "entries" && !p.linked && unlinked && S.data.selected.entries === 0) notes.push(text("この大会の参加記録を取り込んである場合は、下のボタンから対応づけると人数が出ます（未対応の参加記録 " + int(unlinked) + "大会）。", "es-source"));
-      notes.push(h("p", { class: "es-actions" }, button("年度の参加記録（取り込み・対応づけ）", openRecords, { class: "es-button" })));
+      if (doc.documentElement.dataset.operatorRole === "owner") notes.push(h("p", { class: "es-actions" }, button("年度の参加記録（取り込み・対応づけ）", openRecords, { class: "es-button" })));
       return h("div", { class: "es-records" }, notes);
     }
     function annualUnmatched(data) {

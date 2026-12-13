@@ -18,6 +18,7 @@
  "GET /api/admin/historical-ledgers/:id/matches/:matchId/review",
  "GET /api/admin/notifications",
  "GET /api/admin/qr",
+ "GET /api/admin/record-history/:kind/:id",
  "GET /api/admin/snapshots",
  "GET /api/app-mode",
  "GET /api/applicant/edit-view",

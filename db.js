@@ -3106,12 +3106,13 @@ function listPlayerRequests(status) {
   const rows = filtered ? sqlite.prepare(sql).all(status) : sqlite.prepare(sql).all();
   return rows.map(r => ({ ...r, payload: JSON.parse(r.payload_json || "{}") }));
 }
-function resolvePlayerRequest(id, action, note) {
+function resolvePlayerRequest(id, action, note, { canDelete = true } = {}) {
   const r = sqlite.prepare("SELECT * FROM player_requests WHERE id=?").get(id);
   if (!r) return { error: "申請が見つかりません" };
   if (r.status !== "pending") return { error: "この申請は既に処理済みです" };
   const rn = String(note || "").slice(0, 500);   // 却下理由コメント (#289)
   if (action === "approve") {
+    if (r.type === "delete" && !canDelete) return { error: "削除の承認はオーナーのみ操作できます", owner_required: true };
     if (r.type === "delete") { deletePlayer(r.player_id); }
     else {
       const payload = JSON.parse(r.payload_json || "{}");
@@ -17342,7 +17343,10 @@ try {
   }
 } catch (e) { console.error("bracket_sheets migration error:", e.message); }
 
+const getRecordHistory = require("./lib/record-history").installRecordHistory(sqlite);
+
 module.exports = {
+  getRecordHistory,
   participation: _participation,
   previewEntryFurigana: _entryFurigana.preview, applyEntryFurigana: _entryFurigana.apply,
   bulkRenameTeams, tournamentLabel, setTournamentPlayersBranch, teamsMissingBranches, setBranchesByTeam,
