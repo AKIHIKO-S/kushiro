@@ -50,6 +50,12 @@
     input,select,textarea { width:100%; min-height:42px; border:1px solid #b8c3cc; border-radius:4px; background:#fff; padding:8px 10px; color:var(--ink); }
     textarea { min-height:75px; resize:vertical; }
     .two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    #identityForm .two { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .identity-person { display:grid; align-content:start; gap:8px; min-width:0; }
+    .identity-person select { min-width:0; }
+    .identity-search-status { overflow-wrap:anywhere; }
+    .identity-search-status:empty { display:none; }
+    @media (max-width:600px) { #identityForm .two { grid-template-columns:minmax(0,1fr); } }
     .primary { border:1px solid var(--blue); background:var(--blue); color:#fff; border-radius:4px; padding:11px 17px; font-weight:700; }
     .primary:hover { background:#174a75; }
     .quiet { border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:4px; padding:8px 12px; font-weight:700; }
@@ -220,11 +226,21 @@
     <section id="identitySection" aria-labelledby="identityTitle"><h2 id="identityTitle">選手IDの照合</h2>
       <form id="identityForm">
         <label>原本の出場枠<select id="identitySlot" required></select></label>
-        <label id="firstChoicesField" class="hidden">選手候補<select id="firstChoices"></select></label>
-        <label id="partnerChoicesField" class="hidden">相方の候補<select id="partnerChoices"></select></label>
         <div class="two">
-          <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
-          <label id="partnerField" class="hidden">相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
+          <div class="identity-person">
+            <label id="firstSearchField" class="hidden">選手を氏名・ふりがなで検索<input id="firstSearch" type="search" maxlength="60" autocomplete="off"></label>
+            <label id="firstResultsField" class="hidden">選手の検索結果<select id="firstResults"></select></label>
+            <p id="firstSearchStatus" class="sub identity-search-status" role="status"></p>
+            <label id="firstChoicesField" class="hidden">原本の氏名から見つかった選手候補<select id="firstChoices"></select></label>
+            <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+          </div>
+          <div id="partnerField" class="identity-person hidden">
+            <label id="partnerSearchField" class="hidden">相方を氏名・ふりがなで検索<input id="partnerSearch" type="search" maxlength="60" autocomplete="off"></label>
+            <label id="partnerResultsField" class="hidden">相方の検索結果<select id="partnerResults"></select></label>
+            <p id="partnerSearchStatus" class="sub identity-search-status" role="status"></p>
+            <label id="partnerChoicesField" class="hidden">原本の氏名から見つかった相方の候補<select id="partnerChoices"></select></label>
+            <label>相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
+          </div>
         </div>
         <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox"><span id="createFirstLabel">選手を新規登録する</span></label>
         <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox"><span id="createPartnerLabel">相方を新規登録する</span></label>
@@ -634,7 +650,7 @@
     };
     function fillIdentityChoices(select,rows,caption) {
       select.replaceChildren(new Option(caption,""));
-      for (const c of rows) select.add(new Option(`${c.name} / ${c.team || "登録所属なし"} / ${c.number}（${c.reason}）`,c.number));
+      for (const c of rows) select.add(new Option(`${c.name}${c.furigana?"（"+c.furigana+"）":""} / ${c.team || "登録所属なし"} / ${c.number}${c.reason?"（"+c.reason+"）":""}`,c.number));
     }
     function showCurrentAffiliations(container, conflicts=[]) {
       container.replaceChildren();
@@ -998,6 +1014,42 @@
     function clearIdentityFields() {
       $("firstNumber").value=$("partnerNumber").value="";
     }
+    const identitySearchState={first:{},partner:{}};
+    function resetIdentitySearch(role,clear=false) {
+      const state=identitySearchState[role], select=$(role+"Results"), number=$(role+"Number");
+      clearTimeout(state.timer);
+      delete state.ticket;
+      if(clear) {
+        $(role+"Search").value="";
+        state.composing=false;
+      } else if(select.value && number.value===select.value) {
+        number.value="";
+      }
+      select.replaceChildren();
+      $(role+"ResultsField").classList.add("hidden");
+      $(role+"SearchStatus").textContent="";
+    }
+    function queueIdentitySearch(role) {
+      resetIdentitySearch(role);
+      const input=$(role+"Search"), query=input.value.trim(), slot=Number($("identitySlot").value);
+      const state=identitySearchState[role], ticket={};
+      if(!query || !slot || input.disabled || state.composing)return;
+      state.ticket=ticket;
+      state.timer=setTimeout(async()=>{
+        const status=$(role+"SearchStatus");
+        const current=()=>state.ticket===ticket && !input.disabled && slot===Number($("identitySlot").value);
+        status.textContent="検索中です";
+        try {
+          const {items}=await request(base+"/identity-candidates","POST",{event,slot,role,query});
+          if(!current())return;
+          fillIdentityChoices($(role+"Results"),items,"候補を選択");
+          $(role+"ResultsField").classList.toggle("hidden",!items.length);
+          status.textContent=items.length ? `候補 ${items.length}件${items.length===5?"（最大5件）":""}` : "候補が見つかりません";
+        } catch(err) {
+          if(current())status.textContent="検索できませんでした。"+err.message;
+        }
+      },220);
+    }
     let slotRegistration = {};
     function syncIdentityNumbers() {
       const pair = !$("partnerField").classList.contains("hidden");
@@ -1005,6 +1057,13 @@
       $("firstNumber").disabled=$("createFirst").checked;
       $("partnerNumber").required=pair && !$("createPartner").checked;
       $("partnerNumber").disabled=!pair || $("createPartner").checked;
+      for(const role of ["first","partner"]) {
+        const number=$(role+"Number");
+        const disable=!$("identitySlot").value || number.disabled || number.readOnly;
+        $(role+"Search").disabled=disable;
+        $(role+"SearchField").classList.toggle("hidden",disable);
+        if(disable)resetIdentitySearch(role,true);
+      }
       $("identitySubmit").textContent=$("createFirst").checked || $("createPartner").checked
         ? "新規登録して紐づける" : "選手を確認して紐づける";
     }
@@ -1021,12 +1080,16 @@
         if(!keepDraft && (!retryRole || id===(retryRole==="partner"?"createPartner":"createFirst"))) $(id).checked=false;
         if(!keepDraft && !retryRole)$(id+"Field").classList.add("hidden");
       }
-      syncIdentityNumbers();
+      if(!keepDraft && !retryRole)for(const role of ["first","partner"])resetIdentitySearch(role,true);
       if(!keepDraft && !retryRole)for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
       const turn=++lookupVersion;
       slotRegistration={};
       $("identitySubmit").disabled=true;
-      if(!keepDraft)for(const id of ["firstNumber","partnerNumber"]) $(id).readOnly=false;
+      if(!keepDraft) {
+        $("firstNumber").readOnly=!!slot?.player_id;
+        $("partnerNumber").readOnly=!!slot?.partner_player_id;
+      }
+      syncIdentityNumbers();
       if(feedback) {
         if(!slot)clearIdentityFields();
         message(feedback,"ok","identityMessage");
@@ -1073,6 +1136,26 @@
     });
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
     for (const [role,create] of [["first","createFirst"],["partner","createPartner"]]) {
+      const search=$(role+"Search"), results=$(role+"Results"), number=$(role+"Number"), choices=$(role+"Choices");
+      search.addEventListener("input",e=>{if(!e.isComposing && !identitySearchState[role].composing)queueIdentitySearch(role);});
+      search.addEventListener("compositionstart",()=>{
+        identitySearchState[role].composing=true;
+        resetIdentitySearch(role);
+      });
+      search.addEventListener("compositionend",()=>{
+        identitySearchState[role].composing=false;
+        queueIdentitySearch(role);
+      });
+      search.addEventListener("keydown",e=>{if(e.key==="Enter" && !e.isComposing && !identitySearchState[role].composing)e.preventDefault();});
+      results.onchange=()=>{
+        number.value=results.value;
+        choices.value="";
+        resetIdentityAffiliations();
+      };
+      number.addEventListener("input",()=>{
+        if(results.value!==number.value)results.value="";
+        if(choices.value!==number.value)choices.value="";
+      });
       $(create).onchange=()=>{
         if($(create).checked) {
           $(role+"Choices").value="";
@@ -1082,6 +1165,7 @@
       };
       $(role+"Choices").onchange=e=>{
         $(role+"Number").value=e.target.value;
+        resetIdentitySearch(role,true);
         if(e.target.value)$(create).checked=false;
         syncIdentityNumbers();
       };

@@ -11615,16 +11615,20 @@ function listBackupToResend(tournamentId, limit) {
 // 呼び出し側(server.js)が、受付中の大会・チケット・回数制限・大会ごとのスイッチを確かめる。
 const SUGGEST_MIN_CHARS = 1;
 let _suggestCache = { at: 0, teams: [], players: [] };
+const suggestPlayerRow = p => ({ player_id: p.id, player_no: p.player_no || "", nameKey: _playerNameKey(p.name), name: normalizeName(p.name),
+  furiKey: _normFuri(p.furigana), furigana: normalizeName(p.furigana), team: String(p.team || "").trim(), teamKey: normalizeTeam(p.team), n: p.appearances || 0 });
+function suggestPlayerRows() {
+  return sqlite.prepare("SELECT id, player_no, name, furigana, team, appearances FROM players WHERE merged_into IS NULL").all();
+}
 function _suggestSource() {
   if (Date.now() - _suggestCache.at < 60000) return _suggestCache;   // 60秒キャッシュ(連続入力でDBを叩かない)
   const teams = new Map();   // 正規化 → 表示名
   const add = (n) => { const k = normalizeTeam(n); if (k && !teams.has(k)) teams.set(k, String(n).trim()); };
   try { sqlite.prepare("SELECT name FROM registered_teams WHERE active=1").all().forEach(r => add(r.name)); } catch (_) {}
-  const players = sqlite.prepare("SELECT id, player_no, name, furigana, team, appearances FROM players WHERE merged_into IS NULL").all();
+  const players = suggestPlayerRows();
   players.forEach(p => add(p.team));
   _suggestCache = { at: Date.now(), teams: [...teams.entries()].map(([k, v]) => ({ key: k, name: v })),
-    players: players.map(p => ({ player_id: p.id, player_no: p.player_no || "", nameKey: _playerNameKey(p.name), name: normalizeName(p.name),
-      furiKey: _normFuri(p.furigana), furigana: normalizeName(p.furigana), team: String(p.team || "").trim(), teamKey: normalizeTeam(p.team), n: p.appearances || 0 })) };
+    players: players.map(suggestPlayerRow) };
   return _suggestCache;
 }
 function __resetSuggestCache() { _suggestCache = { at: 0, teams: [], players: [] }; }   // テスト用
@@ -11636,12 +11640,14 @@ function suggestTeams(q, limit) {
   return pre.concat(inc).slice(0, Math.max(1, Math.min(10, parseInt(limit) || 8))).map(t => t.name);
 }
 // team は「並べ替え」にだけ使う(絞り込みはしない)=別のチームで出場する人も選べる。
-function suggestPlayers(q, team, limit, { exactName = false, entryDate } = {}) {
+function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireNumber = false } = {}) {
   const raw = String(q == null ? "" : q).replace(/[\s　]+/g, "");
   if ([...raw].length < SUGGEST_MIN_CHARS) return [];
   const nk = _playerNameKey(raw), fk = _normFuri(raw), tk = normalizeTeam(team);
   const hits = [];
-  for (const p of _suggestSource().players) {
+  // 過去戦績の照合では、新規登録・統合直後の現在の番号だけを候補にする。
+  const players = requireNumber ? suggestPlayerRows().filter(p=>/^\d{6}$/.test(p.player_no)).map(suggestPlayerRow) : _suggestSource().players;
+  for (const p of players) {
     const byName = p.nameKey.startsWith(nk), byFuri = !!fk && p.furiKey.startsWith(fk);
     const byNo = /^\d{6}$/.test(raw) && p.player_no === raw;
     if (exactName ? p.nameKey !== nk : (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri))) continue;
