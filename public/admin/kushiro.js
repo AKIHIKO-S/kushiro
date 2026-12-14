@@ -110,11 +110,11 @@ window.openKushiro = async function (tid) {
     panel.append(el("h3",{},t.name+"　"+title(t.at)),small(t.organization),
       box(prior(t)+" → 原則 "+title(t.proposal)),box("登録 "+t.members.length+"名",t.issue),
       el("details",{},el("summary",{},"登録選手・過去のシングルス成績"),
-        ...t.members.map(m=>box(m.name,small(m.id ? m.wins+"勝 "+m.losses+"敗" : "ID未連携"))),
+        ...t.members.map(m=>box(m.name,small(m.id && m.wins==null ? "ID連携済" : m.id ? m.wins+"勝 "+m.losses+"敗" : "ID未連携"))),
         small("開催日前のシングルス。不戦を除く。")));
     if (t.old?.members.length) panel.append(box("継続ID "+t.linked+"名／氏名一致候補 "+t.similar+"名"),
       small("前回　"+t.old.members.map(m=>m.name).join("・")));
-    if (!t.old && data.previous.length) {
+    if (!data.locked && !t.old && data.previous.length) {
       const options=[...data.previous].sort((a,b)=>a.division-b.division || a.rank-b.rank);
       panel.append(small("新規・改称チームの参考　前回順位から移動先を選ぶ"),
         select([["","前回チームを参照"],...options.map((p,i)=>[i,p.division+"部 "+p.rank+"位 "+p.name])],"",v=>{
@@ -171,6 +171,16 @@ window.openKushiro = async function (tid) {
     }
   }
   function scores() {
+    if (data.archive) {
+      board.append(box("原本順位・閲覧専用",select([...groups().map(n=>[title(n),title(n)]),["未照合","順位未照合"]],block,v=>{block=v;renderBoard();})));
+      const rows=data.teams.filter(t=>t.rank ? title(t.division)===block : block==="未照合").sort((a,b)=>a.rank-b.rank);
+      if (!rows.length) board.append(small("該当なし"));
+      for (const t of rows) {
+        board.append(box(el("b",{},(t.rank?t.rank+"位　":"")+t.name),small(t.note || "")),
+          small(t.members.map(m=>m.name).join("・") || "名簿未照合"));
+      }
+      return;
+    }
     board.append(button("全ての部の順位表をExcel出力",()=>A.downloadAuthedFile(
       path+"/standings.xlsx",
       "くしろリーグ順位表.xlsx")));
@@ -220,6 +230,7 @@ window.openKushiro = async function (tid) {
   }
   function render() {
     if (dirty) note.textContent="未保存";
+    if (data.preview) note.textContent="大会冊子の名簿で試算中です。Aは原則案、Bは冊子の配置が初期値です。実際の出場確定後は申込名簿に切り替わります。"+(dirty?" 未保存":"");
     if (data.changed) note.textContent="確定後に申込名簿が変更されています。確定時の編成を表示中です。";
     head.replaceChildren(box(...["全体配置","新旧対照","要検討","結果・順位"].slice(0,data.locked?4:3)
       .map((v,i)=>button(v,()=>{view=i;render();},view===i))));
@@ -256,7 +267,7 @@ window.openKushiro = async function (tid) {
         }),button("一手戻す",()=>{
           const old=undo.pop();
           if (old) { teams.forEach((t,i)=>{[t.at,t.reason]=old[i];});dirty=true;render(); }
-        }),button("案を保存",()=>store("draft")),button("編成を確定",()=>store("final"),true)));
+        }),button("案を保存",()=>store("draft")),data.preview?null:button("編成を確定",()=>store("final"),true)));
       }
       details();
     }

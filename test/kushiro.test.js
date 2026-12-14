@@ -69,3 +69,24 @@ test("複数部の裁量移動は理由を保存し、未完了の順位は引�
   assert.equal(corrected.matches[0].p1_wins,3);
   assert.equal(corrected.matches[0].p2_wins,2);
 });
+
+test("順位表を引き継ぎ、前回名簿での試算を出場者に混ぜない",()=>{
+  const make=date=>db.createTournament({name:"くしろリーグ",date}).id;
+  const before=make("2090-01-01"), next=make("2090-07-01");
+  const insert=db.kushiro.initialize;
+  const team={id:"test",name:"仮団体",members:[],division:2,rank:1};
+  insert(before,{archive:true,final:"A",roster:[team],previous:[]});
+  insert(next,{preview:[team],previousId:before});
+  assert.throws(()=>insert(next,{preview:[team]}),/既存/);
+  const data=db.kushiro.read(next);
+  assert.equal(data.previous[0].rank,1);
+  const body={revision:data.revision,action:"final",slot:"A",last:2,rows:[{id:"test",at:1}]};
+  assert.throws(()=>db.kushiro.save(next,body),/出場確定/);
+  assert.ok(db.kushiro.save(next,{...body,action:"draft"}).plans.A);
+  assert.equal(db.kushiro.read(next).matches.length,0);
+  db.createEntrant({tournament_id:next,event:"団体戦",team:"合成",name:"合成",status:"confirmed",team_members:["甲","乙","丙","丁"]});
+  const actual=db.kushiro.read(next);
+  assert.equal(actual.preview,false);
+  assert.equal(actual.teams[0].name,"合成");
+  assert.deepEqual(actual.plans,{});
+});
