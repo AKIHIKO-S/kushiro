@@ -73,6 +73,7 @@
     const current=c=>c.round===round;
     const unlinked=c=>[c.slot_a,c.slot_b].filter(n=>!slots.has(n)||slots.get(n).identity_pending);
     const suggested=c=>{
+      if(c.result_kind_pending) return {text:"原本で通常試合か不戦勝かを確認"};
       if(c.walkover_note) {
         const slot=c.walkover_winner_slot;
         if(slot && imageHints.has(c.candidate_no) && imageHints.get(c.candidate_no)!==slot) return {text:"原本で棄権と不戦勝の選手を確認"};
@@ -119,11 +120,11 @@
       row.dataset.saved=m.id;
       const incomplete=incompleteMatch(m);
       const needsReview=m.review_state==="recheck";
-      head.append(make("span","",roundLabel(m.round)),make("h3","",m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
+      head.append(make("span","",roundLabel(m.round)),make("h3","",needsReview?"結果要確認":m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")),
         needsReview ? tag("訂正後の確認待ち","hold") : incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
       const canLink=!!(m.identity_editable || m.identity_bulk) && typeof openSaved==="function";
       for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_display_team"] ?? m[side+"_team"],
-        winner:side==="winner",kind:m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
+        winner:!needsReview && side==="winner",kind:!needsReview && m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
         click:canLink?()=>openSaved(m,side):undefined}));
       row.append(head,pair);
       if(canLink) {
@@ -150,14 +151,17 @@
       row.dataset.candidate=String(no);
       const blocked=unlinked(c), value=draft.get(no), hold=holds.has(no), hint=suggested(c);
       head.append(make("h3","",`対戦 ${no}`),blocked.length ? tag("ID未照合","hold") : hold ? tag("保留","hold") :
-        value ? tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft") : tag(c.walkover_note?"棄権の記録あり":hint.slot?"勝者候補あり":"未入力","todo"));
+        value ? tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft") : tag(c.result_kind_pending?"種別確認待ち":c.walkover_note?"棄権の記録あり":hint.slot?"勝者候補あり":"未入力","todo"));
       for(const slot of [c.slot_a,c.slot_b]){
         const s=slots.get(slot), chosen=value?.winner_slot===slot;
         pair.append(choice({slot,name:names(s)||`枠${slot}`,team:teams(s),winner:chosen,kind:value?.kind,
           disabled:!!blocked.length || hold || !!ledger.issues.length,key:`${no}-${slot}`,
           click:()=>{
+            if(c.result_kind_pending){openCandidate(c);return;}
+            if(c.walkover_winner_slot && c.walkover_winner_slot!==slot){openCandidate(c);return;}
             if(!draft.has(no)&&draft.size>=128){notice("一度に確認できるのは128試合までです。",true);return;}
-            draft.set(no,{candidate_no:no,winner_slot:slot,kind:value?.kind||(c.walkover_note?"walkover":"played")});
+            const kind=c.walkover_winner_slot===slot?"walkover":"played";
+            draft.set(no,{candidate_no:no,winner_slot:slot,kind});
             const next=downstream(c,slot);
             notice(next?`${names(s)}：次の対戦候補は ${roundLabel(next.round)}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
             saveDraft();render();
@@ -172,16 +176,11 @@
       if(blocked.length) {
         for(const slot of blocked)foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,()=>openIdentity(slot)));
       } else if(value) {
-        const select=make("select","");
-        select.dataset.hbFocus="kind-"+no;select.setAttribute("aria-label",`対戦 ${no}の種別`);
-        select.add(new Option("通常試合","played"));select.add(new Option("不戦勝","walkover"));
-        select.value=value.kind;
-        select.onchange=()=>{value.kind=select.value;saveDraft();render();};
-        foot.append(select,action("hold-"+no,"保留",()=>{draft.delete(no);holds.add(no);saveDraft();render();}));
+        foot.append(action("hold-"+no,"保留",()=>{draft.delete(no);holds.add(no);saveDraft();render();}));
       } else if(hold) foot.append(action("hold-"+no,"保留を解除",()=>{holds.delete(no);saveDraft();render();}));
       else foot.append(action("hold-"+no,"保留",()=>{holds.add(no);saveDraft();render();}));
       if(!blocked.length && !hold && !ledger.issues.length) {
-        const winner=value?.winner_slot || (c.walkover_note ? hint.slot : null);
+        const winner=c.walkover_winner_slot && hint.slot===c.walkover_winner_slot ? hint.slot : null;
         const walkover=action("walkover-"+no,winner?"不戦勝を登録":"棄権・不戦勝を入力",()=>{
           if(winner)previewBatch([{candidate_no:no,winner_slot:winner,kind:"walkover"}],true);
           else openCandidate(c,"walkover");
@@ -225,7 +224,7 @@
       $("batchIndividual").textContent=ledger.has_roster?"個別入力・ID照合":"登録済みの明細";
       if(focus)[...$("batch").querySelectorAll("[data-hb-focus]")].find(el=>el.dataset.hbFocus===focus)?.focus({preventScroll:true});
     }
-    const ready=c=>current(c)&&!unlinked(c).length&&!holds.has(c.candidate_no)&&!draft.has(c.candidate_no);
+    const ready=c=>current(c)&&!c.result_kind_pending&&!unlinked(c).length&&!holds.has(c.candidate_no)&&!draft.has(c.candidate_no);
     const quickEligible=c=>ready(c)&&(c.walkover_note ? c.walkover_winner_slot && suggested(c).slot===c.walkover_winner_slot :
       c.confirmed_winner_slot && suggested(c).slot===c.confirmed_winner_slot);
     const imageEligible=c=>ready(c)&&!c.walkover_note&&imageHints.has(c.candidate_no)&&suggested(c).slot===imageHints.get(c.candidate_no);
@@ -396,9 +395,13 @@
       scanStatus("");
     },setLedger(next){
       ledger=next;slots=new Map(ledger.slots.map(s=>[s.slot,s]));
-      const valid=new Set(ledger.candidates.map(c=>c.candidate_no));
-      for(const n of draft.keys())if(!valid.has(n))draft.delete(n);
+      const valid=new Map(ledger.candidates.map(c=>[c.candidate_no,c]));
+      for(const [n,row] of draft) {
+        const c=valid.get(n);
+        if(!c || c.result_kind_pending || (row.kind==="walkover" ? c.walkover_winner_slot!==row.winner_slot : c.walkover_winner_slot)) draft.delete(n);
+      }
       for(const n of holds)if(!valid.has(n))holds.delete(n);
+      saveDraft();
       $("batchScan").hidden=!scan.image||!ledger.candidates.length;
       render();
     }};

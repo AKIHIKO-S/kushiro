@@ -319,7 +319,8 @@ test("勝者訂正は確認した関連回戦だけを保留し、再確認か�
   assert.equal(corrected.winner_sets,0);
   assert.equal(sql.prepare("SELECT public_player_history FROM matches WHERE id='incorrect'").get().public_player_history,0);
   assert.equal(sql.prepare("SELECT public_player_history FROM matches WHERE id='other-pair'").get().public_player_history,1);
-  const data2={winner_side:"loser",sides:{winner:[{number:b.player_no,replace:true,team:"検証所属"}]},games:[3,1]};
+  const data2={winner_side:"loser",kind:"played",sides:{winner:[{number:b.player_no,replace:true,team:"検証所属"}]},games:[3,1]};
+  assert.match(store.saveMatchReview("test-cup",event,"later",{...data2,kind:undefined,preview:true},"owner").error,/種別/);
   const replay=store.saveMatchReview("test-cup",event,"later",{...data2,preview:true},"owner");
   assert.equal(replay.winner,c.name);
   assert.deepEqual(replay.holds,[]);
@@ -405,14 +406,16 @@ test("登録済み試合の訂正で不戦勝と不戦敗を保存し、同じ�
   const run=(data)=>store.saveMatchReview(tid,event,first.id,{winner_side:"winner",...data},"owner",db.recordOp);
   assert.match(run({kind:"invalid",preview:true}).error,/種別/);
   assert.match(run({kind:"walkover",games:[3,0],preview:true}).error,/ゲーム数/);
-  const preview=run({kind:"walkover",preview:true});
+  assert.match(run({kind:"walkover",preview:true}).error,/棄権・不戦勝の記載/);
+  const evidence="原本p.1。枠2は棄権。";
+  const preview=run({kind:"walkover",evidence,preview:true});
   assert.equal(preview.before.walkover,false);
   assert.equal(preview.after.walkover,true);
   assert.equal(preview.clears_games,true);
   assert.equal(preview.clears_points,true);
   assert.deepEqual(preview.holds,[]);
   assert.equal(read().is_walkover,0);
-  assert.equal(run({kind:"walkover",token:preview.token,attested:true}).hold_count,0);
+  assert.equal(run({kind:"walkover",evidence,token:preview.token,attested:true}).hold_count,0);
   const row=read();
   assert.deepEqual([row.is_walkover,row.winner_id,row.loser_id,row.winner_sets,row.loser_sets,row.sets_json,row.live_sets_json,row.public_player_history],
     [1,players[0].id,players[1].id,0,0,"[]","",0]);
@@ -421,12 +424,13 @@ test("登録済み試合の訂正で不戦勝と不戦敗を保存し、同じ�
   assert.deepEqual([played.before.walkover,played.after.walkover,played.after.games],[true,false,[3,2]]);
   assert.equal(run({kind:"played",games:[3,2],token:played.token,attested:true}).hold_count,0);
   assert.deepEqual([read().is_walkover,read().winner_sets,read().loser_sets],[0,3,2]);
-  const flip=run({kind:"walkover",winner_side:"loser",preview:true});
+  const flipEvidence="原本p.1。枠1は棄権。";
+  const flip=run({kind:"walkover",evidence:flipEvidence,winner_side:"loser",preview:true});
   assert.equal(flip.after.winner.slot,2);
   assert.equal(flip.after.loser.slot,1);
   assert.equal(flip.holds.length,1);
   assert.match(run({kind:"walkover",winner_side:"loser",token:flip.token,attested:true}).error,/確認/);
-  const saved=run({kind:"walkover",winner_side:"loser",token:flip.token,attested:true,accept_holds:true});
+  const saved=run({kind:"walkover",evidence:flipEvidence,winner_side:"loser",token:flip.token,attested:true,accept_holds:true});
   assert.equal(saved.hold_count,1);
   assert.deepEqual([read().is_walkover,read().winner_id,read().loser_id],[1,players[1].id,players[0].id]);
 });
@@ -586,7 +590,7 @@ test("不戦勝の決勝も優勝者を確定し、照合完了を判定する",
   const event = "不戦勝決勝";
   store.seedRoster("test-cup", event, withIds(roster.slice(0, 2)));
   const added = store.addMatch("test-cup", event, {
-    winner_slot: 1, loser_slot: 2, round: "決勝", kind: "walkover", evidence: "原本p.1"
+    winner_slot: 1, loser_slot: 2, round: "決勝", kind: "walkover", evidence: "原本p.1。枠2は棄権。"
   }, "owner");
   assert.ok(added.id, added.error);
   assert.equal(added.ledger.summary.champion, 1);
@@ -1032,7 +1036,7 @@ test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の�
   store.seedRoster("test-cup",event,r,[
     candidate("決勝",1,2,clear),candidate("準決勝",1,3,clear),
     candidate("準決勝",4,2,"原本p.2。勝ち上がり線は枠4。試合・不戦は要確認。"),
-    candidate("1回戦",5,6),candidate("1回戦",7,8),
+    candidate("1回戦",5,6),candidate("1回戦",7,8,"原本p.2。枠8に取り消し線あり。"),
   ]);
   const pick=(candidate_no,winner_slot,kind="played")=>({candidate_no,winner_slot,kind});
   const batch=[pick(1,1),pick(2,1),pick(3,4),pick(4,5),pick(5,7,"walkover")];
@@ -1076,7 +1080,7 @@ test("原本の棄権枠を不戦勝として登録し、欠場記録や通常�
   ]);
   const pending={candidate_no:1,winner_slot:1,kind:"played"};
   const preview=batch=>store.addMatchBatch("test-cup",event,{batch:[batch],preview:true},"owner");
-  assert.match(preview(pending).hold[0].reason,/欠場/);
+  assert.match(preview(pending).hold[0].reason,/種別を確認/);
   const walkover={...pending,kind:"walkover"};
   const before=preview(walkover);
   assert.equal(before.add[0].loser_slot,2);
@@ -1092,10 +1096,35 @@ test("原本の棄権枠を不戦勝として登録し、欠場記録や通常�
   assert.equal(store.voidMatch("test-cup",event,match.id,"owner").slots[1].result,"欠場・取消");
 });
 
+test("通常勝か不戦勝かを確認するメモは、勝者が分かっても種別確認待ちにする",()=>{
+  const event="合成原本 未確定の種別";
+  const pendingSource="原本p.1 / 赤線の勝者は枠1。通常勝か不戦勝かを確認";
+  store.seedRoster("test-cup",event,linkedRoster(event,8),[
+    candidate("1回戦",1,2,pendingSource),
+    candidate("1回戦",3,4,"枠3が進出。枠4は棄権ではない。"),
+    candidate("1回戦",5,6,"勝者は枠5。不戦勝の可能性。"),
+    candidate("1回戦",7,8,"原本p.1。枠8に取り消し線あり。"),
+  ]);
+  const ledger=store.getLedger("test-cup",event);
+  assert.deepEqual(ledger.candidates.map(c=>[c.result_kind_pending,c.walkover_winner_slot,c.confirmed_winner_slot]),
+    [[true,null,null],[true,null,null],[true,null,null],[false,7,null]]);
+  assert.equal(ledger.candidates[0].source_winner_slot,1);
+  const row={candidate_no:1,winner_slot:1};
+  for (const kind of ["played","walkover"]) {
+    const rejected=store.addMatchBatch("test-cup",event,{batch:[{...row,kind}],preview:true},"owner");
+    assert.deepEqual(rejected.add,[]);
+    assert.match(rejected.hold[0].reason,/種別/);
+  }
+  const manual={...matchData("1回戦",1,2),candidate_no:1};
+  assert.match(store.addMatch("test-cup",event,{...manual,kind:"walkover",evidence:pendingSource},"owner").error,/棄権・不戦勝の記載/);
+  assert.match(store.addMatch("test-cup",event,{...manual,evidence:"",bracket_line:true,preview:true},"owner").error,/根拠/);
+  assert.ok(store.addMatch("test-cup",event,{...manual,evidence:"原本のゲームスコアで通常試合を確認。"},"owner").id);
+});
+
 test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {
   const event="原本線の直接入力", r=linkedRoster(event,6);
   const result=store.seedRoster("test-cup",event,r,[
-    candidate("決勝",1,2,"原本p.2。勝ち上がり線は枠1。ゲーム数または試合・不戦の別は原本で要確認。"),
+    candidate("決勝",1,2,"原本p.2。勝ち上がり線は枠1。"),
     candidate("準決勝",1,3,"原本p.2。勝ち上がり線は枠1。"),
     candidate("準決勝",2,4,"枠2が進出、枠4は取消線あり。"),
     candidate("準々決勝",2,5,"原本p.3。勝ち上がり線は枠2。勝者枠5。"),
@@ -1214,7 +1243,8 @@ test("別の候補、原本との矛盾、ID未照合、試合実施の疑義、
 
   const walk="不戦勝からは自動反映なし";
   store.seedRoster("test-cup",walk,linkedRoster(walk,3),[candidate("準決勝",1,3)]);
-  assert.deepEqual(store.addMatch("test-cup",walk,{...matchData("決勝",1,2,"walkover"),preview:true},"owner").advancement,[]);
+  const walkover={...matchData("決勝",1,2,"walkover"),evidence:"原本に枠2は棄権と記載",preview:true};
+  assert.deepEqual(store.addMatch("test-cup",walk,walkover,"owner").advancement,[]);
 });
 
 test("上位の対戦に出た両方の勝ち上がりを、ゲーム数の記録がなくても1回戦まで登録する", () => {
