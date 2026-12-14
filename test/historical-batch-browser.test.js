@@ -16,7 +16,7 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
   const base="/api/admin/historical-ledgers/"+tournament.id;
   const slots=Array.from({length:4},(_,i)=>({slot:i+1,name:"選手"+(i+1),team:"架空チーム",identity_pending:false}));
   const candidates=[
-    {candidate_no:1,round:"1回戦",slot_a:1,slot_b:2,source_winner_slot:1,advanced_slots:[],result_kind_pending:true},
+    {candidate_no:1,round:"1回戦",slot_a:2,slot_b:1,source_winner_slot:1,advanced_slots:[],result_kind_pending:true},
     {candidate_no:2,round:"1回戦",slot_a:3,slot_b:4,walkover_winner_slot:3,advanced_slots:[]},
   ];
   const recheck=[{id:"old",round:"1回戦",review_state:"recheck",winner_name:"選手5",loser_name:"選手6",identity_editable:true}];
@@ -54,6 +54,9 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
     assert.equal(await page.getByText("確認待ちの枠",{exact:true}).count(),0);
     assert.equal(await page.locator("#batchFilter option[value=recheck]").count(),0);
     const first=page.locator("[data-candidate='1']"), second=page.locator("[data-candidate='2']");
+    assert.match(await first.locator(".hb-choice").first().innerText(),/選手1/);
+    assert.match(await second.locator(".hb-choice").first().innerText(),/選手3/);
+    assert.equal(await first.locator('[aria-pressed="true"]').count(),0);
     await first.getByRole("button",{name:/選手1、枠1/}).click();
     await second.getByRole("button",{name:/選手4、枠4/}).click();
     assert.equal(await page.locator("#singleEntry").isVisible(),false);

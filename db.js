@@ -11696,12 +11696,13 @@ function suggestTeams(q, limit) {
   return pre.concat(inc).slice(0, Math.max(1, Math.min(10, parseInt(limit) || 8))).map(t => t.name);
 }
 // team は「並べ替え」にだけ使う(絞り込みはしない)=別のチームで出場する人も選べる。
-function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireNumber = false } = {}) {
+function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireNumber = false, historical } = {}) {
   const raw = String(q == null ? "" : q).replace(/[\s　]+/g, "");
   if ([...raw].length < SUGGEST_MIN_CHARS) return [];
   const nk = _playerNameKey(raw), fk = _normFuri(raw), tk = normalizeTeam(team);
   const hits = [];
   // 過去戦績の照合では、新規登録・統合直後の現在の番号だけを候補にする。
+  const rank=historical && historicalTeamMatcher(historical.tid,historical.event,team);
   const players = requireNumber ? suggestPlayerRows().filter(p=>/^\d{6}$/.test(p.player_no)).map(suggestPlayerRow) : _suggestSource().players;
   for (const p of players) {
     const byName = p.nameKey.startsWith(nk), byFuri = !!fk && p.furiKey.startsWith(fk);
@@ -11709,7 +11710,7 @@ function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireN
     if (exactName ? p.nameKey !== nk : (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri))) continue;
     // 同名・同所属でも別IDなら候補を残す。ここでまとめると本人が選び分けられない。
     hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, exact: p.nameKey === nk,
-      teamHit: tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
+      teamHit: rank ? rank({id:p.player_id,name:p.name,team:p.team})?.rank || 0 : tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
   }
   hits.sort((a, b) => (b.exact - a.exact) || (b.teamHit - a.teamHit) || (b.n - a.n) || a.furigana.localeCompare(b.furigana, "ja"));
   return hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5))).map(h => {
@@ -13718,7 +13719,7 @@ function _declaredPersons(ent, type) {
   return [{ name: String(ent.name || "").trim(), furi: String(ent.furigana || ""), first_time: _firstTimeOf(ex) }];
 }
 function _loadPlayerMatchPool() {
-  const rows = sqlite.prepare(`SELECT id, name, furigana, team, branch, player_no, name_aliases
+  const rows = sqlite.prepare(`SELECT id, name, furigana, team, branch, player_no, name_aliases, gender
     FROM players WHERE merged_into IS NULL`).all();
   const byKey = new Map(), byFuri = new Map();
   const push = (m, k, r) => { if (!k) return; const l = m.get(k) || []; if (!l.includes(r)) l.push(r); m.set(k, l); };
@@ -13768,20 +13769,48 @@ function matchPersonToPlayers(person, pool) {
   if (first === "yes") return { status: "new", first_time: first, reason: "初出場(登録なし)", candidates: [] };
   return { status: "review", first_time: first, reason: first === "no" ? "出場歴ありと回答・登録が見つからない" : "登録が見つからない", candidates: [] };
 }
+const historicalAffiliation = require("./lib/historical-affiliation");
+function historicalTeamMatcher(tid,event,team) {
+  if (!tid || !historicalAffiliation.teamKey(team)) return ()=>null;
+  const t=sqlite.prepare("SELECT date,name FROM tournaments WHERE id=?").get(tid);
+  if (!t?.date) return ()=>null;
+  const rows=sqlite.prepare("SELECT team,start_date,end_date FROM affiliations WHERE player_id=?");
+  const others=historicalAffiliation.rosterEvidence(sqlite.prepare(`SELECT event,name,team,player_id,
+    partner_name,partner_team,partner_player_id FROM historical_review_slots WHERE tournament_id=?
+    AND event<>? AND disposition<>'absent' AND (player_id IS NOT NULL OR partner_player_id IS NOT NULL)`).all(tid,event));
+  return p=>historicalAffiliation.affiliationMatch(p,team,t.date.slice(0,10),rows.all(p.id),event,t.name,others.get(p.id));
+}
 function historicalIdentityCandidates(slot) {
   const pool = _loadPlayerMatchPool();
   const active = new Map(pool.rows.map(p=>[p.id,p]));
   const merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all();
   const successors = new Map(merged.map(p=>[p.id,p.merged_into]));
-  const lookup = name => {
+  const lookup = (name,team) => {
     const key = _playerNameKey(name);
     if (!key) return [];
-    const result=(matchPersonToPlayers({name},pool).candidates || [])
-      .filter(p=>/^\d{6}$/.test(p.player_no))
-      .map(({player_no,name,team}) => ({
-        number:player_no,name,team,reason:_playerNameKey(name)===key ? "氏名一致" :
-          pool.byKey.get(key)?.some(p=>p.player_no===player_no) ? "別名一致" : "氏名が1字違い"
-      }));
+    // 同名候補を8件に切る前に全員の当時所属を照合する。
+    const matches=historicalTeamMatcher(slot.tournament_id,slot.event,team);
+    const exact=pool.byKey.get(key) || [];
+    const same=exact.map(p=>({p,hit:matches(p)}))
+      .sort((a,b)=>(b.hit?.rank||0)-(a.hit?.rank||0));
+    const unique=same.filter(c=>c.hit).length===1 && !merged.some(old=>_playerNameKey(old.name)===key);
+    const result=[];
+    for(const {p,hit} of same) {
+      if(!/^\d{6}$/.test(p.player_no)) continue;
+      const row={number:p.player_no,name:p.name,team:p.team || "",reason:_playerNameKey(p.name)===key?"氏名一致":"別名一致"};
+      if(hit) {
+        row.reason+="・"+(hit.rank===3?"同じ大会の別種目の所属":hit.rank===2?"大会当日の所属":"原本とDBの所属")+"一致　"+hit.team;
+        if(unique && (same.length===1 || hit.rank===2) && hit.eligible &&
+            historicalAffiliation.fullNameMatch(name,p.name)) row.preferred=true;
+      }
+      result.push(row);
+    }
+    if(result.length<8) {
+      for(const c of matchPersonToPlayers({name},pool).candidates || []) {
+        if(/^\d{6}$/.test(c.player_no) && !result.some(r=>r.number===c.player_no))
+          result.push({number:c.player_no,name:c.name,team:c.team,reason:"氏名が1字違い"});
+      }
+    }
     for (const old of merged) {
       if (_playerNameKey(old.name)!==key) continue;
       let id=old.merged_into;
@@ -13789,12 +13818,17 @@ function historicalIdentityCandidates(slot) {
       while (successors.has(id) && !seen.has(id)) { seen.add(id); id=successors.get(id); }
       const p=active.get(id);
       if (p && /^\d{6}$/.test(p.player_no) && !result.some(c=>c.number===p.player_no)) {
-        result.unshift({number:p.player_no,name:p.name,team:p.team,reason:"旧台帳からの統合先"});
+        result.splice(same.length,0,{number:p.player_no,name:p.name,team:p.team,reason:"旧台帳からの統合先"});
       }
     }
     return result;
   };
-  return { first:lookup(slot.name), partner:slot.partner_name ? lookup(slot.partner_name) : [] };
+  const first=lookup(slot.name,slot.team), partner=slot.partner_name ? lookup(slot.partner_name,slot.partner_team) : [];
+  if(first[0]?.preferred && first[0].number===partner[0]?.number && partner[0].preferred) {
+    delete first[0].preferred;
+    delete partner[0].preferred;
+  }
+  return {first,partner};
 }
 let historicalReview;
 function updateHistoricalCurrentAffiliation(playerId, previousTeam, team) {
@@ -13828,7 +13862,8 @@ function historicalRegistrationProfile(rawName, team) {
 
 function historicalRegistrationOption(context,name,team,id,candidates) {
   const allowed = !id && !historicalRegistrationProfile(name,team).error;
-  const rows = [...candidates].sort((a,b)=>a.number.localeCompare(b.number));
+  // 候補の表示順や補助ラベルではなく、本人情報の変化で再確認する。
+  const rows = candidates.map(({number,name,team})=>({number,name,team})).sort((a,b)=>a.number.localeCompare(b.number));
   // 候補や原本が変わったら、別人として登録する前に確認をやり直す。
   const review = allowed && rows.length ? crypto.createHash("sha256").update(JSON.stringify(
     [...context,name,team,rows])).digest("hex") : "";
@@ -13837,6 +13872,12 @@ function historicalRegistrationOption(context,name,team,id,candidates) {
 
 function historicalSlotRegistrationOptions(slot) {
   const candidates = historicalIdentityCandidates(slot);
+  const occupied=sqlite.prepare(`SELECT 1 FROM historical_review_slots s JOIN players p
+    ON p.id=s.player_id OR p.id=s.partner_player_id
+    WHERE s.tournament_id=? AND s.event=? AND p.player_no=? LIMIT 1`);
+  for (const row of [...candidates.first,...candidates.partner]) {
+    if(row.preferred && occupied.get(slot.tournament_id,slot.event,row.number)) delete row.preferred;
+  }
   const registration = {};
   for (const [role,name,team,id] of [["first",slot.name,slot.team,slot.player_id],
     ["partner",slot.partner_name,slot.partner_team,slot.partner_player_id]]) {

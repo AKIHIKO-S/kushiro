@@ -331,7 +331,7 @@
       <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261214-linked-reentry"></script>
+  <script src="/admin/historical-batch.js?v=20261215-winner-first"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -524,14 +524,15 @@
     function selectCandidate(c) {
       setMode("match");candidate=c;
       $("candidateDecision").classList.remove("hidden");$("candidateWinner").required=true;
-      $("selectedCandidate").textContent="元の組み合わせ： "+[c.slot_a,c.slot_b].map(s=>names(slotByNumber(s))).join(" 対 ");
-      fillSelect($("candidateWinner"),ledger.slots.filter(s=>s.slot===c.slot_a||s.slot===c.slot_b),"勝者を選択");
       const advanced=c.advanced_slots || [];
       const sourceWinner=c.source_winner_slot;
-      const conflict=advanced.length===1 && sourceWinner && sourceWinner!==advanced[0];
+      const conflict=new Set([...advanced,sourceWinner,c.walkover_winner_slot].filter(Boolean)).size>1;
       const walkover=!!c.walkover_winner_slot;
-      $("candidateWinner").value=walkover ? String(c.walkover_winner_slot || "") :
-        advanced.length===2 || conflict ? "" : String(advanced[0] || sourceWinner || "");
+      const hint=conflict ? null : c.walkover_winner_slot || advanced[0] || sourceWinner;
+      const order=hint===c.slot_b ? [c.slot_b,c.slot_a] : [c.slot_a,c.slot_b];
+      $("selectedCandidate").textContent="組み合わせ： "+order.map(s=>names(slotByNumber(s))).join(" 対 ");
+      fillSelect($("candidateWinner"),order.map(slotByNumber).filter(Boolean),"勝者を選択");
+      $("candidateWinner").value=String(hint || "");
       $("advancedCandidate").classList.toggle("hidden",!advanced.length && !sourceWinner);
       $("advancedCandidate").textContent=advanced.length===2
         ? "両方に後の回戦の記録があります。原本を確認し、対戦相手を選び直してください。"
@@ -697,7 +698,7 @@
       const legend=document.createElement("legend"), hint=document.createElement("p");
       legend.textContent="選手DBに表示する現在の所属";
       hint.className="sub";
-      hint.textContent="過去の試合には大会当時の所属を表示します。";
+      hint.textContent="戦績には当時の所属を使用します。現在の所属も変更する場合のみ選び直してください。";
       container.append(legend,hint);
       for(const player of conflicts) {
         const label=document.createElement("label"), select=document.createElement("select");
@@ -707,6 +708,7 @@
         select.append(new Option("現在の所属を選ぶ",""),
           new Option(`選手DBの所属（${player.registered_team || "所属なし"}）`,"registered"),
           new Option(`大会資料の所属（${player.source_team}）`,"source"));
+        select.value="registered";
         label.append(select);
         container.append(label);
       }
@@ -794,6 +796,15 @@
             const choose=node("select");
             choose.setAttribute("aria-label",index?"相方の選手IDの候補":"選手IDの候補");
             fillIdentityChoices(choose,p.candidates,"候補から選ぶ");
+            const preferred=p.candidates.find(c=>c.preferred);
+            if(preferred && !p.number && (key.matchIdentity || key.bulkOnly || targetSide===side)) {
+              number.value=choose.value=preferred.number;
+              linkedPerson.textContent="原本の氏名・所属で自動選択（未保存）";
+            }
+            const clearSuggestion=()=>{
+              if(!p.number && preferred)linkedPerson.textContent="ID未照合";
+            };
+            number.oninput=()=>{if(number.value!==choose.value)choose.value="";clearSuggestion();};
             const change=Object.assign(node("input"),{type:"checkbox"});
             const create=Object.assign(node("input"),{type:"checkbox"});
             const createField=node("label","");createField.className="create-player";
@@ -822,6 +833,7 @@
             let searchTimer,searchVersion=0,composing=false;
             const lookup=()=>{
               const version=++searchVersion;clearTimeout(searchTimer);
+              clearSuggestion();
               if(choose.value && choose.value===number.value)number.value="";
               fillIdentityChoices(choose,[],"候補から選ぶ");selectField.hidden=true;
               if(search.disabled || composing || !search.value.trim())return;
@@ -851,10 +863,10 @@
               teamPick.hidden=!create.checked || sourceTeams.length<2;registerTeam.required=!teamPick.hidden;
             };
             allow();
-            choose.onchange=()=>{if(choose.value)number.value=choose.value;};
+            choose.onchange=()=>{clearSuggestion();number.value=choose.value;};
             change.onchange=()=>{if(!change.checked)number.value=p.number;choose.value="";allow();};
-            create.onchange=()=>{if(create.checked){number.value="";choose.value="";}allow();};
-            controls.append(name,node("p",p.team || "原本の所属なし"),linkedPerson,changeField,searchField,searchStatus,selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,teamField);
+            create.onchange=()=>{if(create.checked){clearSuggestion();number.value="";choose.value="";}allow();};
+            controls.append(name,node("p",(p.source_team ?? p.team) || "原本の所属なし"),linkedPerson,changeField,searchField,searchStatus,selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,teamField);
             if (p.bulk) {
               const bulk=Object.assign(node("button","大会内の同じ選手に反映"),{type:"button",className:"quiet bulk-action"});
               bulk.setAttribute("aria-label",`${p.name}のIDを大会内の同じ選手に反映`);
@@ -1105,6 +1117,11 @@
       $(role+"SearchStatus").textContent="";
     }
     function queueIdentitySearch(role) {
+      const selected=$(role+"Choices");
+      if(selected.value && selected.value===$(role+"Number").value) {
+        selected.value=$(role+"Number").value="";
+        message("","","identityMessage");
+      }
       resetIdentitySearch(role);
       const input=$(role+"Search"), query=input.value.trim(), slot=Number($("identitySlot").value);
       const state=identitySearchState[role], ticket={};
@@ -1184,6 +1201,11 @@
           input.readOnly=!!number;
           if(number)input.value=number;
           fillIdentityChoices(select,rows,caption);
+          const preferred=rows.find(c=>c.preferred);
+          if(preferred && !number && !keepDraft && !retryRole && !input.value &&
+              !$(role+"Search").value && !input.disabled) {
+            input.value=select.value=preferred.number;
+          }
           if((keepDraft || (retryRole && retryRole!==role)) && rows.some(r=>r.number===input.value))select.value=input.value;
           $(role+"ChoicesField").classList.toggle("hidden",!!number || !rows.length);
         };
@@ -1198,7 +1220,9 @@
           if(!option.allowed)$(create).checked=false;
         }
         syncIdentityNumbers();
-        if(!feedback)message(retryRole ? "候補が変わりました。候補を選ぶか、別人と確認できた場合は新規登録を選んでください。" : "","","identityMessage");
+        const autoSelected=["first","partner"].filter(role=>out[role].some(c=>c.preferred && c.number===$(role+"Choices").value));
+        if(!feedback && !retryRole && autoSelected.length)message(autoSelected.map(r=>r==="first"?"選手":"相方").join("・")+"のIDを原本の氏名・所属で自動選択しました。確認後に保存してください。","","identityMessage");
+        else if(!feedback)message(retryRole ? "候補が変わりました。候補を選ぶか、別人と確認できた場合は新規登録を選んでください。" : "","","identityMessage");
         if(retryRole)($(retryRole+"ChoicesField").classList.contains("hidden")?$(retryRole+"Number"):$(retryRole+"Choices")).focus();
       } catch(err) {if(turn===lookupVersion)message(feedback ? feedback+" 候補を更新できませんでした。"+err.message : err.message,"error","identityMessage");}
       finally {if(turn===lookupVersion)$("identitySubmit").disabled=false;}
@@ -1212,6 +1236,7 @@
     }
     $("identityForm").addEventListener("input",e=>{
       if(!$("identityAffiliations").contains(e.target))resetIdentityAffiliations();
+      if($("identityMessage").textContent.includes("自動選択"))message("","","identityMessage");
     });
     $("identitySlot").onchange=()=>{clearIdentityFields();updateIdentityFields();};
     $("replaceIdentity").onchange=()=>{

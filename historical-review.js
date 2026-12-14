@@ -1,5 +1,6 @@
 const Database = require("better-sqlite3");
 const crypto = require("crypto");
+const {teamKey:identityTeam,affiliationMatch,schoolName,rosterEvidence}=require("./lib/historical-affiliation");
 const {createHistoricalIdentityDisplay,hasHistoricalTeam} = require("./lib/historical-identity-display");
 
 const ROUNDS = new Map([
@@ -289,12 +290,11 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
   };
 
   const identityKey = value => String(value || "").replace(/[\s\u3000]+/gu,"");
-  const identityTeam = value => value && !/\/|／|^(?:不明|未定|個人|無所属)$/u.test(value) ? identityKey(value) : "";
   function affiliationConflict(selected, sourceTeam) {
     const source = String(sourceTeam || "").trim();
     if (!updateCurrentAffiliation || !selected || !hasHistoricalTeam(source) || !identityTeam(source) || source.length>120 ||
         identityTeam(source)===identityTeam(String(selected.team || "").trim())) return null;
-    return {number:selected.player_no,name:selected.name,registered_team:selected.team || "",source_team:source};
+    return {number:selected.player_no,name:selected.name,registered_team:selected.team || "",source_team:schoolName(source) || source};
   }
 
   function affiliationSelection(conflicts, data) {
@@ -327,7 +327,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       const index=winnerIndex===-1 ? -1 : i===0 ? winnerIndex : 1-winnerIndex;
       const raw=rolesOf(m,side);
       const source=hasRefs ? archiveEntry.get(m.tournament_id,m[`player${index+1}_entrant_id`]) :
-        slots.find(slot=>slot.event===m.event && sideMatchesSlot(m,side,slot));
+        originalSlot(slots.filter(slot=>slot.event===m.event),m,side);
       if (hasRefs && !source) return null;
       if (source) {
         const names=[source.name,source.partner_name || ""];
@@ -342,7 +342,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
         // 原本と再照合した試合のIDは、申込当時の参照IDより優先する。申込側は変更しない。
         const ids=[...new Set([original.id,m.historical_identity_corrected && active(original.id)?null:sourceId,positionId].filter(Boolean))];
         return {name:(j===0?source?.name:source?.partner_name) || original.name,
-          team:source ? (j===0 ? source.team : source.partner_team || (identityTeam(original.team) ? source.team : "")) : original.team,
+          team:source ? (j===0 ? source.team : source.partner_team || "") : original.team,
           id:ids[0] || null, conflicted:ids.length>1, rowId:original.id, position:j===0?index:-1};
       });
     });
@@ -360,7 +360,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
         return error("対象の選手と6桁の選手IDを確認してください");
       const slots=sql.prepare("SELECT * FROM historical_review_slots WHERE tournament_id=? ORDER BY event,slot").all(tid);
       const slotPerson=(s,i)=>i===0 ? {name:s.name,team:s.team,id:s.player_id} :
-        {name:s.partner_name,team:s.partner_team || s.team,id:s.partner_player_id};
+        {name:s.partner_name,team:s.partner_team,id:s.partner_player_id};
       const anchorSlot=!matchId && slots.find(s=>s.event===event && s.slot===Number(data.slot) &&
         s.disposition!=="absent" && !/団体|リーグ|総当たり/u.test(s.event));
       const anchorMatch=matchId && reviewMatch.get(matchId,tid,event);
@@ -368,9 +368,9 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       const name=identityKey(anchor?.name), team=identityTeam(anchor?.team);
       if (!name || !team) return error("原本で選手ごとの氏名・所属を確認できないため、一括照合できません");
       if (anchor.id && anchor.id!==selected.id) return error("照合済みの選手IDは変更できません");
-      const affiliation=sql.prepare(`SELECT team FROM affiliations WHERE player_id=? AND
-        (start_date IS NULL OR start_date='' OR start_date<=?) AND (end_date IS NULL OR end_date='' OR end_date>=?)`);
-      const belongs=p=>identityTeam(p.team)===team || affiliation.all(p.id,t.date,t.date).some(r=>identityTeam(r.team)===team);
+      const affiliation=sql.prepare("SELECT team,start_date,end_date FROM affiliations WHERE player_id=?");
+      const others=rosterEvidence(slots);
+      const belongs=p=>!!affiliationMatch(p,anchor.team,t.date?.slice(0,10),affiliation.all(p.id),event,t.name,others.get(p.id));
       if (!anchor.id && (identityKey(selected.name)!==name || !belongs(selected)))
         return error("氏名と当時の所属が選手DBと一致しません。元の枠で原本を確認して個別に照合してください");
       if (sql.prepare("SELECT id,name,team FROM players WHERE merged_into IS NULL AND id<>?").all(selected.id)
@@ -483,7 +483,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
         players:slotPeople(s,paired).map(withNumber)})) : [],
       current_slots:Object.fromEntries(sides.map(side=>[side,originalSlot(roster,m,side)?.slot ?? null])),
       sides:Object.fromEntries(sides.map(side=>[side,(editable?rolesOf(m,side):bulk[side])
-        .map((p,i)=>({...p,bulk:!!identityTeam(bulk?.[side]?.[i]?.team) && !!bulk[side][i].name}))
+        .map((p,i)=>({...p,source_team:bulk?.[side]?.[i]?.team ?? (paired ? "" : p.team),bulk:!!identityTeam(bulk?.[side]?.[i]?.team) && !!bulk[side][i].name}))
         .map(p=>{const person=withNumber(p);return {...person,matched_name:person.number?byNumber.get(person.number)?.name || "":""};})]))};
   }
 

@@ -32,7 +32,9 @@ test("部をまたぐ移動、合同編成と順位の引き継ぎ", () => {
 });
 test("申込時に団体別の希望・継続チームを保存し、7人目を拒否する",()=>{
   const cfg={name:"一般団体",type:"team",per_team:6,per_team_min:4,kushiro:true};
-  const t=db.createTournament({name:"くしろリーグ",entries_open:true,event_config:[cfg]});
+  // UTCの日付が日本時間の前日になる時間帯も、人数上限の検証まで進める。
+  const date=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  const t=db.createTournament({name:"くしろリーグ",date,entries_open:true,event_config:[cfg]});
   const entry={type:"team",event:"一般団体",team_name:"合成甲",members:["甲","乙","丙","丁","戊","己"],
     extra_json:{league:{previous:"合成Z",wish:"4",note:"交代"}}};
   const submit=()=>db.createTeamEntry(t.id,{team_name:"合成組",contact_name:"合成",contact_tel:"00000000000",

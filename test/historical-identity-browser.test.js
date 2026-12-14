@@ -117,7 +117,7 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
       return send({first,partner,matches:0});
     }
     if(url.pathname===base+"/identity-candidates") {
-      if(req.method()==="GET")return send({first:[],partner:[],first_number:"",partner_number:"",
+      if(req.method()==="GET")return send({first:url.searchParams.get("slot")==="1"?[{...first,preferred:true}]:[],partner:[],first_number:"",partner_number:"",
         registration:{first:{allowed:false},partner:{allowed:false}}});
       const data=req.postDataJSON();
       lookupCalls.push(data);
@@ -133,7 +133,11 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
   const slot=page.locator("#identitySlot"), search=page.getByRole("searchbox",{name:"選手を氏名・ふりがなで検索"});
   const results=page.getByLabel("選手の検索結果"), number=page.getByLabel("選手ID（6桁）",{exact:true});
   await slot.selectOption("1");
+  await page.locator("#identityMessage").getByText(/自動選択/).waitFor();
+  assert.equal(await number.inputValue(),first.number);
+  assert.equal(saves.length,0);
   await search.fill("遅");
+  assert.equal(await number.inputValue(),"");
   await page.waitForRequest(req=>req.method()==="POST" && req.postDataJSON()?.query==="遅");
   await slot.selectOption("2");
   assert.equal(await search.inputValue(),"");

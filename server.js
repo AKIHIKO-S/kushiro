@@ -2788,7 +2788,7 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
     const info=historicalReviewStore().getMatchReview(req.params.id,event,match_id);
     const person=info.sides?.[side]?.[index];
     if (!person) return res.status(404).json({error:"対戦者が見つかりません"});
-    const items=db.suggestPlayers(query,person.team,5,{requireNumber:true});
+    const items=db.suggestPlayers(query,person.source_team ?? person.team,5,{requireNumber:true,historical:{tid:req.params.id,event}});
     return res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
   }
   if (typeof event !== "string" || !event || event.length > 100 ||
@@ -2798,7 +2798,7 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
   const slot = historicalReviewStore().getIdentitySlot(req.params.id,event,number);
   if (!slot || (role === "partner" && !slot.partner_name)) return res.status(404).json({error:"出場枠が見つかりません"});
   const team = role === "partner" ? slot.partner_team : slot.team;
-  const items = db.suggestPlayers(query,team,5,{requireNumber:true});
+  const items = db.suggestPlayers(query,team,5,{requireNumber:true,historical:{tid:req.params.id,event}});
   res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
 });
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
@@ -2817,7 +2817,8 @@ app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner
   if (!result.error) {
     const registration=db.historicalPlayerRegistration();
     for (const [side,[p,partner]] of Object.entries(result.sides)) if (p) {
-      const candidates=db.historicalIdentityCandidates({name:p.name,partner_name:partner?.name});
+      const candidates=db.historicalIdentityCandidates({tournament_id:req.params.id,event,name:p.name,
+        team:p.source_team ?? p.team,partner_name:partner?.name,partner_team:partner?.source_team ?? partner?.team});
       p.candidates=candidates.first;
       if (partner) partner.candidates=candidates.partner;
       for(const [index,person] of [p,partner].entries()) if (person) {
@@ -2825,6 +2826,12 @@ app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner
         person.can_create=!result.bulk_only && result.review_state!=="recheck" && option.allowed;
         person.candidate_review=person.can_create ? option.review : "";
       }
+    }
+    // 同じ選手を両側に自動選択しない。手動照合は従来どおり可能。
+    const people=Object.values(result.sides).flat();
+    const numbers=people.map(p=>p.number || p.candidates.find(c=>c.preferred)?.number);
+    for(const p of people) for(const c of p.candidates) {
+      if(c.preferred && numbers.filter(n=>n===c.number).length>1) delete c.preferred;
     }
   }
   res.status(result.error?404:200).json(result);

@@ -74,7 +74,8 @@
     const suggested=c=>{
       if(c.walkover_winner_slot) {
         const slot=c.walkover_winner_slot;
-        if(imageHints.has(c.candidate_no) && imageHints.get(c.candidate_no)!==slot) return {text:"原本で棄権と不戦勝の選手を確認"};
+        if([...c.advanced_slots,c.source_winner_slot,imageHints.get(c.candidate_no)].some(n=>n && n!==slot))
+          return {text:"原本で棄権と不戦勝の選手を確認"};
         return {slot,text:"不戦勝候補"};
       }
       const fromSource=c.source_winner_slot || (c.advanced_slots.length===1?c.advanced_slots[0]:null);
@@ -200,7 +201,9 @@
       if(value) head.append(tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft"));
       else if(hint.slot) head.append(tag(c.walkover_winner_slot?"棄権の記録あり":"勝者候補あり","todo"));
       if(blocked.length) head.append(tag("ID未照合","hold"));
-      for(const slot of [c.slot_a,c.slot_b]){
+      // 原本や送信データの枠順は変えず、根拠のある候補だけを左に置く。
+      const order=hint.slot===c.slot_b ? [c.slot_b,c.slot_a] : [c.slot_a,c.slot_b];
+      for(const slot of order){
         const s=slots.get(slot), chosen=value?.winner_slot===slot;
         pair.append(choice({slot,name:names(s)||`枠${slot}`,team:teams(s),winner:chosen,kind:value?.kind,
           disabled:!!blocked.length || !!ledger.issues.length || sending,key:`${no}-${slot}`,
@@ -213,7 +216,7 @@
       if(c.source)source.title=c.source;
       foot.append(source);
       if(blocked.length) {
-        for(const slot of blocked)foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,()=>openIdentity(slot)));
+        for(const slot of order.filter(n=>blocked.includes(n)))foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,()=>openIdentity(slot)));
       } else if(!ledger.issues.length) {
         const winner=c.walkover_winner_slot && hint.slot===c.walkover_winner_slot ? hint.slot : null;
         if(winner && !value) {

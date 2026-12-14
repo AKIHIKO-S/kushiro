@@ -1480,3 +1480,71 @@ test("中学生の過去大会は学校の略称を正式名で表示し、原�
   assert.equal(ledger.slots[1].result,"敗戦確認済");
   assert.deepEqual(store.getLedger(general.id,event).slots.map(s=>s.display_team),["架空星見","架空海見中"]);
 });
+
+test("指定校の略称は完全一致だけで展開し、別の学校種・部分一致・所属期間外を除く",()=>{
+  const {schoolName,affiliationMatch}=require("../lib/historical-affiliation");
+  for(const stem of ["共栄","北","幣舞","景雲","富原","鳥取","茶内","桜が丘"]) {
+    for(const s of ["","中","中学","中学校"])assert.equal(schoolName(stem+s),stem+"中学校");
+  }
+  for(const [short,official] of Object.entries({江南:"江南高校",湖陵:"釧路湖陵高校",東:"釧路東高校",北陽:"北陽高校",明輝:"釧路明輝高校"})) {
+    for(const s of ["","高","高校","高等学校"])assert.equal(schoolName(short+s),official);
+    assert.equal(schoolName("釧路"+short+"高校"),official);
+  }
+  assert.equal(schoolName("北見"),"");
+  assert.equal(schoolName("北クラブ"),"");
+  assert.equal(schoolName("標茶"),"");
+  assert.equal(schoolName("標茶","中学生"),"標茶中学校");
+  const day="2025-04-01",person={team:"釧路東高校"};
+  assert.equal(affiliationMatch(person,"東",day,[],"中学生"),null);
+  assert.equal(affiliationMatch(person,"東",day,[{team:"釧路東高校",end_date:day}]),null);
+  assert.equal(affiliationMatch(person,"東",day,[{team:"釧路東高校",start_date:"2025-04-02"}]),null);
+  assert.equal(affiliationMatch(person,"東",day,[{team:"釧路東高校",start_date:day}]).rank,2);
+  assert.equal(affiliationMatch({team:"北"},"北",day,[]).eligible,false);
+  assert.equal(affiliationMatch({team:"北中学校",gender:"male"},"北",day,[],"女子単").eligible,false);
+});
+
+test("大会日の所属を同名候補の上位に出し、候補8件外・相方・同姓同名・現所属を保護する",()=>{
+  const tid=db.createTournament({name:"照合合成大会",date:"2024-11-04"}).id;
+  const event="女子ダブルス", name="照合例 甲";
+  for(let i=0;i<9;i++)db.createPlayer({gender:"female",name,team:"合成団体"+i});
+  const a=db.createPlayer({gender:"female",name,team:"現在クラブ"});
+  db.addAffiliation(a.id,{team:"釧路江南高校",start_date:"2023-04-01",end_date:"2025-04-01"});
+  const mate=db.createPlayer({gender:"female",name:"照合例 乙",team:"釧路明輝高校"});
+  const roster=[{slot:1,name,team:"江南",partner_name:mate.name,partner_team:"明輝"},
+    {slot:2,name:"相手選手甲",team:"合成団体",partner_name:"相手選手乙",partner_team:"合成団体"}];
+  assert.ok(!store.seedRoster(tid,event,roster).error);
+  const options=()=>db.historicalSlotRegistrationOptions(store.getIdentitySlot(tid,event,1));
+  const initial=options();
+  assert.equal(initial.first[0].number,a.player_no);
+  assert.equal(initial.first[0].preferred,true);
+  assert.equal(initial.partner[0].preferred,true);
+  assert.equal(db.suggestPlayers(name,"江南",5,{requireNumber:true,historical:{tid,event}})[0].player_no,a.player_no);
+  assert.equal(store.getIdentitySlot(tid,event,1).player_id,null);
+  const duplicate=db.createPlayer({gender:"female",name,team:"江南高校"});
+  assert.ok(!options().first.some(x=>x.preferred));
+  const saved=store.setIdentity(tid,event,{slot:1,number:a.player_no,partner_number:mate.player_no},"test");
+  assert.equal(saved.slots[0].display_team,"江南高校 / 釧路明輝高校");
+  assert.equal(saved.slots[0].team,"江南");
+  assert.equal(db.getPlayer(a.id).team,"現在クラブ");
+  assert.notEqual(duplicate.id,a.id);
+});
+
+test("同じ大会の別種目で照合した当時所属を参照し、略称でも一括照合する。相方の所属は借りない",()=>{
+  const tid=db.createTournament({name:"架空の所属照合",date:"2023-04-10"}).id;
+  const person=db.createPlayer({name:"照合 架空丙",team:"現在の所属"});
+  const event="男子シングルス", doubles="男子ダブルス";
+  assert.ok(!store.seedRoster(tid,event,[{slot:1,name:person.name,team:"湖陵"},{slot:2,name:"対戦者例",team:"別所属"}]).error);
+  const options=()=>db.historicalSlotRegistrationOptions(store.getIdentitySlot(tid,event,1));
+  assert.ok(!options().first.some(c=>c.preferred));
+  assert.ok(!store.seedRoster(tid,doubles,[
+    {slot:1,name:"別選手甲",team:"北陽",partner_name:person.name,partner_team:"釧路湖陵高校",partner_player_id:person.id},
+    {slot:2,name:"別選手乙",team:"湖陵",partner_name:person.name,partner_team:""}
+  ]).error);
+  assert.equal(options().first[0].preferred,true);
+  assert.match(options().first[0].reason,/別種目/);
+  const preview=(evt,slot,index)=>store.bulkIdentity(tid,evt,null,{slot,bulk_identity:{index,number:person.player_no},preview:true},"test");
+  assert.equal(preview(event,1,0).slots,1);
+  assert.match(preview(doubles,2,1).error,/所属/);
+  assert.equal(db.getPlayer(person.id).team,"現在の所属");
+  assert.equal(store.getIdentitySlot(tid,event,1).player_id,null);
+});
