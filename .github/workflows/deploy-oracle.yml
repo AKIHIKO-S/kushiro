@@ -20,11 +20,19 @@ permissions:
 on:
   push:
     branches: [main]
-  workflow_dispatch:   # 手動実行も可能
+  workflow_dispatch:
+    inputs:
+      release_bump:
+        description: "表示バージョンの更新区分"
+        type: choice
+        default: minor
+        options:
+          - minor
+          - major
 
 concurrency:
   group: oracle-deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   # Node.js 20 廃止対応 (2026/6/2 以降) — 強制的に Node 24 を使用
@@ -57,6 +65,7 @@ jobs:
         run: npm test
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -64,11 +73,15 @@ jobs:
       # checkout は実際には不要 (deploy は SSH で実行)。スキップして高速化。
       - name: SSH and deploy
         uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          RELEASE_BUMP: ${{ inputs.release_bump || 'minor' }}
         with:
           host: ${{ secrets.ORACLE_HOST }}
           username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
           key: ${{ secrets.ORACLE_SSH_KEY }}
           port: 22
+          envs: DEPLOY_SHA,RELEASE_BUMP
           script_stop: true
           script: |
             set -e
@@ -76,13 +89,17 @@ jobs:
             # 実行ユーザーを切り替えても、バックアップの世代管理が元の場所に戻れるようにする。
             cd /opt/ktta
 
-            # 最新コード取得 (ktta ユーザーとして実行)
+            # この実行でテストを通過した main のコミットを配備する。
             # ※ --depth 1 は既存フルクローンを遡及的に shallow 化し、ロールバック(reset --hard <旧SHA>)を
             #   壊すため使わない。完全履歴を保つ。
             sudo -u ktta git -C /opt/ktta fetch origin main
+            if [ "$DEPLOY_SHA" != "$(sudo -u ktta git -C /opt/ktta rev-parse origin/main)" ]; then
+              echo "main が更新されたため、この実行では本番を更新しません。"
+              exit 0
+            fi
             # ロールバック用に「直前(=現在稼働)のSHA」を退避してから更新する。
             sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
-            sudo -u ktta git -C /opt/ktta reset --hard origin/main
+            sudo -u ktta git -C /opt/ktta reset --hard "$DEPLOY_SHA"
 
             # 復元可能な大会DBの控えを作れなければ、依存更新と再起動には進まない。
             sudo -u ktta bash /opt/ktta/deploy/backup.sh
@@ -102,6 +119,8 @@ jobs:
               sudo systemctl restart ktta-spectator-trial
               curl --retry 30 --retry-connrefused --retry-delay 1 --max-time 10 -fsS http://127.0.0.1:3101/api/health
             fi
+            # 番号は全ヘルスチェックが通過してから確定する。単独の再起動では変更しない。
+            sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
             echo ""
 
             echo "=== デプロイ完了 ==="

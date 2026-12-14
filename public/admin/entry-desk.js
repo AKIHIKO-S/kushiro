@@ -120,7 +120,8 @@
           h("img", { class: "ed-top__platform-logo", src: "/shared/ktta-logo.svg", width: "144", height: "36", alt: "KTTA Platform" }),
           h("span", { class: "ed-top__platform-compact" },
             h("img", { src: "/shared/ktta-mark.svg", width: "18", height: "18", alt: "" }),
-            h("span", {}, "KTTA", h("br", {}), "Platform")))),
+            h("span", {}, "KTTA", h("br", {}), "Platform")),
+          h("small", { class: "ktta-release" }, doc.querySelector?.('meta[name="ktta-release-version"]')?.content || ""))),
       h("span", { class: "ed-top__sub" }, isFull() ? "大会運営(ベータ版)" : "申込の受付"),
       (app().buildBell ? app().buildBell() : null),   // 通知の鈴(新しい申込・変更の数)
       (app().buildModeSwitch ? (() => { const sw = app().buildModeSwitch(); return sw && sw.hidden ? null : sw; })() : null),   // 申込集計 / 大会運営(ベータ版) の切替

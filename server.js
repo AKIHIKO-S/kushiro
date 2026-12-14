@@ -50,6 +50,7 @@ const entryWorkbook = require("./lib/entry-workbook");
 const importQuality = require("./tools/import_quality");   // 取込プレビューの品質警告(notices)を全経路へ後付け
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
 const entryForm = require("./entry_form");
+const { releaseVersionLabel } = require("./lib/release-version");
 const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
@@ -6224,11 +6225,13 @@ const ASSET_VER = Date.now().toString(36);
 function _serveVersionedHtml(file, cacheControl = "no-cache") {
   const shell = shellName(file);
   return (req, res) => {
+    const release = releaseVersionLabel();
     fs.readFile(file, "utf8", (err, html) => {
       if (err) return res.status(404).type("html").send("<h1>not found</h1>");
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
-      const out = html.replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+      const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);
@@ -6237,6 +6240,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
   };
 }
 app.get(["/admin", "/admin/", "/admin/index.html"], _serveVersionedHtml(path.join(publicDir, "admin", "index.html")));
+app.get("/admin/historical-results.html", _serveVersionedHtml(path.join(publicDir, "admin", "historical-results.html")));
 app.get(["/viewer", "/viewer/", "/viewer/index.html"], _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));
 app.get(["/viewer/live", "/viewer/live/", "/viewer/live/index.html"], _serveVersionedHtml(path.join(publicDir, "viewer", "live", "index.html")));
 app.get(["/ref", "/ref/", "/ref/index.html"], _serveVersionedHtml(path.join(publicDir, "ref", "index.html"))); // 審判結果入力 (限定トークン)
@@ -6268,6 +6272,7 @@ for (const docName of ["OPERATIONS.md", "UPDATE_WORKFLOW.md",
 // 申込集計モードの公開の入口。受付中の大会だけを案内する。大会運営モードでは閲覧画面があるのでそちらへ。
 app.get("/entry", (req, res) => {
   if (currentAppMode() !== "entry") return res.redirect(302, "/viewer");
+  res.setHeader("Cache-Control", "no-cache");
   res.type("html").send(entryForm.buildEntryLandingHTML(db.getOpenTournaments()));
 });
 

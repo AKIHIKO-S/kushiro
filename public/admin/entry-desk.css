@@ -44,7 +44,8 @@ html.desk-on #entryDesk { display: block; }
 .ed-top__logo { width: 40px; height: 40px; object-fit: contain; flex: none; }
 .ed-top__org { display: grid; gap: 2px; font-weight: 700; font-size: 19px; line-height: 1.05; color: var(--st-navy); white-space: nowrap; }
 .ed-top__org small { font-family: var(--st-num); font-size: 10px; font-weight: 700; line-height: 1.1; letter-spacing: 0; }
-.ed-top__platform { flex: none; display: flex; align-items: center; padding-inline-start: 8px; border-inline-start: 1px solid var(--st-line); }
+.ed-top__platform { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-inline-start: 8px; border-inline-start: 1px solid var(--st-line); }
+.ed-top__platform .ktta-release { color: var(--st-mute); font: 700 11px/1.1 var(--st-num); font-variant-numeric: tabular-nums; }
 .ed-top__platform-logo { display: block; width: 144px; height: 36px; }
 .ed-top__platform-compact { display: none; align-items: center; gap: 4px; color: var(--st-navy); font: 700 11px/1.1 system-ui, sans-serif; letter-spacing: 0; }
 .ed-top__platform-compact img { flex: none; }
