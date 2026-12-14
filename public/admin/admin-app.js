@@ -9042,8 +9042,14 @@ const O = {
  const main = document.getElementById("opMain");
  if (!main) { console.error("[Operations] opMain element not found"); return; }
  if (!O.state) return;
+ const progressOpen = main.querySelector(".op-event-details")?.open;
+ const priorBoard = TT.courtBoard.capture(main);
  clear(main);
- if (A.entryOnly) { O._renderAssignOnly(main); return; }   // 申込集計モード: 台の割り当てだけ
+ if (A.entryOnly) {
+   O._renderAssignOnly(main);
+   TT.courtBoard.restore(main, priorBoard);
+   return;
+ }
 
  // ── サマリ (色付きステータスカード) ──
  const events = Object.keys(O.state.event_stats);
@@ -9089,7 +9095,8 @@ const O = {
          isDone ? h("span", { className: "ev-done-tag" }, "完了") : `${done} / ${total}`),
        h("span", { className: "ev-bar" }, h("span", { style: { width: epct + "%" } }))));
    });
-   progTop.appendChild(progList);
+   progTop.appendChild(h("details", { className: "op-event-details", open: progressOpen || null },
+     h("summary", {}, "種目別進捗 (" + events.length + ")"), progList));
  }
  main.appendChild(progTop);
 
@@ -9102,37 +9109,20 @@ const O = {
    { key: "all", scls: "s-total", numCls: "", label: "総試合", num: O.state.total_matches },
  ];
  if (!O.activeOpTab) { const fn = opTabDefs.find(t => t.num > 0); O.activeOpTab = fn ? fn.key : "ongoing"; }
- const opSummary = h("div", { className: "op-summary tabs" });
- opTabDefs.forEach(t => opSummary.appendChild(h("div", {
+ const opSummary = h("div", { className: "op-summary tabs", role: "group", "aria-label": "試合の状態" });
+ opTabDefs.forEach(t => opSummary.appendChild(h("button", {
    className: "op-stat " + t.scls + (O.activeOpTab === t.key ? " active" : ""),
-   role: "tab", "aria-selected": O.activeOpTab === t.key ? "true" : "false",
+   type: "button", "aria-pressed": String(O.activeOpTab === t.key), "data-status": t.key,
    onClick: () => O.setOpTab(t.key),
  },
    h("div", { className: "op-stat-num " + t.numCls }, String(t.num)),
    h("div", { className: "op-stat-label" }, t.label))));
- main.appendChild(opSummary);
-
- // 「次にやること」バナー(破壊的レビュー案3): KPIタイルの数字を見るだけでなく、
- // 視線の起点になる1行を置く。呼べる対戦が無ければ表示しない。
- if (O.state.callable.length > 0 && O.activeOpTab !== "callable") {
-   main.appendChild(h("div", { className: "op-next-banner" },
-     h("span", {}, "呼べる対戦が" + O.state.callable.length + "件あります"),
-     h("button", { className: "btn btn-sm", style: { background: "var(--state-callable)", color: "#fff" },
-       onClick: () => O.setOpTab("callable") }, "呼べる対戦を見る")));
- }
-
- // (種目別進捗は上の「大会全体の進捗」カードに統合済み #移動)
 
  // ── 運用バー (常時表示: 種目フィルタ + 敗者審判ルール) ──
  main.appendChild(h("div", { className: "flex gap-2 mb-2 flex-wrap op-actions",
    style: { alignItems: "center" } },
- // 手動更新 (#238): 自動更新(2秒)を待たず即座に最新化。スマホは下方向スワイプでも更新可。
- h("button", { className: "btn btn-sm", id: "opRefreshBtn",
-   style: { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)", fontWeight: 700 },
-   title: "最新の進行状況に手動で更新します（スマホは画面を下に引いても更新）",
-   onClick: () => O.manualRefresh() }, "↻ 更新"),
  events.length ? h("select", {
- className: "input input-sm", style: { width: "180px" },
+ className: "input input-sm", "aria-label": "種目", style: { width: "180px" },
  onChange: (e) => { O.selectedEvent = e.target.value; O.render(); }
  },
  h("option", { value: "" }, "全種目を表示"),
@@ -9178,7 +9168,7 @@ const O = {
  h("button", { className: "btn btn-sm", onClick: () => O.openVisualBracket() }, "トーナメント表"),
  h("button", { className: "btn btn-sm", onClick: () => O.openBracketGen() }, "トーナメント生成"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openLayoutSettings() },
- `コートレイアウト (${O.state.tournament.court_rows}×${O.state.tournament.court_cols}=${O.state.tournament.court_rows * O.state.tournament.court_cols}コート)`),
+ `コートレイアウト (${O.state.tables.length}コート)`),
  h("div", { className: "op-tools-adv" }, "記録・公開"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openOpLog() }, "操作ログ"),
  h("a", { href: `/viewer/#tournament/${O.tournamentId}`, target: "_blank",
@@ -9196,14 +9186,31 @@ const O = {
  ));
 
  // ── コート配置図 (運用の中心) ──
- main.appendChild(O.renderCourtGrid());
+ const { board, map, list } = O.renderCourtGrid();
+ main.appendChild(board);
+ list.appendChild(opSummary);
+ if (O.state.callable.length && O.activeOpTab !== "callable") {
+   const calls = h("div", { className: "cb-calls" },
+     h("div", { className: "cb-map-title" }, h("h2", {}, "コールOKの対戦"),
+       h("button", { type: "button", onClick: () => {
+         O.setOpTab("callable");
+         document.querySelector('#opMain [data-status="callable"]')?.focus();
+       } }, "呼べる対戦を見る (" + O.state.callable.length + ")")));
+   O.state.callable.filter(m => !m.blocks?.length && (!O.selectedEvent || O.selectedEvent === m.event))
+     .slice(0, 3).forEach(m => calls.appendChild(h("button", { type: "button", className: "cb-call",
+       onClick: () => O.openCallFlow({ match: m }) },
+       h("span", {}, [m.event, m.round].filter(Boolean).join(" ")),
+       h("strong", {}, m.player1_name + " 対 " + m.player2_name),
+       h("b", {}, "コートを選ぶ"))));
+   map.appendChild(calls);
+ }
 
  // ── 進行状態タブの内容 (サマリのタブで選択した状態の試合のみ表示) ──
  // 進行中/呼べる/終了 は従来どおり操作可。待機/総試合 は一覧(遅延取得)。審判プール・ベスト8は常時表示。
  // 破壊的レビュー案3: 「今やること」をコート配置の直後に置き、トーナメント表(準備・確認用)は
  // その後段に回して主導線を明確にする。
  const opContent = h("div", { id: "opTabContent" });
- main.appendChild(opContent);
+ list.appendChild(opContent);
 
  // ── トーナメント表 (対戦の追加/削除・準備確認用) #194: 「今やること」の後段に配置 ──
  try { main.appendChild(O._getOpBracketPanel()); }
@@ -9321,36 +9328,19 @@ const O = {
  ),
  );
  O.state.recent_finished.slice(0, 50).forEach(m => {
- recentCard.appendChild(h("div", { className: "match-list-item",
-   style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
- h("div", { style: { flex: 1, minWidth: "200px" } },
- h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap" } },
- h("span", { className: "round-badge" }, `${m.event} ${m.round}`),
- m.match_label ? h("span", { className: "text-xs text-sub mono" }, m.match_label) : null,
- h("span", { className: "font-bold", style: { color: "var(--warn)" } },
- `${m.winner_name}`),
- h("span", { className: "font-bold" }, TT.fmtScore(m.winner_sets, m.loser_sets)),
- h("span", { className: "text-sub" }, `${m.loser_name || "BYE"}`),
- m.duration_sec ? h("span", { className: "dur-badge", title: "呼出→結果入力 の所要時間" },
-   "所要 " + TT.fmtDuration(m.duration_sec)) : null,
- m.result_source === "referee" ? h("span", {
-   style: { fontSize: "11px", fontWeight: 700, color: "#0369a1",
-     background: "#e0f2fe", border: "1px solid #7dd3fc", borderRadius: "6px", padding: "1px 7px" },
-   title: "審判が報告し本部が承認した結果です" }, "審判報告") : null,
- ),
- ),
- // 修正ボタン群
- h("div", { className: "flex gap-1", style: { flexShrink: 0 } },
- h("button", { className: "btn btn-sm btn-ghost",
-   style: { padding: "3px 8px", fontSize: "11px" },
-   onClick: () => O.openCorrectResult(m) }, "結果修正"),
- h("button", { className: "btn btn-sm",
-   style: { padding: "3px 8px", fontSize: "11px",
-     background: "#dc2626", color: "#fff" },
-   title: "勝者と敗者を反転",
-   onClick: () => O.swapWinner(m) }, "反転 勝敗反転"),
- ),
- ));
+ recentCard.appendChild(h("div", { className: "match-list-item" },
+   h("div", { className: "cb-result-head" },
+     h("span", { className: "round-badge" }, [m.event, m.round].filter(Boolean).join(" ")),
+     m.match_label ? h("span", { className: "text-xs text-sub mono" }, m.match_label) : null,
+     m.result_source === "referee" ? h("span", { title: "審判が報告し本部が承認した結果です" }, "審判報告") : null,
+     TT.courtBoard.duration(m)),
+   h("div", { className: "cb-row-player" }, h("strong", {}, m.winner_name || "要確認"),
+     h("span", {}, m.is_walkover ? "不戦勝" : m.winner_slot ? TT.fmtScore(m.winner_sets, m.loser_sets, { winSymbol: "勝者のみ" }) : "結果要確認")),
+   h("div", { className: "text-sub" }, m.loser_name || "BYE"),
+   h("div", { className: "cb-result-action" },
+     h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openCorrectResult(m) }, "結果修正"),
+     h("button", { className: "btn btn-sm btn-ghost cb-swap", title: "勝者と敗者を反転",
+       onClick: () => O.swapWinner(m) }, "勝敗反転"))));
  });
  opContent.appendChild(recentCard);
  } else if (_opTab === "done") opContent.appendChild(O._opEmpty("終了した試合はまだありません。"));
@@ -9375,6 +9365,7 @@ const O = {
    b8card.appendChild(grid);
    main.appendChild(b8card);
  }
+ TT.courtBoard.restore(main, priorBoard);
  },
 
  // 進行状態タブ切替 (再取得せず O.state から再描画。待機/総試合は _fillOpBrowse 内で遅延取得)
@@ -9470,7 +9461,7 @@ const O = {
  return h("div", { className: "match-list-item", style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
    h("span", { className: "round-badge" }, [m.event, m.round].filter(Boolean).join(" ")),
    m.match_label ? h("span", { className: "text-xs text-sub mono" }, m.match_label) : null,
-   O._opStatusChip(m), mid);
+   O._opStatusChip(m), mid, TT.courtBoard.elapsed(m), TT.courtBoard.duration(m));
  },
 
  // 埋め込みトーナメント表パネルを取得 (4秒ポーリングでのちらつき防止のためキャッシュ)
@@ -9941,107 +9932,19 @@ const O = {
  openModal(`結果修正: ${m.event} ${m.round} (${m.match_label || m.match_no})`, body, foot);
  },
 
- // ── コートレイアウト描画 ──
+ // 配置図と一覧で承認待ち・団体戦・台割専用の分岐を揃える。
  renderCourtGrid() {
- const { court_rows, court_cols, hq_position } = O.state.tournament;
- const wrap = h("div", { className: "court-wrap" });
- const grid = h("div", { className: "court-grid" });
- // minmax(0,1fr): 列数に応じてセルが縮み、コンテナ幅に必ず収まる(横スクロール不要・左寄せ)
- grid.style.gridTemplateColumns = `repeat(${court_cols}, minmax(0, 1fr))`;
-
- O.state.tables.forEach((t, i) => {
- const m = t.match;
- // 呼出2回以上で未着の可能性 → warn 表示
- const cc = m ? Math.max(parseInt(m.call_count_p1) || 0, parseInt(m.call_count_p2) || 0) : 0;
- const awaiting = !!(m && m.pending);  // 審判が報告し本部承認待ち #223
- const cls = m ? (awaiting ? "approval" : (cc >= 2 ? "warn" : "active")) : "empty";
- const cell = h("div", {
- className: "court-cell " + cls + (t.is_extra ? " extra" : ""),
- onClick: () => {
- if (A.entryOnly) { if (m) O.openAssignedActions(m); else O.openCallFlow({ table: t.table_no }); }
- else if (awaiting) O.openApproveResult(m);
- else if (m) O.openMatchActions(m);
- else O.openCallFlow({ table: t.table_no });
- },
- title: awaiting
-   ? "審判が結果を報告しました。クリックで内容を確認して承認"
-   : (m
-   ? (t.is_extra ? "団体戦追加コート - クリックで結果入力"
-                 : "クリックで結果入力" + (cc >= 2 ? " (呼出" + cc + "回・未着の可能性)" : ""))
-   : "クリックでコールOKの対戦を表示"),
- });
- // 進行中コートは状態色(--state-ongoing、CSS側)で統一。種目識別はカード全体の着色ではなく
- // 下の .cc-evbadge 小バッジのみで行う(破壊的レビュー案3: カードの色面化を解消)。
- cell.appendChild(h("div", { className: "court-cell-no" }, "コート" + t.table_no));
- if (m) {
- // 姓だけ + ふりがな (呼出重視)。ダブルスは "姓 名 / 姓 名" 連結なので、各人を姓に縮約しつつペアを保持(#ダブルス表示)。
- const shortName = (full) => (full || "").split(" / ").map(p => p.split(/[\s　]/)[0] || p).join(" / ") || full || "";
- if (m.event) {
-   const ec = TT.eventColor(m.event);
-   cell.appendChild(h("div", { className: "cc-evbadge",
-     style: { background: ec.soft, color: ec.border } }, m.event));
- }
- // セットカウント速報(審判入力の暫定値)。あれば VS の代わりに「2-1」を出す
- const lv = m.live;
- const hasLive = !t.is_extra && lv && (lv.s1 || lv.s2);
- cell.appendChild(h("div", { className: "court-cell-match" },
- h("div", { className: "cc-name" }, shortName(m.player1_name)),
- m.player1_furigana ? h("div", { className: "cc-furi" }, m.player1_furigana) : null,
- m.player1_team ? h("div", { className: "cc-team" }, m.player1_team) : null,
- hasLive
-   ? h("div", { className: "cc-live", title: "セットカウント速報(審判入力・暫定)" }, lv.s1 + "-" + lv.s2)
-   : h("div", { className: "court-cell-vs" }, t.is_extra ? "(団体追加)" : "VS"),
- h("div", { className: "cc-name" }, shortName(m.player2_name)),
- m.player2_furigana ? h("div", { className: "cc-furi" }, m.player2_furigana) : null,
- m.player2_team ? h("div", { className: "cc-team" }, m.player2_team) : null,
- m.referee_name ? h("div", { className: "cc-ref" }, "審 " + shortName(m.referee_name)) : null,
- ));
- // 審判報告あり(承認待ち)のバッジ #223 / 二重報告は警告色 #230
- if (awaiting) {
-   const conflict = !!(m.pending && m.pending.conflict);
-   cell.appendChild(h("div", { className: "cc-await" + (conflict ? " conflict" : "") },
-     (conflict ? "報告不一致 " : "● 承認待ち") +
-     (m.pending && m.pending.winner_name ? "（" + shortName(m.pending.winner_name) + "）" : "")));
- }
- // 経過時間: 氏名・所属から離して見やすく (区切り線つき) #222
- const since = m.called_at || m.started_at || "";
- if (since) cell.appendChild(h("div", { className: "cc-elapsed", "data-elapsed-since": since },
-   TT.fmtElapsedClock(since) ? ("経過 " + TT.fmtElapsedClock(since)) : ""));
- } else {
- cell.appendChild(h("div", { style: { fontSize: "11px", color: "var(--sub-l)", marginTop: "6px" } }, "空き"));
- cell.appendChild(h("div", { style: { color: "#2563eb", marginTop: "3px",
-   fontSize: "11px", fontWeight: 700 } }, "+ 試合を置く"));
- }
- grid.appendChild(cell);
- });
-
- wrap.appendChild(grid);
- // 本部バナー: 上/下=横帯、左/右=縦帯 #280
- const hq = hq_position || "bottom";
- wrap.classList.add("court-wrap-hq-" + hq);
- const hqEl = h("div", { className: "court-hq court-hq-" + hq }, "本部");
- if (hq === "top" || hq === "left") wrap.insertBefore(hqEl, grid);
- else wrap.appendChild(hqEl);
- // 経過時間の1分カウントアップ開始 (#218)
- requestAnimationFrame(() => { if (TT.startElapsedTicker) TT.startElapsedTicker(); });
- // 凡例: 種目色(進行中のコートに出ている種目を動的に)+ 状態。種目色は男女・形式で自動色分け(#2)。
- const legend = (color, label, border) => h("span", { style: { display: "inline-flex",
-   alignItems: "center", gap: "4px", fontSize: "11px", color: "var(--ink-600)" } },
-   h("span", { style: { width: "12px", height: "12px", borderRadius: "3px",
-     background: color, display: "inline-block", border: "1px solid " + (border || "rgba(0,0,0,.1)") } }), label);
- const legendRow = h("div", { style: { display: "flex", gap: "14px", flexWrap: "wrap",
-   marginTop: "10px", justifyContent: "center", paddingTop: "10px", alignItems: "center",
-   borderTop: "1px dashed var(--ink-300)" } });
- const activeEvents = [...new Set(O.state.tables.filter(t => t.match && t.match.event).map(t => t.match.event))];
- if (activeEvents.length) {
-   legendRow.appendChild(h("span", { style: { fontSize: "11px", color: "var(--sub)", fontWeight: 700 } }, "種目:"));
-   activeEvents.forEach(ev => { const ec = TT.eventColor(ev); legendRow.appendChild(legend(ec.bg, ev, ec.border)); });
-   legendRow.appendChild(h("span", { style: { width: "1px", height: "14px", background: "var(--ink-300)" } }));
- }
- legendRow.appendChild(legend("#fee2e2", "呼出2回+ (未着の可能性)"));
- legendRow.appendChild(legend("#f8fafc", "空き (クリックで試合配置)"));
- wrap.appendChild(legendRow);
- return wrap;
+   const enter = m => m.pending ? O.openApproveResult(m) : O.openResultInput(m);
+   return TT.courtBoard.render(O.state, {
+     assign: t => O.openCallFlow({ table: t.table_no }),
+     open: t => A.entryOnly ? O.openAssignedActions(t.match) : enter(t.match),
+     actions: ({ match: m }) => A.entryOnly
+       ? h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openAssignedActions(m) }, "台から戻す")
+       : [
+         h("button", { className: "btn btn-sm", onClick: () => enter(m) }, m.pending ? "審判報告を確認" : "結果入力"),
+         m.pending ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openMatchActions(m) }, "コートの操作"),
+       ],
+   });
  },
 
  // 経過時間バッジ (長時間のコートを色で警告 #204 / 1分ごとにカウントアップ #218)
@@ -10049,79 +9952,35 @@ const O = {
  const e = m.elapsed_min;
  if (e == null) return null;
  const cls = e >= 45 ? "elapsed-red" : (e >= 30 ? "elapsed-amber" : "elapsed-ok");
- const since = m.called_at || m.started_at || "";
- // 色は呼出からの経過(サーバ値)で判定、表示テキストはクライアントで1分ごと更新
- return h("span", { className: "elapsed-badge " + cls, title: "呼出からの経過時間",
-   "data-elapsed-since": since, "data-elapsed-prefix": "経過 " }, "経過 " + e + "分");
+ const badge = TT.courtBoard.elapsed(m);
+ badge?.classList.add("elapsed-badge", cls);
+ return badge;
  },
 
  // ── 進行中の試合行 ──
  renderOnTableRow(m) {
- const cc1 = parseInt(m.call_count_p1) || 0;
- const cc2 = parseInt(m.call_count_p2) || 0;
- const cc = Math.max(cc1, cc2);
- const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
- const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
- // 選手別 再コール ボタン (色は当該選手の cc レベル)
- const recallBtn = (slot, c, pname) => h("button", { className: "btn btn-sm",
-   style: { padding: "2px 8px", fontSize: "11px",
-     background: c >= 2 ? "#dc2626" : (c >= 1 ? "#d97706" : "var(--ink-700)"),
-     color: "#fff", whiteSpace: "nowrap" },
-   title: pname + " を再コール (+1)",
-   onClick: () => O.recallMatch(m, slot) },
-   "再コール " + (pname || ("選手" + slot)) +
-   (c > 0 ? " (" + c + ")" : ""));
- return h("div", { className: "on-table-row" },
- h("div", { className: "on-table-tno" }, "コート" + m.table_no),
- h("div", {},
- h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap" } },
- h("span", { className: "round-badge" }, `${m.event} ${m.round}`),
- O._elapsedBadge(m),
- (m.live && (m.live.s1 || m.live.s2))
-   ? h("span", { title: "セットカウント速報(審判入力・暫定)",
-       style: { fontSize: "14px", fontWeight: 800, color: "#c01526",
-         background: "#fdf0f1", borderRadius: "6px", padding: "1px 8px",
-         fontVariantNumeric: "tabular-nums" } }, m.live.s1 + "-" + m.live.s2)
-   : null,
- // 選手1 pill (badge付き)
- h("span", { className: "player-pill" },
-   num1 ? h("span", { className: "pnum" }, "#" + num1) : null,
-   " ", m.player1_name,
-   h("span", { className: "pteam" }, m.player1_team ? "(" + m.player1_team + ")" : ""),
-   cc1 >= 1 ? O.renderCallBadge(cc1) : null),
- h("span", { className: "vs" }, "VS"),
- h("span", { className: "player-pill" },
-   num2 ? h("span", { className: "pnum" }, "#" + num2) : null,
-   " ", m.player2_name,
-   h("span", { className: "pteam" }, m.player2_team ? "(" + m.player2_team + ")" : ""),
-   cc2 >= 1 ? O.renderCallBadge(cc2) : null),
- ),
- O.renderTeamMembers(m),
- h("div", { className: "text-xs text-sub mt-1 flex gap-2",
- style: { alignItems: "center", flexWrap: "wrap" } },
- m.referee_name
- ? h("span", {}, "審判: " + m.referee_name)
- : h("span", {}, "審判: 未指定"),
- h("button", { className: "btn btn-sm btn-ghost",
- style: { padding: "2px 8px", fontSize: "11px" },
- onClick: () => O.openChangeReferee(m) }, "変更"),
- // 選手別 再コールボタン (どっちか分かりやすく)
- recallBtn(1, cc1, m.player1_name),
- recallBtn(2, cc2, m.player2_name),
- cc > 0 ? h("button", { className: "btn btn-sm btn-ghost",
- style: { padding: "2px 8px", fontSize: "11px" },
- onClick: () => O.setCallCount(m, 0) }, "クリア") : null,
- ),
- ),
- h("div", { className: "flex gap-1" },
- h("button", { className: "btn btn-sm btn-ok", onClick: () => O.openResultInput(m) },
- "結果入力"),
- A.spectatorOnly ? null : h("button", { className: "btn btn-sm btn-ghost",
- onClick: () => A.openEditMatch(m), title: "試合を手動編集" }, "編集"),
- h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.uncallMatch(m.id) },
- "戻す"),
- ),
- );
+   const hasScore = m.live && (m.live.s1 || m.live.s2);
+   const side = n => {
+     const num = m["player" + n + "_bracket_number"] || m["entrant" + n + "_bracket_number"];
+     const calls = Number(m["call_count_p" + n]) || 0;
+     return h("div", { className: "cb-row-player" },
+       h("div", {}, num ? h("span", { className: "cb-seed" }, "#" + num) : null,
+         h("strong", {}, m["player" + n + "_name"]),
+         h("span", {}, m["player" + n + "_team"]),
+         calls ? O.renderCallBadge(calls) : null),
+       hasScore ? h("b", { title: "セットカウント速報（暫定）" }, m.live["s" + n]) : null);
+   };
+   return h("div", { className: "on-table-row" },
+     h("div", { className: "cb-row-head" },
+       h("b", {}, "コート" + m.table_no),
+       h("span", {}, [m.event, m.round].filter(Boolean).join(" ")), O._elapsedBadge(m)),
+     side(1), side(2), O.renderTeamMembers(m),
+     h("div", { className: "cb-row-foot" },
+       h("span", {}, "審判: " + (m.referee_name || "未指定")),
+       m.pending ? null : h("button", { className: "btn btn-sm btn-ghost",
+         onClick: () => O.openMatchActions(m) }, "コートの操作"),
+       h("button", { className: "btn btn-sm btn-ok", onClick: () => m.pending ? O.openApproveResult(m) : O.openResultInput(m) },
+         m.pending ? "審判報告を確認" : "結果入力")));
  },
 
  // 再コール バッジ (注意/警告マーク・選手別 cc 入力)
@@ -10353,10 +10212,11 @@ const O = {
    h("div", { className: "card-head", style: { flexWrap: "wrap", gap: "8px" } },
      h("div", { className: "card-title" }, "台の割り当て"),
      h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openLayoutSettings() },
-       `コートレイアウト (${t.court_rows}×${t.court_cols}=${t.court_rows * t.court_cols}コート)`)),
+       `コートレイアウト (${O.state.tables.length}コート)`)),
    h("div", { className: "text-sm text-sub" },
      "空いているコートを押すと、コールOKの対戦をそのコートに呼べます。使用中のコートを押すと、台から戻せます。結果の入力や審判の指定は、この画面では行いません。")));
- main.appendChild(O.renderCourtGrid());
+ const { board, list } = O.renderCourtGrid();
+ main.appendChild(board);
  const callable = O.state.callable || [];
  const card = h("div", { className: "card" },
    h("div", { className: "card-head" },
@@ -10369,7 +10229,7 @@ const O = {
    const firstFree = callable.findIndex(m => !(m.blocks || []).length);
    callable.forEach((m, idx) => card.appendChild(O.renderCallableRow(m, idx, idx === firstFree)));
  }
- main.appendChild(card);
+ list.appendChild(card);
  },
 
  // 使用中のコートを押したときの小さな確認(台から戻すだけ)
@@ -10413,7 +10273,7 @@ const O = {
    h("span", { className: "pteam" }, team ? "(" + team + ")" : ""));
  const row = h("div", { className: "callable-row" + (blocked ? " waiting" : "") + (isNext ? " next-up" : "") + (announced ? " announced" : ""),
  "data-names": namesKey,
- style: blocked ? { boxShadow: "inset 3px 0 0 var(--accent)", background: "#fef2f2" } : {} },
+ },
  // 順番番号 + コール済みチェック
  h("div", { className: "call-order-wrap" },
    h("div", { className: "call-order" }, idx != null ? String(idx + 1) : "未定"),
@@ -10422,7 +10282,7 @@ const O = {
        onChange: (e) => { O._setAnnounced(m.id, e.target.checked);
          row.classList.toggle("announced", e.target.checked); } }),
      h("span", {}, "コール済"))),
- h("div", { style: { minWidth: 0, flex: 1 } },
+ h("div", { className: "cb-match-info" },
  h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap", marginBottom: "3px" } },
  h("span", { className: "round-badge" },
    h("span", { className: "ev-priority", style: { background: pColor } }),
@@ -10454,9 +10314,8 @@ const O = {
  ? h("span", { className: "text-sub", style: { fontSize: "13px" } }, "(審判不要)")
  : h("span", { style: { fontSize: "13px", fontWeight: 700, color: "var(--warn)" } }, "審判未")),
  ),
- h("div", { className: "flex gap-1" },
+ h("div", { className: "flex gap-1 cb-call-actions" },
  A.entryOnly ? null : h("button", { className: "btn btn-sm btn-ghost",
- style: { padding: "4px 8px", fontSize: "11px" },
  onClick: () => O.toggleRefereeRequired(m),
  title: "審判の要否切り替え" }, m.referee_required === 0 ? "審判要" : "審判不要"),
  h("button", { className: "btn btn-sm" + (blocked ? " btn-danger" : (isNext ? " btn-ok" : "")),
@@ -10502,7 +10361,7 @@ const O = {
  let manualRefName = "";
  let refSource = A.entryOnly ? "none" : "auto"; // auto | pool | any | manual | none(申込集計モードは審判を扱わない)
 
- const busyTables = new Set(O.state.on_table.map(x => x.table_no));
+ const busyTables = new Set(O.state.tables.filter(t => t.match).map(t => t.table_no));
  const cols = O.state.tournament.court_cols || 11;
  const allPlayers = await api.get("/api/players?sort=furigana");
 
@@ -10543,18 +10402,22 @@ const O = {
        const isSel = selMatch && selMatch.id === m.id;
        const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
        const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
-       matchListWrap.appendChild(h("div", {
+       matchListWrap.appendChild(h("button", {
+         type: "button", className: "cb-picker", "aria-pressed": String(!!isSel),
          style: { display: "flex", alignItems: "center", gap: "8px", padding: "7px 9px",
            marginBottom: "4px", borderRadius: "7px", cursor: "pointer",
            background: isSel ? "var(--accent-bg)" : "#fff",
            border: "2px solid " + (isSel ? "var(--accent)" : (blocked ? "#fecaca" : "var(--border)")) },
-         onClick: () => { selMatch = m; onMatchChange(); } },
+         onClick: () => {
+           selMatch = m;
+           onMatchChange();
+           matchListWrap.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+         } },
          h("span", { style: { width: "16px", height: "16px", borderRadius: "50%", flex: "0 0 auto",
            border: "2px solid " + (isSel ? "var(--accent)" : "#cbd5e1"),
            background: isSel ? "var(--accent)" : "#fff" } }),
          h("span", { className: "round-badge", style: { flex: "0 0 auto" } }, m.round || ""),
-         h("span", { style: { flex: "1 1 auto", minWidth: 0, fontSize: "13px",
-           whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } },
+         h("span", { style: { flex: "1 1 auto", minWidth: 0, fontSize: "14px", overflowWrap: "anywhere" } },
            (num1 ? "#" + num1 + " " : "") + (m.player1_name || "") +
            "  vs  " + (num2 ? "#" + num2 + " " : "") + (m.player2_name || "")),
          blocked ? h("span", { className: "text-xs", style: { flex: "0 0 auto", color: "var(--accent)" } }, "呼出制限") : null));
@@ -10563,8 +10426,8 @@ const O = {
  };
 
  // ===== ② コートチップ =====
- const tableChips = h("div", { style: { display: "grid",
-   gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: "4px", background: "#f8fafc",
+ const tableChips = h("div", { className: "cb-table-choices", style: { display: "grid",
+   gridTemplateColumns: `repeat(${cols}, minmax(28px, 1fr))`, gap: "4px", background: "#f8fafc",
    padding: "8px", borderRadius: "6px", maxHeight: "200px", overflowY: "auto" } });
  const chipMap = {};
  const refreshChips = () => {
@@ -10572,11 +10435,14 @@ const O = {
      chip.classList.remove("selected", "extra");
      if (parseInt(no) === selectedTable) chip.classList.add("selected");
      else if (extraTables.includes(parseInt(no))) chip.classList.add("extra");
+     chip.setAttribute("aria-pressed", String(chip.matches(".selected, .extra")));
    });
  };
  O.state.tables.forEach(t => {
    const busy = busyTables.has(t.table_no);
-   const chip = h("div", { className: "table-chip" + (busy ? " busy" : ""),
+   const chip = h("button", { type: "button", disabled: busy, className: "table-chip" + (busy ? " busy" : ""),
+   "aria-label": "コート" + t.table_no + (busy ? " 使用中" : ""),
+   style: { gridRow: String(t.display_row), gridColumn: String(t.display_col) },
      onClick: (e) => {
        if (busy) return;
        const isTeam = selMatch && /団体|チーム/.test(selMatch.event || "");
@@ -10646,7 +10512,7 @@ const O = {
    style: { background: "#fef2f2", padding: "8px 12px", borderRadius: "6px",
      color: "var(--accent)", marginBottom: "8px", display: "none" } });
  const teamHint = h("div", { className: "text-xs text-sub", style: { marginTop: "4px", display: "none" } },
-   "団体戦: Shift / Cmd クリックで追加コート (薄紫) を選べます (2コート同時使用)");
+   "団体戦: Shift / Cmd クリックで追加コートを選べます (2コート同時使用)");
 
  // ===== 呼ぶボタン + 状態更新 =====
  const callBtn = h("button", { className: "btn" });
@@ -11600,8 +11466,12 @@ const O = {
  h("button", { className: "btn btn-sm" + (mode === "score" ? "" : " btn-ghost"),
  onClick: () => { mode = "score"; render(); } }, "チームスコア直接")));
  }
- container.appendChild(h("div", { className: "round-badge", style: { display: "inline-block", marginBottom: "8px" } },
- `${m.event} ${m.round || ""}` + (m.table_no ? ` ・ コート${m.table_no}` : "")));
+ container.appendChild(h("div", { className: "mb-2 cb-input-info" },
+   h("span", { className: "round-badge" }, [m.event, m.round].filter(Boolean).join(" ")),
+   m.table_no ? h("strong", {}, "コート" + m.table_no + (m.extra_tables ? " + " + m.extra_tables : "")) : null,
+   TT.courtBoard.elapsed(m) || TT.courtBoard.duration(m),
+   !isCorrect && m.table_no ? h("button", { type: "button", className: "btn btn-sm btn-ghost",
+     onClick: () => { container.closest(".modal-bg")?.remove(); O.openMatchActions(m); } }, "コートの操作") : null));
  container.appendChild(h("div", { className: "flex", style: { justifyContent: "space-between", alignItems: "center", fontWeight: 800, fontSize: "16px", marginBottom: "8px" } },
  h("span", {}, home), h("span", { className: "text-sub", style: { fontSize: "12px" } }, "団体戦"), h("span", {}, away)));
 
@@ -11766,7 +11636,7 @@ const O = {
 
  // 切替ヘッダー (セット制 + 入力モード)
  const header = h("div", { className: "flex gap-2 mb-3 flex-wrap" },
- h("div", { className: "flex gap-1" },
+ mode === "winner" ? null : h("div", { className: "flex gap-1" },
  h("button", { className: "btn btn-sm" + (bestOfGames === 5 ? "" : " btn-ghost"),
  onClick: () => { bestOfGames = 5; refresh(); } }, "5セット制"),
  h("button", { className: "btn btn-sm" + (bestOfGames === 3 ? "" : " btn-ghost"),
@@ -11783,11 +11653,13 @@ const O = {
  );
 
  // 対戦見出し
- const matchInfo = h("div", { className: "mb-2" },
+ const matchInfo = h("div", { className: "mb-2 cb-input-info" },
  h("div", { className: "round-badge", style: { display: "inline-block" } },
  `${m.event} ${m.round}`),
- m.table_no ? h("span", { style: { marginLeft: "8px", fontSize: "13px",
-   color: "var(--sub)" } }, `コート${m.table_no}`) : null,
+ m.table_no ? h("strong", {}, `コート${m.table_no}`) : null,
+ TT.courtBoard.elapsed(m),
+ m.table_no ? h("button", { type: "button", className: "btn btn-sm btn-ghost",
+   onClick: () => { bodyContainer.closest(".modal-bg")?.remove(); O.openMatchActions(m); } }, "コートの操作") : null,
  // 審判のセット速報を参考表示(自動セットはしない=誤確定防止。最終値は本部が入力/承認)
  (m.live && (m.live.s1 || m.live.s2)) ? h("span", { style: { marginLeft: "10px", fontSize: "13px",
    fontWeight: 800, color: "#c01526", background: "#fdf0f1", borderRadius: "6px", padding: "1px 8px" } },
@@ -11797,10 +11669,12 @@ const O = {
  let inputs;
  if (mode === "winner") {
  // 勝者のみ (セット数不要・どちらが勝ったかだけ)。ベスト8までなど早いラウンド向け。
- const mkWO = (slot, name, team) => h("div", {
+ const mkWO = (slot, name, team) => h("button", {
+   type: "button", "aria-pressed": String(winnerOnlySlot === slot),
    className: "wo-btn" + (winnerOnlySlot === slot ? " sel" : ""), id: "wo" + slot,
    onClick: () => {
      winnerOnlySlot = slot;
+     for (const n of [1, 2]) document.getElementById("wo" + n)?.setAttribute("aria-pressed", String(slot === n));
      document.getElementById("wo1")?.classList.toggle("sel", slot === 1);
      document.getElementById("wo2")?.classList.toggle("sel", slot === 2);
    } },
@@ -11821,6 +11695,7 @@ const O = {
  h("div", { className: "score-side" + (winnerSlot === 1 ? " is-winner" : ""), id: "side1" },
  h("div", { className: "score-name" }, m.player1_name),
  h("input", { type: "number", className: "score-num", id: "p1Num",
+ "aria-label": (m.player1_name || "選手1") + "の獲得セット数",
  min: 0, max: 5, value: String(p1Sets),
  inputmode: "numeric", pattern: "[0-9]*",
  onInput: (e) => {
@@ -11835,6 +11710,7 @@ const O = {
  h("div", { className: "score-side" + (winnerSlot === 2 ? " is-winner" : ""), id: "side2" },
  h("div", { className: "score-name" }, m.player2_name),
  h("input", { type: "number", className: "score-num", id: "p2Num",
+ "aria-label": (m.player2_name || "選手2") + "の獲得セット数",
  min: 0, max: 5, value: String(p2Sets),
  inputmode: "numeric", pattern: "[0-9]*",
  onInput: (e) => {
@@ -11947,9 +11823,7 @@ const O = {
  },
 
  // ── コートセルのアクションシート ──
- // コートグリッドを操作ハブにする: セルタップで進行中試合の全操作(結果入力/審判変更/
- // 再コール/クリア/戻す/編集/名簿)に1画面で届く。以前は結果入力へ直行しており、
- // 審判変更・再コールは「進行中」タブへの切替が必要だった。
+ // 結果入力と進行一覧の両方から、再コール・審判変更・差し戻しなどの操作を開く。
  // モーダルはスタック式(.modal-bg削除は最下=親を消す)ため、別モーダルを開く操作は
  // 必ずこのシートを先に閉じてから遷移する。再コール/クリアはシートを開いたまま
  // ボタン表示を楽観更新する(両選手を続けて再コールする現場動線を止めない)。

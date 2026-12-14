@@ -26,12 +26,50 @@ test("court_count=44 / 既定レイアウト → 4×11=44台のまま(本番大�
   assert.strictEqual(tableCount(t.id), 44, "44コートは44台(従来どおり)");
 });
 
-test("court_count=12 → 折返しグリッドで12台(過不足なし)", () => {
-  const t = mk(12);
-  const n = tableCount(t.id);
-  assert.ok(n >= 12 && n <= 12 + 11, "12台近傍(余剰は1行未満): " + n);
-  // 余剰セルが極小であること(タイトな折返し)
-  assert.ok(n - 12 < 11, "余剰セルは11未満: " + (n - 12));
+test("自動配置で余ったマスは空き台にならず、右下の1番台から実台数だけ並ぶ", () => {
+  for (const n of [12, 13, 23, 41]) {
+    const { tables, tournament: t } = db.getOperationState(mk(n).id);
+    assert.deepStrictEqual(tables.map(c => c.table_no), Array.from({ length: n }, (_, i) => n - i));
+    assert.strictEqual(t.numbering_origin, "bottom-right");
+    assert.strictEqual(tables.at(-1).display_row, t.court_rows);
+    assert.strictEqual(tables.at(-1).display_col, t.court_cols);
+  }
+});
+
+test("団体戦の追加台は使用中として表示し、古い画面からの二重呼出も拒否する", () => {
+  const t = mk(13);
+  const event = "男子団体";
+  for (let i = 0; i < 4; i++) {
+    db.createEntrant({ tournament_id: t.id, event, name: "合成チーム" + i, team: "組" + i, status: "confirmed" });
+  }
+  db.generateBracket(t.id, event, { regenerate: true });
+  db.updateTournament(t.id, { status: "ongoing" });
+  const [a, b] = db.getOperationState(t.id).callable;
+  assert.ok(!db.callMatch(a.id, 3, null, { extra_tables: [12] }).error);
+  const st = db.getOperationState(t.id);
+  assert.strictEqual(st.on_table.length, 1);
+  assert.deepStrictEqual(st.tables.filter(c => c.match).map(c => [c.table_no, c.is_extra, c.match.id]),
+    [[12, true, a.id], [3, false, a.id]]);
+  assert.match(db.callMatch(b.id, 12, null, { force: true }).error || "", /使用中/);
+  assert.strictEqual(db.getOperationState(t.id).on_table.length, 1);
+  assert.ok(!db.callMatch(b.id, 2).error, "12番台と2番台を混同しない");
+});
+
+test("余剰マスに旧配置の試合が残っている間は結果を入力できる", () => {
+  const t = mk(14);
+  const event = "一般";
+  for (const name of ["甲 一", "乙 二"]) db.createEntrant({ tournament_id: t.id, event, name, status: "confirmed" });
+  db.generateBracket(t.id, event, { regenerate: true });
+  db.updateTournament(t.id, { status: "ongoing" });
+  const [m] = db.getOperationState(t.id).callable;
+  assert.ok(!db.callMatch(m.id, 14).error);
+  db.updateTournament(t.id, { court_count: 13 });
+  assert.strictEqual(db.getOperationState(t.id).tables.find(c => c.table_no === 14).match.id, m.id);
+  db.finishMatchOp(m.id, { winner_slot: 2, winner_sets: 0, loser_sets: 0, sets: [] });
+  const st = db.getOperationState(t.id);
+  assert.strictEqual(st.tables.length, 13);
+  assert.strictEqual(st.recent_finished[0].winner_slot, 2);
+  assert.strictEqual(st.recent_finished[0].winner_sets, 0);
 });
 
 test("court_count=8 → 8台", () => {

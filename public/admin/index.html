@@ -1419,6 +1419,7 @@ html body .toast { z-index: 100001; }
 <link rel="stylesheet" href="/admin/record-history.css?v=20261213">
 <link rel="stylesheet" href="/admin/player-ledger.css?v=20261213d">
 <link rel="stylesheet" href="/admin/entry-statistics.css?v=20261213s">
+<link rel="stylesheet" href="/shared/court-board.css">
 <style>html:not([data-operator-role="owner"]) [data-owner-only] { display: none !important; }</style>
 </head>
 <body>
@@ -1594,19 +1595,22 @@ html body .toast { z-index: 100001; }
  <div class="card-head">
  <div class="card-title" id="opTitle">進行管理 (LIVE)</div>
  <div class="flex gap-2" style="flex-wrap:wrap;align-items:center">
- <span class="text-xs text-sub">大会選択:</span>
+ <label class="text-xs text-sub" for="opTournamentSel">大会選択:</label>
  <select class="input input-sm" id="opTournamentSel"
          onchange="O.selectTournament(this.value)" style="width:280px"></select>
- <button class="btn btn-sm btn-ghost" onclick="O.manualRefresh()">更新</button>
+ <button class="btn btn-sm btn-ghost" id="opRefreshBtn" onclick="O.manualRefresh()">更新</button>
  <a class="btn btn-sm btn-ghost em-hide" id="opLiveLink" href="#" target="_blank">観戦ビュー</a>
  </div>
  <!-- 対昨年 進捗レース: 「昨年の同大会」を手動で指定(観戦画面のvs昨年バーが点灯)。系列リンクが無いため運営が選ぶ。 -->
- <div class="flex gap-2 em-hide" style="flex-wrap:wrap;align-items:center;margin-top:8px">
- <span class="text-xs text-sub">対昨年比較:</span>
+ <details class="op-compare em-hide">
+ <summary>対昨年比較</summary>
+ <div class="flex gap-2" style="flex-wrap:wrap;align-items:center;margin-top:8px">
+ <label class="text-xs text-sub" for="opCompareSel">対昨年比較:</label>
  <select class="input input-sm" id="opCompareSel"
          onchange="O.setCompare(this.value)" style="width:280px"></select>
  <span class="text-xs text-sub" id="opCompareHint">昨年の同じ大会を選ぶと、観戦画面に「昨年同時刻との差」が表示されます</span>
  </div>
+ </details>
  </div>
  <div id="opMain">
  <div class="empty-state" style="padding:30px">
@@ -1709,6 +1713,7 @@ html body .toast { z-index: 100001; }
 </div>
 
 <script src="/shared/common.js" defer></script>
+<script src="/shared/court-board.js" defer></script>
 <script src="/admin/session-guard.js?v=20261203h" defer></script>
 <script src="/admin/login-security.js?v=20261213a" defer></script>
 <script src="/admin/admin-login.js?v=20261213a" defer></script>

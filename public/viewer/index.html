@@ -1476,6 +1476,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
   .pdb-initial-grid.alpha { grid-template-columns:repeat(6,minmax(0,1fr)); }
 }
 </style>
+<link rel="stylesheet" href="/shared/court-board.css">
 </head>
 <body class="menu-lite">
 
@@ -1641,6 +1642,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 </nav>
 
 <script src="/shared/common.js"></script>
+<script src="/shared/court-board.js"></script>
 <script src="/shared/bracket-layout.js"></script>
 <script>
 const { h, esc, api, toast, ratingBadge, fmtDate, fmtDateShort, createPoller, clear } = TT;
@@ -4095,6 +4097,7 @@ const L = {
  render() {
  const main = document.getElementById("liveMain");
  if (!L.state) return;
+ const priorBoard = TT.courtBoard.capture(main);
  clear(main);
  const s = L.state;
 
@@ -4114,23 +4117,27 @@ const L = {
  // ── 対昨年 進捗レース ヒーロー(ファーストビューの主役) ──
  main.appendChild(L.renderVsPrevHero(s));
 
- const bar = h("div", { className: "live-stats tabs" });
- tabs.forEach(t => bar.appendChild(h("div", {
+ const bar = h("div", { className: "live-stats tabs", role: "group", "aria-label": "試合の状態" });
+ tabs.forEach(t => bar.appendChild(h("button", {
    className: "live-stat" + (L.activeTab === t.key ? " active" : ""),
-   role: "tab", "aria-selected": L.activeTab === t.key ? "true" : "false",
+   type: "button", "data-status": t.key, "aria-pressed": String(L.activeTab === t.key),
    onClick: () => L.setTab(t.key),
  },
    h("div", { className: "live-stat-num", style: { color: t.color } }, String(t.count)),
    h("div", { className: "stat-label" }, t.label))));
- main.appendChild(bar);
-
- // ── コートレイアウト (常時表示) ──
- main.appendChild(L.renderCourtGrid(s));
+ const show = t => L.showCourtDetail(t);
+ const { board, list } = TT.courtBoard.render(s, {
+   open: show,
+   actions: t => h("button", { type: "button", onClick: () => show(t) }, "試合詳細"),
+ });
+ main.appendChild(board);
+ list.appendChild(bar);
 
  // ── タブ内容 (選択中の状態の試合のみ表示) ──
  const content = h("div", { id: "liveTabContent", className: "mt-3" });
- main.appendChild(content);
+ list.appendChild(content);
  L.fillTab(content, s);
+ TT.courtBoard.restore(main, priorBoard);
  },
 
  // 進捗リングの弧(SVG circle)。dashoffsetで割合を描く。stroke は固定色(丹頂赤等)。
@@ -4277,9 +4284,7 @@ const L = {
  ...V.liveNameLinks(m, 2)),
  h("div", { className: "text-xs mt-1", style: { display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" } },
  L.liveScoreChip(m),
- h("span", { className: "text-sub", style: { fontWeight: 700, color: "var(--accent)" },
-   "data-elapsed-since": m.called_at || m.started_at || "" },
-   TT.fmtElapsedClock(m.called_at || m.started_at) ? ("経過 " + TT.fmtElapsedClock(m.called_at || m.started_at)) : ""),
+ TT.courtBoard.elapsed(m),
  m.referee_name ? h("span", { className: "text-sub" }, "審判: " + m.referee_name) : null),
  ));
  },
@@ -4341,7 +4346,7 @@ const L = {
  const head = h("div", { className: "tab-row-head" },
    h("span", { className: "tab-ev" }, [m.event, m.round].filter(Boolean).join(" ")),
    m.match_label ? h("span", { className: "tab-mlabel" }, m.match_label) : null,
-   L.statusChip(m));
+   L.statusChip(m), TT.courtBoard.elapsed(m), TT.courtBoard.duration(m));
  let body;
  const isBye = m.is_walkover || m.winner_name === "BYE" || m.loser_name === "BYE";
  if (m.status === "completed" && m.winner_name && !isBye) {
@@ -4361,62 +4366,6 @@ const L = {
      m.status === "on_table" && m.table_no ? h("span", { className: "tab-court" }, "コート" + m.table_no) : null);
  }
  return h("div", { className: "tab-row" }, head, body);
- },
-
- renderCourtGrid(s) {
- const { court_rows, court_cols, hq_position } = s.tournament;
- const CELL_W = 104, GAP = 8;
- const gridW = court_cols * CELL_W + (court_cols - 1) * GAP;
- const wrap = h("div", { className: "live-court-wrap" });
- // 横スクロール案内 (オーバーフロー時のみ JS で表示)
- const hint = h("div", { className: "live-court-hint" }, "← 横にスワイプで全てのコートを表示 →");
- wrap.appendChild(hint);
- const grid = h("div", { className: "live-court-grid" });
- grid.style.gridTemplateColumns = `repeat(${court_cols}, ${CELL_W}px)`;
-
- s.tables.forEach(t => {
- const cell = h("div", { className: "live-court-cell " + (t.match ? "active" : "empty"),
-   style: t.match ? { cursor: "pointer" } : {},
-   title: t.match ? "タップで試合詳細" : "",
-   onClick: () => { if (t.match) L.showCourtDetail(t); } });
- // コートは白磁トーン(白セル+進行中は丹頂赤の縁と番号=CSS .active)。
- // 種目色の全面塗り(混合=紫等のAI-tell)を廃し、種目は小さな中立ラベルで識別する。
- cell.appendChild(h("div", { className: "live-court-no" }, "コート" + t.table_no));
- if (t.match) {
- if (t.match.event) cell.appendChild(h("div", { className: "live-court-ev" }, t.match.event));
- const lv = t.match.live;
- cell.appendChild(h("div", { className: "live-court-match" },
- h("div", {}, t.match.player1_name),
- // セット速報があれば vs の代わりにカウントを出す(コート盤面での一目把握)
- (lv && (lv.s1 || lv.s2))
-   ? h("div", { className: "live-court-score" }, lv.s1 + "-" + lv.s2)
-   : h("div", { style: { fontSize: "10px", color: "var(--sub)" } }, "vs"),
- h("div", {}, t.match.player2_name),
- ));
- const since = t.match.called_at || t.match.started_at || "";
- if (since) cell.appendChild(h("div", { className: "live-court-elapsed",
-   "data-elapsed-since": since },
-   TT.fmtElapsedClock(since) ? ("経過 " + TT.fmtElapsedClock(since)) : ""));
- } else {
- cell.appendChild(h("div", { className: "text-xs text-sub" }, "空"));
- }
- grid.appendChild(cell);
- });
-
- wrap.appendChild(grid);
- // 種目色の凡例は廃止(コートを白磁トーンに沈静化し全面色塗りをやめたため凡例が無意味に。
- // 種目は各コートセルの中立ラベルで識別する)。
- if (hq_position === "bottom") {
- wrap.appendChild(h("div", { className: "live-court-hq",
- style: { width: `${gridW}px`, marginLeft: "auto", marginRight: "auto" } },
- h("span", { style: { position: "sticky", left: "12px", display: "inline-block" } }, "本部")));
- }
- // 描画後にオーバーフロー判定して案内を表示 + 経過時間カウントアップ開始
- requestAnimationFrame(() => {
- if (wrap.scrollWidth > wrap.clientWidth + 4) hint.style.display = "flex";
- if (TT.startElapsedTicker) TT.startElapsedTicker();
- });
- return wrap;
  },
 
  // ダブルスのペア両名をそれぞれプロフィール表示できるようにする (#237)。
@@ -4495,7 +4444,8 @@ const L = {
    h("div", { className: "flex gap-2 mb-2", style: { alignItems: "center", flexWrap: "wrap" } },
      h("span", { className: "badge", style: { background: "#dc2626", color: "#fff" } }, "コート " + t.table_no),
      h("span", { className: "badge" }, [m.event, m.round].filter(Boolean).join(" ")),
-     h("span", { style: { fontSize: "12px", color: "#15803d", fontWeight: "700" } }, "● 試合中")),
+     h("span", { style: { fontSize: "12px", color: "#15803d", fontWeight: "700" } }, "● 試合中"),
+     TT.courtBoard.elapsed(m)),
    playerLine(1, num1, m.player1_team, m.player1_furigana),
    h("div", { style: { textAlign: "center", fontWeight: "800", color: "var(--sub)",
      padding: "6px 0", fontSize: "18px" } },

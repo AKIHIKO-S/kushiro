@@ -69,15 +69,17 @@ test("オーナー設定は名鑑のプレビューと公開履歴だけを提�
   assert.doesNotMatch(panel, /method:\s*"POST"|一般公開する/);
 });
 
+const boardSource = fs.readFileSync(path.join(__dirname, "../public/shared/court-board.js"), "utf8");
 test("公開観戦のダブルスは選手IDがあっても氏名と枠番号だけを表示する", () => {
   const live = fs.readFileSync(path.join(__dirname, "../public/viewer/live/index.html"), "utf8");
-  const methods = ["sideMembers", "playerNameNodes"].map(name =>
-    live.match(new RegExp(`^  ${name}\\([^\n]+\\n[\\s\\S]*?^  \\},`, "m"))[0]);
+  const method = live.match(/^  playerNameNodes\([^\n]+\n[\s\S]*?^  \},/m)[0];
   const context = {
+    TT: {},
     document: { createTextNode: (value) => value },
     h: (tag, _attrs, label) => ({ tag, label }),
   };
-  context.LV = vm.runInNewContext("({" + methods.join("\n") + "})", context);
+  vm.runInNewContext(boardSource, context);
+  context.LV = vm.runInNewContext("({" + method + "})", context);
   const nodes = context.LV.playerNameNodes({
     player1_id: "123456", player1_main_name: "架空 一",
     player1_partner_id: "654321", player1_partner_name: "架空 二",
@@ -85,6 +87,30 @@ test("公開観戦のダブルスは選手IDがあっても氏名と枠番号だ
   assert.deepStrictEqual(Array.from(nodes), [
     { tag: "span", label: "#15" }, "架空 一", { tag: "span", label: "・" }, "架空 二",
   ]);
+  const pair = context.LV.playerNameNodes({ player2_name: "甲 一 / 乙 二" }, 2);
+  assert.deepStrictEqual(Array.from(pair), ["甲 一", { tag: "span", label: "・" }, "乙 二"]);
+});
+
+test("対戦時間は得点がなくても呼出から表示し、未記録・不戦勝には所要時間を付けない", () => {
+  const TT = {
+    h: (tag, attrs, text) => ({ attrs, text }),
+    elapsedMinSince: () => 17,
+    fmtElapsedClock: () => "17分",
+    fmtDuration: sec => sec + "秒",
+  };
+  vm.runInNewContext(boardSource, { TT });
+  const { elapsed, duration } = TT.courtBoard;
+  const m = { status: "on_table", called_at: "2026-12-14 11:01:00", started_at: "2026-12-14 11:03:00" };
+  assert.strictEqual(elapsed(m).attrs["data-elapsed-since"], "2026-12-14T11:01:00+09:00");
+  assert.strictEqual(elapsed(m).text, "経過 17分");
+  assert.strictEqual(duration(m), null);
+  TT.elapsedMinSince = () => 1441;
+  assert.strictEqual(elapsed(m, "").text, "12/14 呼出");
+  const done = { ...m, status: "completed", duration_sec: 55, winner_slot: 1, winner_sets: 0, loser_sets: 0 };
+  assert.strictEqual(elapsed(done), null);
+  assert.strictEqual(duration(done).text, "所要 55秒");
+  assert.strictEqual(duration({ ...done, is_walkover: 1 }), null);
+  assert.strictEqual(duration({ ...done, duration_sec: 0 }), null);
 });
 
 test("観戦大会の切替後に届いた旧応答は破棄し、速報取得失敗は生存通知中でも再試行する", async () => {

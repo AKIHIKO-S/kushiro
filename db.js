@@ -8532,13 +8532,13 @@ function callMatch(matchId, tableNo, refereeId, opts) {
     return { error: "大会が進行中ではないため対戦を呼べません。大会ステータスを『進行中』にしてください（現在: " + (t.status || "不明") + "）。" };
   const enforce = t && t.enforce_referee_rule !== 0;
 
-  // 同じ台に別試合がいないか
-  if (tableNo > 0) {
-    const conflict = sqlite.prepare(
-      `SELECT id FROM matches WHERE tournament_id=? AND status='on_table' AND table_no=? AND id != ?`
-    ).get(m.tournament_id, tableNo, matchId);
-    if (conflict) return { error: `コート${tableNo}は既に使用中です` };
-  }
+  // 別端末が選択後に呼び出すこともあるため、主台と団体追加台を同じ条件で確認する。
+  const occupied = sqlite.prepare(`
+    SELECT id FROM matches WHERE tournament_id=? AND status='on_table' AND id != ?
+      AND (table_no=? OR instr(',' || extra_tables || ',', ',' || ? || ',') > 0)
+  `);
+  const inUse = no => occupied.get(m.tournament_id, matchId, no, String(no));
+  if (tableNo > 0 && inUse(tableNo)) return { error: `コート${tableNo}は既に使用中です` };
 
   // 選手の拘束チェック (同種目内の試合・審判 拘束 + 種目優先順位)
   if (enforce && !opts.force) {
@@ -8604,12 +8604,7 @@ function callMatch(matchId, tableNo, refereeId, opts) {
     for (const et of opts.extra_tables) {
       const etNo = parseInt(et);
       if (!etNo || etNo === tableNo) continue;
-      const conflict = sqlite.prepare(
-        `SELECT id FROM matches WHERE tournament_id=? AND status='on_table' AND
-          (table_no=? OR ','||extra_tables||',' LIKE '%,'||?||',%')
-         AND id != ?`
-      ).get(m.tournament_id, etNo, String(etNo), matchId);
-      if (conflict) return { error: `追加コート${etNo}は既に使用中です` }; // まだ何も変更していない
+      if (inUse(etNo)) return { error: `追加コート${etNo}は既に使用中です` };
     }
     extrasStr = opts.extra_tables
       .map(n => parseInt(n)).filter(n => n > 0 && n !== tableNo).join(",");
@@ -9087,7 +9082,8 @@ function getOperationState(tournamentId) {
   // グリッドを導出する(小規模大会の観戦ライブで空き44台が並ぶ不具合の解消)。
   // ※ admin のレイアウト編集で明示設定したレイアウトは rows/cols が既定と異なるため尊重される。
   const _cc = parseInt(tournament.court_count) || 0;
-  if (rows === 4 && cols === 11 && _cc && _cc !== 44) {
+  const autoLayout = rows === 4 && cols === 11 && _cc > 0 && _cc !== 44;
+  if (autoLayout) {
     cols = _cc <= 11 ? _cc : Math.ceil(_cc / Math.ceil(_cc / 11));  // 1行最大11、超えたら均等折返し
     rows = Math.ceil(_cc / cols);
   }
@@ -9139,6 +9135,8 @@ function getOperationState(tournamentId) {
         });
         if (match) isExtra = true;
       }
+      // 折返しの余りを空き台にしない。旧配置で使用中の台は結果入力まで残す。
+      if (autoLayout && table_no > _cc && !match) continue;
       tables.push({ table_no, display_row: r, display_col: c, match,
                     is_extra: isExtra });
     }
@@ -9162,7 +9160,7 @@ function getOperationState(tournamentId) {
       id: tournament.id, name: tournament.name, date: tournament.date,
       venue: tournament.venue, status: tournament.status,
       public_view_enabled: !!tournament.public_view_enabled,
-      court_rows: rows, court_cols: cols, hq_position: tournament.hq_position || "bottom",
+      court_rows: rows, court_cols: cols, hq_position: tournament.hq_position || "bottom", numbering_origin: origin,
       enforce_referee_rule: tournament.enforce_referee_rule,
       referee_input_enabled: !!tournament.referee_input_enabled,
       // 団体戦の結果入力UIが種目の type / tie_format を参照できるよう同梱 (Phase: 団体戦運営)。
