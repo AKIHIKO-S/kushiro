@@ -7,6 +7,7 @@ const XLSX = require("xlsx");
 const fs = require("fs");
 const path = require("path");
 const { isConfirmedEntry } = require("./lib/entry-summary");
+const files = require("./public/shared/download-names");
 
 // 種目分類のヘルパー
 function classifyEvent(eventName) {
@@ -380,7 +381,7 @@ function buildReceiptsHTML(tournament, entrants, opts) {
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<title>領収書 ${escapeHtml(tournament.name || "")}</title>
+<title>${escapeHtml(files.title("領収書", tournament, opts.only_team))}</title>
 <style>
   /* 外部フォント@import撤去: BIZ UDPGothic はシステム同梱/Hiragino等で代替(オフライン整合) */
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -885,7 +886,7 @@ function buildCoachResultsHTML(coach, tournament, roster, matches, opts) {
 
   return `<!DOCTYPE html>
 <html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>チーム結果まとめ ${escapeHtml(teamName || coach.name || "")}</title>
+<title>${escapeHtml(files.title("チーム結果まとめ", tournament, teamName))}</title>
 <style>
   /* 外部フォント@import撤去: BIZ UDPGothic はシステム同梱/Hiragino等で代替(オフライン整合) */
   * { box-sizing: border-box; margin: 0; padding: 0; }

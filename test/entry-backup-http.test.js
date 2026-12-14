@@ -58,12 +58,12 @@ test("ダウンロード: 未ログインは弾く。オーナーだけが、フ
   assert.equal(r.status, 200);
   assert.match(r.headers["content-type"], /application\/json/);
   const cd = decodeURIComponent(r.headers["content-disposition"]);
-  assert.match(cd, /^attachment;/); assert.match(cd, /\d{8}_HTTP検証_大会_申込バックアップ\.json/, "YYYYMMDD_大会名_申込バックアップ");
+  assert.match(cd, /^attachment;/); assert.match(cd, /申込バックアップ2099年12月06日HTTP検証／大会_\d{8}_\d{6}\.json$/);
   assert.equal(r.headers["cache-control"], "no-store");
   FILE = r.body;
   const j = JSON.parse(FILE); assert.equal(j.counts.entry_submissions, 1); assert.equal(j.format, "ktta-entry-backup-v1");
   const x = await call("GET", `/api/tournaments/${T.id}/entry-backup.xlsx`, OWNER);
-  assert.equal(x.status, 200); assert.match(x.headers["content-type"], /spreadsheetml/); assert.match(decodeURIComponent(x.headers["content-disposition"]), /_申込バックアップ\(一覧\)\.xlsx/);
+  assert.equal(x.status, 200); assert.match(x.headers["content-type"], /spreadsheetml/); assert.match(decodeURIComponent(x.headers["content-disposition"]), /申込バックアップ2099年12月06日HTTP検証／大会_一覧_\d{8}_\d{6}\.xlsx$/);
   const audit = db.getOwnerAudit(20).map(a => a.action); assert.ok(audit.some(a => a.startsWith("entry_backup_export:")), "書き出しも監査ログに残る");
 });
 

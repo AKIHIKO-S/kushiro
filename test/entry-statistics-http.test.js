@@ -40,6 +40,9 @@ test('申込集計モードの統計・Excel修正は管理者専用で、同じ
  const annual=await annualResponse.json();assert.equal(annual.year,2025);assert.ok(annual.tournaments.some(x=>x.tournament_id===tournament.id));assert.ok(annual.totals.entries>=1);assert.deepEqual(annual.unmatched_entries.map(x=>[x.tournament_id,x.entrant_id,x.slot,x.name]),[[tournament.id,e.id,'player',p.name]]);assert.ok(!JSON.stringify(annual).includes('contact_email'));
  const exported=await fetch(base+path+'/export.xlsx',{headers});assert.equal(exported.status,200);const book=XLSX.read(Buffer.from(await exported.arrayBuffer()),{type:'buffer'});assert.ok(book.Sheets['選手明細']);assert.ok(book.Sheets['年度統計']);for(const name of book.SheetNames)assert.equal((book.Sheets[name]['!merges']||[]).length,0,name);
  const groupId=json.groups[0].id, groupExport=await fetch(base+path+'/group/'+groupId+'/export.xlsx',{headers});assert.equal(groupExport.status,200);
+ const savedName = response => decodeURIComponent(response.headers.get("content-disposition").split("filename*=UTF-8''")[1]);
+ assert.equal(savedName(exported), "申込統計2025年11月01日HTTP統計合成.xlsx");
+ assert.equal(savedName(groupExport), "団体別申込統計2025年11月01日HTTP統計合成_" + json.groups[0].name + ".xlsx");
  const groupBook=XLSX.read(Buffer.from(await groupExport.arrayBuffer()),{type:'buffer'});assert.deepEqual(groupBook.SheetNames,['年度別','申込明細','選手明細']);
  assert.equal((await fetch(base+path+'/group/not-found/export.xlsx',{headers})).status,404);
  assert.ok([401,403].includes((await fetch(base+path+'/group/'+groupId+'/export.xlsx')).status));

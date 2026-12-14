@@ -46,6 +46,7 @@ const { recordRequest } = require("./lib/record-history");
 const { historicalReviewStore } = db;
 const { MAX_OWNER_ACCOUNTS, PASSWORD_MIN, normalizeName, validName, normalizeEmail, validEmail, validPassword, boundedPassword } = require("./lib/operator-accounts");
 const reports = require("./reports");
+const files = require("./public/shared/download-names");
 const entryWorkbook = require("./lib/entry-workbook");
 const importQuality = require("./tools/import_quality");   // 取込プレビューの品質警告(notices)を全経路へ後付け
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
@@ -1970,9 +1971,8 @@ app.get("/api/tournaments/:id/desk/manual-template.xlsx", requireAdmin, (req, re
     const buf = entryTemplate.buildEntryTemplate({ tournament: t, admin: true,
       events: entryTemplate.adminTemplateEvents(_resolveEvents(t)),
       fieldConfig: entryTemplate.adminTemplateConfig(db.resolveFieldConfig(t)) });
-    const fname = `本部登録テンプレート_${String(t.name || "大会").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40)}.xlsx`;
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="desk-template.xlsx"; filename*=UTF-8''${encodeURIComponent(fname)}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("本部登録テンプレート", t, "xlsx"), "desk-template.xlsx"));
     res.setHeader("Cache-Control", "no-store");
     res.send(buf);
   } catch (e) {
@@ -3067,7 +3067,7 @@ app.get("/api/tournaments/:id/reception.xlsx", requireAdmin, (req, res) => {
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   const buffer = require("./lib/reception-roster").buildReceptionRosterWorkbook(t, db.getEntrants(t.id));
   res.set({ "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "Content-Disposition": "attachment; filename=reception-roster.xlsx", "Cache-Control": "no-store",
+    "Content-Disposition": files.attachment(files.file("受付名簿", t, "xlsx"), "reception-roster.xlsx"), "Cache-Control": "no-store",
     "X-Robots-Tag": "noindex, nofollow" }).end(buffer);
 });
 
@@ -3137,7 +3137,7 @@ function buildReceptionHTML(t, entrants, entryOnly = false) {
       (entryOnly ? "" : `<td class="fee">${subUnknown === list.length ? "未確認" : yen(sub) + (subUnknown ? "<br>一部未確認" : "")}</td><td></td>`) + "</tr></tfoot></table></section>";
   }).join("");
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="robots" content="noindex">
-<title>${_escHtml(t.name)} 受付名簿</title><style>
+<title>${_escHtml(files.title("受付名簿", t))}</title><style>
 *{box-sizing:border-box} body{font-family:system-ui,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;color:#1c1917;margin:0;padding:18px}
 h1{font-size:20px;margin:0 0 2px} .meta{color:#57534e;font-size:13px;margin-bottom:6px}
 .grand{font-size:15px;font-weight:800;margin:8px 0 10px;padding:8px 12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;display:inline-block}
@@ -3271,7 +3271,7 @@ function buildRosterHTML(data) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${_escHtml(t.name)} 名簿</title>
+<title>${_escHtml(files.title("選手名簿", t))}</title>
 <style>
   /* 外部フォント@import撤去: BIZ UDPGothic はシステム同梱/Hiragino等で代替(オフライン整合) */
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -4069,9 +4069,8 @@ app.get("/api/templates/bracket-import.xlsx", (req, res) => {
       event: req.query.event || "一般男子シングルス",
       bracket_size: parseInt(req.query.size) || 64,
     });
-    const filename = encodeURIComponent("トーナメント取込テンプレ.xlsx");
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("トーナメント取込テンプレート", null, "xlsx"), "bracket-import.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.end(buf);
@@ -4200,7 +4199,7 @@ app.get("/api/admin/entry-statistics/:id/export.xlsx",requireAdmin,(req,res)=>{
     const statistics=entryStatistics.buildStatistics(db,req.params.id);if(statistics.error)return res.status(statistics.status||400).json(statistics);
     const data=db.getEntryExport(req.params.id);data.statistics=statistics;data.normalized_entries=statistics.normalized_entries;data.people=statistics.people;
     const byId=new Map(data.normalized_entries.map(e=>[e.id,e]));for(const row of [...data.groups.flatMap(g=>g.entries),...data.review])row.people=byId.get(row.id)?.people||[];
-    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-statistics.xlsx","Cache-Control":"no-store"}).end(entryWorkbook.buildEntryWorkbook(data));
+    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":files.attachment(files.file("申込統計", statistics.tournament, "xlsx"), "entry-statistics.xlsx"),"Cache-Control":"no-store"}).end(entryWorkbook.buildEntryWorkbook(data));
   }catch(e){res.status(500).json({error:"申込統計Excelを生成できませんでした"});}
 });
 app.get("/api/admin/entry-statistics/:id/group/:groupId/export.xlsx",requireAdmin,(req,res)=>{
@@ -4209,14 +4208,15 @@ app.get("/api/admin/entry-statistics/:id/group/:groupId/export.xlsx",requireAdmi
     if(statistics.error)return res.status(statistics.status||400).json(statistics);
     const workbook=entryWorkbook.buildGroupStatisticsWorkbook(statistics,req.params.groupId);
     if(!workbook)return res.status(404).json({error:"申込団体が見つかりません"});
-    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-statistics-group.xlsx","Cache-Control":"no-store"}).end(workbook);
+    const group = statistics.groups.find(g => g.id === req.params.groupId);
+    res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":files.attachment(files.file("団体別申込統計", statistics.tournament, "xlsx", group.name), "entry-statistics-group.xlsx"),"Cache-Control":"no-store"}).end(workbook);
   }catch(e){res.status(500).json({error:"団体別統計Excelを生成できませんでした"});}
 });
 app.get("/api/admin/entry-statistics/:id/corrections.xlsx",requireAdmin,(req,res)=>{
   const source=db.getEntryStatisticsSource(req.params.id);if(source.error)return res.status(404).json(source);
   source.normalized_entries=source.entries;
   const {buildCorrectionWorkbook}=require("./lib/entry-correction-workbook");
-  res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":"attachment; filename=entry-corrections.xlsx","Cache-Control":"no-store"}).end(buildCorrectionWorkbook(source));
+  res.set({"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":files.attachment(files.file("申込統計修正用", source.tournament, "xlsx"), "entry-corrections.xlsx"),"Cache-Control":"no-store"}).end(buildCorrectionWorkbook(source));
 });
 const entryCorrectionsUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024}}).single("file");
 app.post("/api/admin/entry-statistics/:id/corrections/read",requireLedgerOwner,entryCorrectionsUpload,(req,res)=>{
@@ -4254,10 +4254,8 @@ app.get("/api/tournaments/:id/aggregation.xlsx", requireAdmin, (req, res) => {
     for(const row of [...data.groups.flatMap(g=>g.entries),...data.review])row.people=byId.get(row.id)?.people||[];
     const buf = entryWorkbook.buildEntryWorkbook(data);
     // バイナリ転送用に厳格な設定 (圧縮無効・キャッシュ無効・正確な長さ)
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const filename = encodeURIComponent(`申込集計_${safeName}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("申込集計", tournament, "xlsx"), "aggregation.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4286,10 +4284,8 @@ app.get("/api/tournaments/:id/receipts.xlsx", requireAdmin, (req, res) => {
       issuer: req.query.issuer || "釧路卓球協会",
       president: req.query.president || "会長  山本 満",
     });
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const filename = encodeURIComponent(`領収書_${safeName}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("領収書", tournament, "xlsx"), "receipts.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4319,11 +4315,8 @@ app.get(["/api/tournaments/:id/standings.xlsx", leaguePath+"/standings.xlsx"], r
     }
     if (!Object.keys(standingsByEvent).length) return res.status(400).json({ error: "リーグ戦の対戦がまだありません" });
     const buf = reports.buildStandingsXlsx(tournament, standingsByEvent, matchesByEvent);
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const evPart = req.query.event ? "_" + String(req.query.event).replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_") : "";
-    const filename = encodeURIComponent(`リーグ順位表_${safeName}${evPart}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("リーグ順位表", tournament, "xlsx", req.query.event), "standings.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4349,10 +4342,8 @@ app.get("/api/tournaments/:id/match-cards.xlsx", requireAdmin, (req, res) => {
     const buf = reports.buildMatchCardsXlsx(tournament, matches, entrants, {
       only_playable: req.query.include_bye !== "1",
     });
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const filename = encodeURIComponent(`対戦票_${safeName}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("対戦票", tournament, "xlsx"), "match-cards.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4397,11 +4388,8 @@ function _sendBracketXlsx(req, res) {
     }
     const buf = reports.buildBracketXlsx(tournament, matches, entrants,
       { event: req.query.event || "", draw_meta: drawMeta, include_edit_sheet: isAdminDL, sheetStates });
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const evPart = req.query.event ? "_" + String(req.query.event).replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_") : "";
-    const filename = encodeURIComponent(`トーナメント表_${safeName}${evPart}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("トーナメント表", tournament, "xlsx", req.query.event), "bracket.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4778,10 +4766,8 @@ app.get("/api/tournaments/:id/applicants.xlsx", requireAdmin, (req, res) => {
     const entrants = db.getEntrants(req.params.id);
     if (!entrants.length) return res.status(400).json({ error: "申込がまだありません" });
     const buf = reports.buildApplicantsXlsx(tournament, entrants, {});
-    const safeName = (tournament.name || "tournament").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const filename = encodeURIComponent(`申込一覧_${safeName}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("申込一覧", tournament, "xlsx"), "applicants.xlsx"));
     res.setHeader("Content-Length", Buffer.byteLength(buf));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4795,14 +4781,11 @@ app.get("/api/tournaments/:id/applicants.xlsx", requireAdmin, (req, res) => {
 // 復元に使う機械可読のJSONと、人が開いて見る申込一覧のExcel(復元には使わない控え)。ブラウザのダウンロードとして返し、サーバには残さない。
 // 個人情報(連絡先・氏名)を含む。書き出しは監査ログに残す。
 function entryBackupFilename(t, ext) {
-  const ymd = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
-  const safe = String(t.name || "大会").replace(/[\\/:*?"<>|\r\n\t]/g, "_").slice(0, 60);
-  return `${ymd}_${safe}_申込バックアップ${ext}`;
+  return files.file("申込バックアップ", t, ext, ext === "xlsx" ? "一覧" : "", files.stamp());
 }
 function sendDownload(res, name, type, buf) {
-  const enc = encodeURIComponent(name);
   res.setHeader("Content-Type", type);
-  res.setHeader("Content-Disposition", `attachment; filename="entry-backup${/\.xlsx$/.test(name) ? ".xlsx" : ".json"}"; filename*=UTF-8''${enc}`);
+  res.setHeader("Content-Disposition", files.attachment(name, name.endsWith(".xlsx") ? "entry-backup.xlsx" : "entry-backup.json"));
   res.setHeader("Content-Length", Buffer.byteLength(buf));
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4814,7 +4797,7 @@ app.get("/api/tournaments/:id/entry-backup.json", requireArchiveOwner, (req, res
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   const b = db.exportEntryBackup(t.id);
   auditOwner(req, "entry_backup_export:" + String(t.id).slice(0, 8));
-  sendDownload(res, entryBackupFilename(t, ".json"), "application/json; charset=utf-8", JSON.stringify(b));
+  sendDownload(res, entryBackupFilename(t, "json"), "application/json; charset=utf-8", JSON.stringify(b));
 });
 app.get("/api/tournaments/:id/entry-backup.xlsx", requireArchiveOwner, (req, res) => {
   try {
@@ -4822,7 +4805,7 @@ app.get("/api/tournaments/:id/entry-backup.xlsx", requireArchiveOwner, (req, res
     if (!t) return res.status(404).json({ error: "大会が見つかりません" });
     const entrants = db.getEntrants(t.id);
     if (!entrants.length) return res.status(400).json({ error: "申込がまだありません" });
-    sendDownload(res, entryBackupFilename(t, "(一覧).xlsx"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", reports.buildApplicantsXlsx(t, entrants, {}));
+    sendDownload(res, entryBackupFilename(t, "xlsx"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", reports.buildApplicantsXlsx(t, entrants, {}));
   } catch (e) { console.error("entry-backup.xlsx error:", e); res.status(500).json({ error: "申込一覧の生成に失敗しました" }); }
 });
 // 復元: ファイルを本文(テキスト)で受け取る。先にプレビュー(何も変えない)、確定は別の呼び出し(直前に自動バックアップ・オーナーのみ・監査ログ)
@@ -5001,7 +4984,7 @@ app.post("/api/admin/snapshots", requireSnapshotOwner, async (req, res) => {
 function sendDbFile(res, p, filename) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  if (filename) res.download(p, filename); else res.download(p);
+  res.download(p, files.snapshot(filename));
 }
 // ダウンロード (オーナー・POST で X-Owner-Key を送らせる。ファイルをそのまま返す=全PII)
 app.post("/api/admin/snapshots/download", requireSnapshotOwner, (req, res) => {
@@ -5009,7 +4992,7 @@ app.post("/api/admin/snapshots/download", requireSnapshotOwner, (req, res) => {
   const p = db.snapshotPath(name);
   if (!p) return res.status(404).json({ error: "スナップショットが見つかりません" });
   auditOwner(req, "backup_download", name);
-  sendDbFile(res, p);
+  sendDbFile(res, p, name);
 });
 // 復元成功時:応答を確実に送り切ってからプロセスを再起動する(systemd が復元後DBで再オープン)。
 // 固定msの当て推量ではなく res 'finish'(本体送出完了)を契機にし、復元レスポンス自体の誤502を減らす。
@@ -5071,7 +5054,7 @@ app.get("/api/owner/db-download", requireSnapshotOwner, async (req, res) => {
     const p = db.snapshotPath(snap.name);
     if (!p) return res.status(500).json({ error: "スナップショット生成に失敗しました" });
     auditOwner(req, "db_download", snap.name);
-    sendDbFile(res, p, "tournament-" + snap.name.replace(/^manual_/, ""));
+    sendDbFile(res, p, snap.name);
   } catch (e) { res.status(500).json({ error: "DB保存に失敗しました: " + e.message }); }
 });
 // 全選手の削除 (取り返しのつかない操作)。実行前に自動バックアップ + 件数の打鍵確認 + 担当コードを要求。
@@ -5568,7 +5551,7 @@ app.get("/api/admin/tournaments/:id/referee-court-qr", requireAdmin, async (req,
     courts.push({ court: l.court, url, qr });
   }
   res.json({
-    tournament_id: links.tournament_id, tournament_name: links.tournament_name, base, count: n,
+    tournament_id: links.tournament_id, tournament_name: links.tournament_name, tournament_date: t?.date, base, count: n,
     passcode_required: !!(t && t.referee_passcode_required),
     courts,
   });
@@ -5887,10 +5870,8 @@ app.get("/api/tournaments/:id/bracket/roster-template.xlsx", requireAdmin, (req,
       } catch (e) { type = "singles"; }
     }
     const buf = reports.buildRosterTemplateXlsx(tournament, event, type);
-    const safe = (s) => String(s || "").replace(/[^\w一-龯ぁ-んァ-ヶー]/g, "_");
-    const filename = encodeURIComponent(`取込テンプレ_${safe(event) || type}.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("取込テンプレート", tournament, "xlsx", event || type), "roster-template.xlsx"));
     res.setHeader("Cache-Control", "no-store");
     res.send(buf);
   } catch (e) { res.status(500).json({ error: "テンプレ生成に失敗: " + e.message }); }
@@ -5910,9 +5891,8 @@ app.get("/api/blank-bracket.xlsx", requireAdmin, (req, res) => {
       venue: String(req.query.venue || "").slice(0, 100),
       positionsFn: db.bracketPositions,
     });
-    const filename = encodeURIComponent(`白紙トーナメント表_${size}名.xlsx`);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${filename}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("白紙トーナメント表", { name: req.query.title, date: req.query.date }, "xlsx", req.query.event, size + "名"), "blank-bracket.xlsx"));
     res.setHeader("Cache-Control", "no-store");
     res.send(buf);
   } catch (e) { res.status(500).json({ error: "白紙トーナメント表の生成に失敗: " + e.message }); }
@@ -6339,9 +6319,8 @@ app.get("/api/public/tournaments/:id/entry-template.xlsx", entryLimits.template,
     const tournament = req.entryTournament;
     const buf = entryTemplate.buildEntryTemplate({ tournament, events: _templateEvents(tournament),
       fieldConfig: db.resolveFieldConfig(tournament) });
-    const fname = `申込テンプレート_${String(tournament.name || "大会").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40)}.xlsx`;
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="entry-template.xlsx"; filename*=UTF-8''${encodeURIComponent(fname)}`);
+    res.setHeader("Content-Disposition", files.attachment(files.file("申込テンプレート", tournament, "xlsx"), "entry-template.xlsx"));
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Robots-Tag", "noindex");
     res.send(buf);

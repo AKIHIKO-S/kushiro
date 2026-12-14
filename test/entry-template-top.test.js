@@ -59,7 +59,7 @@ test("③④ 連絡先もログインもなしでダウンロードでき、記�
   const dl = await call("GET", `/api/public/tournaments/${t.id}/entry-template.xlsx`);
   assert.equal(dl.status, 200, dl.body.toString().slice(0, 200));
   assert.match(dl.headers["content-type"], /spreadsheetml/);
-  assert.match(decodeURIComponent(dl.headers["content-disposition"]), /申込テンプレート_テンプレ検証大会\.xlsx/, "ファイル名は大会名だけ(担当者の情報を使わない)");
+  assert.equal(decodeURIComponent(dl.headers["content-disposition"].split("filename*=UTF-8''")[1]), "申込テンプレート2099年12月06日テンプレ検証大会.xlsx", "担当者の情報を使わない");
   const wb = XLSX.read(dl.body, { type: "buffer" });
   const ws = wb.Sheets[wb.SheetNames.find(n => n.includes("一般男子"))];
   const range = XLSX.utils.decode_range(ws["!ref"]);

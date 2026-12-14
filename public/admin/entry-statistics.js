@@ -260,8 +260,8 @@
       const nav = h("nav", {class:"es-nav","aria-label":"統計の表示"}, tabs.map(([key,title,symbol])=>
         button([symbol ? icon(symbol) : null,title],()=>setTab(key),{"data-key":"tab-"+key,"aria-current":S.tab===key?"page":null})));
       const exports = S.tab!=="report" && !annual() && !fromRecords(S.data.selected) ? [
-        currentGroup() ? tool("FileSpreadsheet","表示中の団体のExcel",()=>download("/group/"+encodeURIComponent(S.group)+"/export.xlsx","申込統計_"+currentGroup().name),"es-primary") : null,
-        tool("FileSpreadsheet","大会全体のExcel",()=>download("/export.xlsx","申込統計_"+S.data.tournament.name))
+        currentGroup() ? tool("FileSpreadsheet","表示中の団体のExcel",()=>download("/group/"+encodeURIComponent(S.group)+"/export.xlsx","団体別申込統計",currentGroup().name),"es-primary") : null,
+        tool("FileSpreadsheet","大会全体のExcel",()=>download("/export.xlsx","申込統計"))
       ] : [];
       return h("header", {class:"es-toolbar"},
         h("div",{class:"es-line"},h("h1",{},"申込・参加費の統計"),segments,nav,
@@ -549,6 +549,12 @@
           h("div",{class:"es-scale"},"少ない",[0,1,2,3,4,5,6].map(i=>h("i",{class:"es-heat"+i})),"多い　表示範囲の最大値が基準"),
           annual()?text("「なし」は前年度の比較大会が未設定の箇所です。"):null),spot));
     }
+    function reportTitle() {
+      const target = annual() ? { name: S.data.selected.year + "年度" } : S.data.tournament;
+      // フリーワードは氏名等を含み得るので保存名には出さない。
+      const scope = currentGroup()?.name || (S.filter ? "絞込" : "");
+      return KTTAFiles.title("申込統計", target, scope, label(S.metric));
+    }
     function exportCsv() {
       const key=S.metric, rows=visibleRows();
       const raw=(m,k)=>metricValue(m,k)??asText(m,k);
@@ -568,8 +574,7 @@
         return '"'+(/^[\s\u0000-\u001f]*[=+@-]/.test(value.normalize("NFKC"))?"'":"")+value.replaceAll('"','""')+'"';
       }).join(",")).join("\r\n");
       const url=URL.createObjectURL(new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"}));
-      const filename=["申込統計",title(),currentGroup()?.name||S.filter,label(key)].filter(Boolean).join("_").replace(/[\\/:*?"<>|]/g,"_");
-      h("a",{href:url,download:filename+".csv"}).click();
+      h("a",{href:url,download:reportTitle()+".csv"}).click();
       root.setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function commentary(rows) {
@@ -614,16 +619,25 @@
       else setTab("report");
     }
     // ブラウザの印刷操作でも明細・操作ボタンは含めない。平常時は帳票のDOMを作らない。
+    let originalTitle;
     function beforePrint() {
-      if (!alive() || !S.data || box.getAttribute("aria-busy")==="true" || !box.querySelector(".es-toolbar") || box.querySelector(".es-report")) return;
+      if (!alive() || !S.data || box.getAttribute("aria-busy")==="true" || !box.querySelector(".es-toolbar")) return;
+      originalTitle ??= doc.title;
+      doc.title = reportTitle();
+      if (box.querySelector(".es-report")) return;
       const node=report();
       node.classList.add("es-only-print");
       box.append(node);
     }
-    function afterPrint() { box.querySelector(".es-only-print")?.remove(); }
+    function afterPrint() {
+      box.querySelector(".es-only-print")?.remove();
+      if (originalTitle != null) doc.title = originalTitle;
+      originalTitle = undefined;
+    }
     root.addEventListener("beforeprint",beforePrint);
     root.addEventListener("afterprint",afterPrint);
     disposePrint=()=>{
+      afterPrint();
       root.removeEventListener("beforeprint",beforePrint);
       root.removeEventListener("afterprint",afterPrint);
     };
@@ -729,10 +743,10 @@
       const save = h("button", { type: "submit", class: "es-button", disabled: S.saving }, "比較条件を保存"); form.append(save, message);
       return h("details", { class: "es-settings" }, h("summary", {}, "比較対象と原資料の確認設定"), text((t.closed ? "締切後" : "締切前") + " · " + (DATA_STATUS[values.data_status] || "原資料未確認")), text("全件確認済みへの変更は、申込原資料の全件性を実際に確認した大会だけに行ってください。結果資料だけの復元は比較に使いません。"), form);
     }
-    function download(tail, label) {
+    function download(tail, label, group) {
       // 通常のGETと同じ管理者認証・セッションを保つ既存ダウンロード処理を使う。
       const app = typeof A !== "undefined" ? A : root.A; // eslint-disable-line no-undef
-      return app.downloadAuthedFile(path(tail), label + ".xlsx");
+      return app.downloadAuthedFile(path(tail), KTTAFiles.file(label, S.data.tournament, "xlsx", group));
     }
     async function showCorrectionPreview(changes, target) {
       target.replaceChildren(text("変更内容を確認しています…"));
@@ -842,7 +856,7 @@
         finally { file.value = ""; }
       } });
       return h("section", { class: "es-corrections" }, h("details", {}, h("summary", {}, "名簿・参加費を修正する"), text("選手IDが紐づく氏名・かなは選手DBで修正します。申込明細の変更は確認後に適用します。"),
-        h("div", { class: "es-actions" }, button("修正用Excelを取得", () => download("/corrections.xlsx", "申込統計_修正用"), { class: "es-button" }), doc.documentElement.dataset.operatorRole === "owner" ? h("label", { class: "es-file" }, "修正用Excelを読み込む", file) : null)), h("div", { id: "es-correction-preview", role: "region", "aria-label": "修正内容の確認" }));
+        h("div", { class: "es-actions" }, button("修正用Excelを取得", () => download("/corrections.xlsx", "申込統計修正用"), { class: "es-button" }), doc.documentElement.dataset.operatorRole === "owner" ? h("label", { class: "es-file" }, "修正用Excelを読み込む", file) : null)), h("div", { id: "es-correction-preview", role: "region", "aria-label": "修正内容の確認" }));
     }
     // 取り込み・取り消し・対応づけはモーダルで行い、閉じたら数字を読み直す
     function openRecords() { return root.ParticipationUI && root.ParticipationUI.open({ onClose: () => { if (alive()) load(); } }); }

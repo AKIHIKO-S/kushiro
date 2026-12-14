@@ -756,7 +756,7 @@ Object.assign(A, {
      const blob = await res.blob();
      const url = URL.createObjectURL(blob);
      const a = document.createElement("a");
-     a.href = url; a.download = name; document.body.appendChild(a); a.click();
+     a.href = url; a.download = KTTAFiles.fromResponse(res, KTTAFiles.snapshot(name)); document.body.appendChild(a); a.click();
      a.remove(); URL.revokeObjectURL(url);
      toast("ダウンロードしました", "ok");
    } catch (e) { toast("通信エラー: " + e.message, "err"); }
@@ -1143,7 +1143,7 @@ Object.assign(A, {
      if (inTitle.value.trim()) q.set("title", inTitle.value.trim());
      if (inDate.value) q.set("date", inDate.value);
      if (inVenue.value.trim()) q.set("venue", inVenue.value.trim());
-     A.downloadAuthedFile(`/api/blank-bracket.xlsx?${q.toString()}`, `白紙トーナメント表_${n}名.xlsx`);
+     A.downloadAuthedFile(`/api/blank-bracket.xlsx?${q.toString()}`, KTTAFiles.file("白紙トーナメント表", {name:inTitle.value, date:inDate.value}, "xlsx", inEvent.value, n + "名"));
    } }, "Excelを出力"));
  bg = openModal("白紙トーナメント表(罫線のみ)", body, foot);
  },
@@ -1440,8 +1440,8 @@ Object.assign(A, {
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.openEntryChanges(t) }, "変更履歴"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadApplicantsXlsx(t) }, "申込一覧をExcel"),
  h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadAggregation(t) }, "集計表をExcel"),
- h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, "受付名簿") }, "受付名簿を印刷"),
- h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, `受付名簿_${t.name || "大会"}.xlsx`) }, "受付名簿をExcel"),
+ h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, KTTAFiles.title("受付名簿", t)) }, "受付名簿を印刷"),
+ h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, KTTAFiles.file("受付名簿", t, "xlsx")) }, "受付名簿をExcel"),
  )));
 
  // ─── 大会運営ガイド (5ステップの導線) #195 ───
@@ -1728,7 +1728,7 @@ Object.assign(A, {
      { year: "numeric", month: "long", day: "numeric" });
    const no = String(Math.floor(Math.random() * 9999) + 1).padStart(4, "0");
    const html = `<!DOCTYPE html><html><head>
-<meta charset="UTF-8"><title>領収書</title>
+<meta charset="UTF-8"><title>${esc(KTTAFiles.title("領収書", t, no))}</title>
 <style>
   body { font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
     padding: 40px; background: #f9f9f9; }
@@ -1840,7 +1840,7 @@ Object.assign(A, {
  });
  } }, "URLをコピー"),
  h("a", { className: "btn btn-ghost",
- href: qrUrl, target: "_blank", download: `qr_${t.id}.png` },
+ href: qrUrl, target: "_blank", download: KTTAFiles.file("観戦QR", t, "svg") },
  "QR画像を保存"),
  h("button", { className: "btn btn-ghost",
  onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる"),
@@ -2046,7 +2046,7 @@ Object.assign(A, {
        search, chips,
        h("button", { className: "btn btn-sm btn-ghost", onClick: () => {
          const blob = new Blob([csvOf(d)], { type: "text/csv" });
-         const a = h("a", { href: URL.createObjectURL(blob), download: `${t.name}_申込一覧.csv` });
+         const a = h("a", { href: URL.createObjectURL(blob), download: KTTAFiles.file("申込一覧", t, "csv") });
          document.body.appendChild(a); a.click(); a.remove();
        } }, "CSVで保存")));
      parts.push(tbWrap);
@@ -2260,7 +2260,7 @@ Object.assign(A, {
      h("div", { className: "text-sm text-sub", style: { lineHeight: "1.7" } }, "1つの団体の選手を、テンプレートに記入してまとめて登録します(氏名・ふりがな・所属・参加区分)。締切後も登録できます。"),
      h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-sm btn-ghost", style: { minHeight: "44px" },
-         onClick: () => A.downloadAuthedFile(path + "-template.xlsx", `本部登録テンプレート_${t.name || "tournament"}.xlsx`) }, "テンプレートをダウンロード"),
+         onClick: () => A.downloadAuthedFile(path + "-template.xlsx", KTTAFiles.file("本部登録テンプレート", t, "xlsx")) }, "テンプレートをダウンロード"),
        h("button", { type: "button", className: "btn btn-sm", style: { minHeight: "44px" }, onClick: () => fileIn.click() }, "記入したExcelを読み込む"),
        fileIn, bulkRegister),
      bulkMsg);
@@ -3672,15 +3672,15 @@ Object.assign(A, {
  h("button", { className: "btn btn-sm",
  style: { background: "#ccfbf1", color: "#0f766e", borderColor: "#5eead4" },
  title: "支部色分け・男女/種目タブ・ふりがな順・重複ハイライト・A4見開き印刷",
- onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/roster.html`, "名簿_"+(t.name||"")) },
+ onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/roster.html`, KTTAFiles.title("選手名簿", t)) },
  "名簿 (印刷・支部色分け)"),
  h("button", { className: "btn btn-sm",
  style: { background: "#dcfce7", color: "#14532d", borderColor: "#86efac" },
  title: "当日受付用。所属別の確定名簿・保存済み参加費・受付欄を印刷",
- onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, "受付名簿_"+(t.name||"")) },
+ onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/reception.html`, KTTAFiles.title("受付名簿", t)) },
  "受付名簿 (参加費付き)"),
  h("button", { className: "btn btn-sm btn-ghost",
- onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, `受付名簿_${t.name || "大会"}.xlsx`) }, "受付名簿をExcel"),
+ onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/reception.xlsx`, KTTAFiles.file("受付名簿", t, "xlsx")) }, "受付名簿をExcel"),
  h("button", { className: "btn btn-sm btn-ghost",
  onClick: () => A.openEntrantsTab(t.id) }, "詳細編集"),
  ),
@@ -3826,7 +3826,7 @@ Object.assign(A, {
    } catch (e) { toast("失敗: " + e.message, "err"); }
  } }, "実行 (番号を割当)"),
  h("button", { className: "btn btn-ghost",
- onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/roster.html`, "名簿_"+(t.name||"")) },
+ onClick: () => A.openAuthedHtmlWindow(`/api/tournaments/${t.id}/roster.html`, KTTAFiles.title("選手名簿", t)) },
  "重複管理表を表示"),
  h("button", { className: "btn btn-ghost",
  onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる"),
@@ -4011,7 +4011,7 @@ Object.assign(A, {
    return toast("試合データがありません。先にトーナメント表を取込んでください。", "err");
  }
  // 管理キー付き fetch → Blob DL(requireAdmin のためヘッダ必須)
- return A.downloadAuthedFile(`/api/tournaments/${t.id}/match-cards.xlsx`, `対戦票_${t.name || "tournament"}.xlsx`);
+ return A.downloadAuthedFile(`/api/tournaments/${t.id}/match-cards.xlsx`, KTTAFiles.file("対戦票", t, "xlsx"));
  } catch (e) {
  toast("ダウンロード失敗: " + e.message, "err");
  }
@@ -4019,12 +4019,12 @@ Object.assign(A, {
 
  // ── 集計表ダウンロード ──
  async downloadAggregation(t) {
- return A.downloadAuthedFile(`/api/tournaments/${t.id}/aggregation.xlsx`, `申込集計_${t.name || "tournament"}.xlsx`);
+ return A.downloadAuthedFile(`/api/tournaments/${t.id}/aggregation.xlsx`, KTTAFiles.file("申込集計", t, "xlsx"));
  },
  // ── 申込一覧 Excel ダウンロード (申込台帳・Googleスプレッドシート代替) ──
  async downloadApplicantsXlsx(t) {
  // 管理キー付き fetch → Blob DL(requireAdmin のためヘッダ必須)
- return A.downloadAuthedFile(`/api/tournaments/${t.id}/applicants.xlsx`, `申込一覧_${t.name || "tournament"}.xlsx`);
+ return A.downloadAuthedFile(`/api/tournaments/${t.id}/applicants.xlsx`, KTTAFiles.file("申込一覧", t, "xlsx"));
  },
 
  // ── 領収書 一括出力ダイアログ ──
@@ -4111,7 +4111,7 @@ Object.assign(A, {
  // Excel 領収書 ダウンロード (堅牢: バイナリを JS で触らない直接DL)
  async downloadReceiptsXlsx(t) {
  // 管理キー付き fetch → Blob DL(requireAdmin のためヘッダ必須)
- return A.downloadAuthedFile(`/api/tournaments/${t.id}/receipts.xlsx`, `領収書_${t.name || "tournament"}.xlsx`);
+ return A.downloadAuthedFile(`/api/tournaments/${t.id}/receipts.xlsx`, KTTAFiles.file("領収書", t, "xlsx"));
  },
 
  // 領収書HTMLのURLを組み立て (個別発行=team / 連番開始=start_no) #272
@@ -4170,7 +4170,7 @@ Object.assign(A, {
  }
  const blob = await resp.blob();
  const u = URL.createObjectURL(blob);
- const a = document.createElement("a"); a.href = u; a.download = filename; a.rel = "noopener";
+ const a = document.createElement("a"); a.href = u; a.download = KTTAFiles.fromResponse(resp, filename); a.rel = "noopener";
  document.body.appendChild(a); a.click();
  setTimeout(() => { a.remove(); URL.revokeObjectURL(u); }, 1000);
  toast("ダウンロードしました", "ok");
@@ -4213,7 +4213,7 @@ Object.assign(A, {
  // フォールバック: 強制ダウンロード
  const a = document.createElement("a");
  a.href = url;
- a.download = `領収書_${t.name}${team ? "_" + team : ""}.html`;
+ a.download = KTTAFiles.file("領収書", t, "html", team);
  document.body.appendChild(a);
  a.click();
  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
@@ -4697,13 +4697,13 @@ Object.assign(A, {
      // Excel導線(P4): 出力=管理DL(先頭タブが割当表シート)。取込=下書きへ反映(差分パネルで検収)。
      const xlOutB = h("button", { className: "btn btn-sm btn-ghost",
        title: "先頭タブ「割当表(編集用)」を直して、そのまま取込できます",
-       onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/bracket/export.xlsx?event=${encodeURIComponent(event)}`, `トーナメント表_${event}.xlsx`) }, "Excelへ出力");
+       onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/bracket/export.xlsx?event=${encodeURIComponent(event)}`, KTTAFiles.file("トーナメント表", t, "xlsx", event)) }, "Excelへ出力");
      const xlInB = h("button", { className: "btn btn-sm btn-ghost", onClick: () => sheetImportXlsx() }, "Excelから取込");
      // 取込テンプレ(オーナー要望 2026-07-18): 種目タイプ(シングルス/ダブルス/団体)に合った空の
      // 記入用Excelを配布。記入した枠番号=トーナメンの枠・組番号(番号一致保証)。
      const tplB = h("button", { className: "btn btn-sm btn-ghost",
        title: "枠番号・選手名を書いて「Excelから取込」で読み込むと、その番号どおりに表が作れます(名簿に居ない選手は自動で出場登録)",
-       onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/bracket/roster-template.xlsx?event=${encodeURIComponent(event)}`, `取込テンプレ_${event}.xlsx`) }, "取込テンプレ");
+       onClick: () => A.downloadAuthedFile(`/api/tournaments/${t.id}/bracket/roster-template.xlsx?event=${encodeURIComponent(event)}`, KTTAFiles.file("取込テンプレート", t, "xlsx", event)) }, "取込テンプレ");
      previewBox.appendChild(h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "6px" } },
        h("b", { style: { fontSize: "13.5px" } }, "表の編集"), badge,
        st.unplaced.length ? h("span", { style: { background: "#fee2e2", color: "#b91c1c", fontWeight: 700, fontSize: "12px", padding: "3px 10px", borderRadius: "999px" } }, "未配置 " + st.unplaced.length + "名") : null,
@@ -4903,7 +4903,7 @@ Object.assign(A, {
      const tName = (O.state && O.state.tournament && O.state.tournament.name) || "";
      const now = new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
      const html = '<!doctype html><html lang="ja"><head><meta charset="utf-8">'
-       + '<title>組合せ変更のお知らせ</title>'
+       + '<title>' + esc(KTTAFiles.title("組合せ変更のお知らせ", O.state?.tournament, event, "第" + toRev + "版")) + '</title>'
        + '<style>@page{size:A4 portrait;margin:14mm}'
        + 'body{font-family:"Hiragino Sans","Yu Gothic",system-ui,sans-serif;color:#1c1917;margin:0}'
        + 'h1{font-size:9mm;margin:0 0 2mm;border-bottom:1mm solid #1c1917;padding-bottom:2mm}'
@@ -8099,7 +8099,7 @@ Object.assign(A, {
  if (!(await A.ensureOwner())) return;   // 全データ書き出しはオーナー権限
  const r = await A.ownerFetch("/api/export/all");
  if (!r.ok) return toast("エクスポート失敗: " + ((r.json && r.json.error) || r.status), "err");
- downloadJSON(`tabletennis-${new Date().toISOString().slice(0,10)}.json`, r.json);
+ downloadJSON(KTTAFiles.exportName("全データ", "json"), r.json);
  },
 
  // 個人情報を含む書き出しの前の確認(ブラウザ標準の confirm ではなく画面内のダイアログ)
@@ -8128,7 +8128,7 @@ Object.assign(A, {
    if (!r?.ok || !Array.isArray(r.json?.rows)) return toast("書き出せませんでした。ログイン状態を確認してください。", "err");
    const columns = players ? ["名前", "ふりがな", "所属", "性別", "出場", "試合勝", "試合負"]
      : ["大会", "日付", "種目", "ラウンド", "勝者", "勝者所属", "敗者", "敗者所属", "勝セット", "敗セット", "セット詳細"];
-   downloadCSV(name + ".csv", [columns, ...r.json.rows.map(row => row.map(cell =>
+   downloadCSV(KTTAFiles.exportName(players ? "全選手" : "全試合", "csv"), [columns, ...r.json.rows.map(row => row.map(cell =>
      typeof cell === "string" && /^[\t\r\n ]*[=+\-@]/.test(cell) ? "'" + cell : cell))]);
  },
 
@@ -8472,9 +8472,7 @@ Object.assign(A, {
      const res = await fetch("/api/owner/db-download", { headers: A._ownerHeaders() });
      if (!res.ok) { const j = await res.json().catch(() => ({})); return toast("失敗: " + (j.error || res.status), "err"); }
      const blob = await res.blob();
-     const cd = res.headers.get("content-disposition") || "";
-     const m = /filename="?([^"]+)"?/.exec(cd);
-     const name = (m && m[1]) || ("tournament-" + new Date().toISOString().slice(0, 10) + ".db");
+     const name = KTTAFiles.fromResponse(res, KTTAFiles.exportName("DBバックアップ", "db"));
      const url = URL.createObjectURL(blob);
      const a = document.createElement("a"); a.href = url; a.download = name;
      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
@@ -9561,7 +9559,7 @@ const O = {
            h("button", { className: "btn btn-sm btn-ghost", title: "この種目のリーグ順位表(星取)をExcelで出力",
              onClick: () => A.downloadAuthedFile(
                `/api/tournaments/${tid}/standings.xlsx?event=` + encodeURIComponent(event),
-               `リーグ順位表_${event}.xlsx`) }, "順位表をExcelに出力")));
+               KTTAFiles.file("リーグ順位表", O.state?.tournament, "xlsx", event)) }, "順位表をExcelに出力")));
          const byBlock = Array.isArray(blocks) ? { "": blocks } : blocks;
          Object.keys(byBlock).sort().forEach(bk => {
            area.appendChild(TT.leagueTableEl(bk, byBlock[bk], (sd.matches || []).filter(m => m.block === bk)));
@@ -9650,7 +9648,7 @@ const O = {
      h("div", { className: "op-phase" },
        h("span", { className: "op-phase-label" }, "記録・出力"),
        h("div", { className: "op-phase-row" },
-         hero("Excelに出力", "両山トーナメント表(パーサーデータ付き=あとで直して取り込める)をExcelで出力。手修正・印刷用。", () => A.downloadAuthedFile(`/api/tournaments/${O.tournamentId}/bracket/export.xlsx?event=${encodeURIComponent(sel)}`, `トーナメント表_${sel}.xlsx`)),
+         hero("Excelに出力", "両山トーナメント表(パーサーデータ付き=あとで直して取り込める)をExcelで出力。手修正・印刷用。", () => A.downloadAuthedFile(`/api/tournaments/${O.tournamentId}/bracket/export.xlsx?event=${encodeURIComponent(sel)}`, KTTAFiles.file("トーナメント表", O.state?.tournament, "xlsx", sel))),
          dropdown("印刷など", [
            ddItem("全画面・印刷", "トーナメント表を全画面表示して印刷します。", () => O.openVisualBracket()),
            ddItem("Excelを直して反映", "出力したExcelを直して取り込み、その並びを正しい組合せとして反映(選手・結果はそのまま、位置だけ更新)。", () => O.importBracketXlsx(sel)),
@@ -11235,7 +11233,7 @@ const O = {
      h("span", { className: "text-xs", style: { fontWeight: 700 } }, "③ 操作担当コード:"), drawnBy));
  const foot = h("div", { className: "flex gap-2", style: { flexWrap: "wrap" } },
    h("button", { className: "btn btn-ok", onClick: doConfirm }, "④ この並びで確定"),
-   h("button", { className: "btn btn-ghost", title: "両山トーナメント表をExcelで出力", onClick: () => A.downloadAuthedFile(`/api/tournaments/${tid}/bracket/export.xlsx?event=${encodeURIComponent(event)}`, `トーナメント表_${event}.xlsx`) }, "Excel出力"),
+   h("button", { className: "btn btn-ghost", title: "両山トーナメント表をExcelで出力", onClick: () => A.downloadAuthedFile(`/api/tournaments/${tid}/bracket/export.xlsx?event=${encodeURIComponent(event)}`, KTTAFiles.file("トーナメント表", O.state?.tournament, "xlsx", event)) }, "Excel出力"),
    h("button", { className: "btn", style: { background: "#b45309", color: "#fff" }, onClick: doUndo }, "直前の抽選を取消"));
  openModal("抽選ドロー（" + event + "）", body, foot);
  },
@@ -12214,7 +12212,7 @@ const O = {
    (pass ? '<div class="pass">報告時に「会場パスコード」の入力が必要です</div>' : "") +
    "</div>").join("");
  const html = '<!doctype html><html lang="ja"><head><meta charset="utf-8">' +
-   "<title>審判コート別QR - " + e(data.tournament_name || "大会") + "</title><style>" +
+   "<title>" + e(KTTAFiles.title("審判コート別QR", {name:data.tournament_name, date:data.tournament_date})) + "</title><style>" +
    "*{box-sizing:border-box}" +
    'body{font-family:-apple-system,"Hiragino Kaku Gothic ProN",sans-serif;margin:12mm;color:#111}' +
    "h1{font-size:17px;margin:0 0 2mm}.sub{font-size:11px;color:#555;margin:0 0 6mm;line-height:1.5}" +
@@ -12456,7 +12454,7 @@ const O = {
    if (L.nBlocks > 1) pages.push('<div class="pb-page"><h2>決勝トーナメント</h2>' + _printFinalsHTML(L, bdata.matches || []) + stampHtml + "</div>");
    const html =
      '<!doctype html><html lang="ja"><head><meta charset="utf-8">' +
-     '<title>' + esc(tName) + " - " + esc(selectedEv) + '</title>' +
+     '<title>' + esc(KTTAFiles.title("トーナメント表", O.state?.tournament, selectedEv, mihon ? "見本" : "")) + '</title>' +
      '<style id="pgsize">@page{size:A3 landscape;margin:8mm}</style>' +
      '<style>' +
      'body{font-family:"Hiragino Sans","Yu Gothic",system-ui,sans-serif;padding:0;margin:4mm;color:#1c1917}' +
@@ -13893,10 +13891,7 @@ const O = {
  : `/api/tournaments/${O.tournamentId}/bracket/export`;
  const data = await api.get(url);
  if (data.error) return toast(data.error, "err");
- const name = O.state.tournament.name.replace(/[^\w぀-ヿ一-龯]/g, "_");
- const filename = ev
- ? `bracket_${name}_${ev}.json`
- : `bracket_${name}_all.json`;
+ const filename = KTTAFiles.file("トーナメント表", O.state.tournament, "json", ev || "全種目");
  downloadJSON(filename, data);
  toast(`書き出し完了: ${filename}`, "ok");
  },
@@ -14622,7 +14617,8 @@ const EnT = {
  e.gender === "female" ? "女子" : "男子",
  e.player_id ? "連携済" : "未連携",
  ]));
- downloadCSV(`entrants_${EnT.filterEvent || "all"}.csv`, rows);
+ const tournament = document.getElementById("enTournamentSel")?.selectedOptions[0]?.dataset;
+ downloadCSV(KTTAFiles.file("出場者一覧", tournament, "csv", EnT.filterEvent || "全種目"), rows);
  },
 };
 

@@ -56,7 +56,10 @@ test("2つのPDFをJST日付名で返し、保存済み申込詳細と参考徴�
   const before = structuredClone(opts);
   const attachments = await buildEntryMailAttachments(opts);
   assert.equal(attachments.length, 2);
-  assert.deepEqual(attachments.map(a => a.filename), ["20261209_申込控え.pdf", "20261209_個人別参加費明細_参考.pdf"]);
+  assert.deepEqual(attachments.map(a => a.filename), [
+    "申込控え2026年12月20日架空検証大会_20261209_010203.pdf",
+    "個人別参加費明細（参考）2026年12月20日架空検証大会_20261209_010203.pdf",
+  ]);
   const [receipt, fees] = await Promise.all(attachments.map(extract));
   for (const word of ["架空検証大会", "架空体育館", "受付台帳ID: 4321", "2026/12/09 01:02:03 JST", "2026/12/09 00:59:58 JST", "最新保存状態", "釧路卓球協会", "powerd by KTTA Platform"]) {
     assert.ok(receipt.text.includes(word), word);

@@ -608,11 +608,11 @@
       h("div", { class: "ed-btns" },
         h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().downloadAggregation(t) }, "集計表をExcelで保存"),
         h("button", { class: "ed-btn ed-btn--main", type: "button",
-          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/reception.html", "受付名簿_" + (t.name || "")) }, "名簿を印刷"),
+          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/reception.html", KTTAFiles.title("受付名簿", t)) }, "名簿を印刷"),
         h("button", { class: "ed-btn", type: "button",
-          onclick: () => app().downloadAuthedFile("/api/tournaments/" + t.id + "/reception.xlsx", "受付名簿_" + (t.name || "大会") + ".xlsx") }, "名簿をExcelで保存"),
+          onclick: () => app().downloadAuthedFile("/api/tournaments/" + t.id + "/reception.xlsx", KTTAFiles.file("受付名簿", t, "xlsx")) }, "名簿をExcelで保存"),
         h("button", { class: "ed-btn ed-btn--main", type: "button",
-          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html", "領収書_" + (t.name || "")) }, "領収書を印刷")),
+          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html", KTTAFiles.title("領収書", t)) }, "領収書を印刷")),
       h("div", { class: "ed-btns ed-btns--sub" },
         h("button", { class: "ed-btn", type: "button", onclick: () => app().openPlayerMatch(t) }, "選手DBと照合・連携")),
     ];
@@ -695,12 +695,11 @@
     const base = "/api/tournaments/" + encodeURIComponent(t.id);
     const opCode = () => { try { return (app().ownerOperator && app().ownerOperator()) || ""; } catch (_) { return ""; } };
     const q = (extra) => "?operator=" + encodeURIComponent(opCode()) + (extra || "");
-    const nameOf = (res, fb) => { const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get("Content-Disposition") || ""); try { return m ? decodeURIComponent(m[1]) : fb; } catch (_) { return fb; } };
     const download = async (path, fb) => {
       const res = await fetch(base + path, { headers: app()._ownerHeaders(), credentials: "same-origin" });
       if (!res.ok) { let e = ""; try { e = (await res.json()).error; } catch (_) {} return { ok: false, error: e || ("HTTP " + res.status) }; }
       const blob = await res.blob(), url = URL.createObjectURL(blob), a = doc.createElement("a");
-      a.href = url; a.download = nameOf(res, fb); doc.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+      a.href = url; a.download = KTTAFiles.fromResponse(res, fb); doc.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
       return { ok: true, name: a.download };
     };
     const saveBtn = h("button", { class: "ed-btn ed-btn--main", type: "button" }, "この大会の申込を保存する");
@@ -708,10 +707,10 @@
       if (!(await app().ensureOwner())) return;
       if (!root.confirm("この大会の申込を、このパソコンに保存します。\n\n個人情報(連絡先・氏名)を含みます。共有やコミットをしないでください。\n保存するのは、復元用のファイル(JSON)と、見るための一覧(Excel)の2つです。保存しますか？")) return;
       saveBtn.disabled = true;
-      const j = await download("/entry-backup.json", "申込バックアップ.json");
+      const j = await download("/entry-backup.json", KTTAFiles.file("申込バックアップ", t, "json", KTTAFiles.stamp()));
       if (!j.ok) { saveBtn.disabled = false; return toast("保存できませんでした: " + j.error, "err"); }
       await new Promise(r => setTimeout(r, 600));
-      const x = await download("/entry-backup.xlsx", "申込バックアップ(一覧).xlsx");
+      const x = await download("/entry-backup.xlsx", KTTAFiles.file("申込バックアップ", t, "xlsx", "一覧", KTTAFiles.stamp()));
       saveBtn.disabled = false;
       toast(x.ok ? "保存しました(復元用のファイルと、見るための一覧)" : "復元用のファイルを保存しました(一覧のExcelは、申込がまだ無いため作っていません)", "ok");
     });
@@ -1104,7 +1103,7 @@
         h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => { closeSheet(); app().openSubmissionEdit(t, r.submission_id, reload); } }, "内容を直す"),
         live.length ? h("button", { class: "ed-btn ed-btn--quiet", type: "button", onclick: () => cancelNow(r, live) }, "この申込を取り消す") : null,
         live.length ? h("button", { class: "ed-btn", type: "button",
-          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html?team=" + encodeURIComponent(r.team_name || ""), "領収書_" + (r.team_name || "")) }, "この団体の領収書を印刷") : null),
+          onclick: () => app().openAuthedHtmlWindow("/api/tournaments/" + t.id + "/receipt-print.html?team=" + encodeURIComponent(r.team_name || ""), KTTAFiles.title("領収書", S.data.tournament, r.team_name)) }, "この団体の領収書を印刷") : null),
       !app().session?.owner ? (live.length ? null : h("p", { class: "ed-sub" }, "この申込は取り消し済みです。")) : live.length
         ? h("div", { class: "ed-danger" }, h("p", { class: "ed-sub" }, "取り消しは出場を数から外すだけで、あとで元に戻せます。申込そのものを台帳から消す削除は、取り消した申込だけできます。"))
         : h("div", { class: "ed-danger" },

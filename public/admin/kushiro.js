@@ -172,7 +172,7 @@ async function leaguePage(root) {
     };
     const csv=rows.map(r=>r.map(cell).join(",")).join("\r\n");
     const url=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
-    el("a",{href:url,download:data.title+"_"+slot+"案比較.csv"}).click();
+    el("a",{href:url,download:KTTAFiles.file("リーグ編成",data,"csv",slot+"案比較")}).click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function updateAlerts() {
@@ -345,7 +345,7 @@ async function leaguePage(root) {
       }
       return;
     }
-    board.append(el("a",{href:path+"/standings.xlsx",download:"くしろリーグ順位表.xlsx"},"全ての部の順位表をExcel出力"));
+    board.append(el("a",{href:path+"/standings.xlsx",download:KTTAFiles.file("リーグ順位表",data,"xlsx")},"全ての部の順位表をExcel出力"));
     const rows=data.standings[block] || [];
     const matches=data.matches.filter(m=>m.block===block);
     const complete=matches.length && matches.every(m=>m.done);
