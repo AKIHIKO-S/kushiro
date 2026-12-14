@@ -184,7 +184,9 @@
     S.view = "list";
     frame("list", h("p", { class: "ed-loading" }, "大会を読み込んでいます…"));
     let d = null;
-    try { d = await api().get("/api/entry-desk/tournaments"); } catch (_) {}
+    const first = app().firstTournaments;
+    app().firstTournaments = null;
+    try { d = await (first || api().get("/api/entry-desk/tournaments")); } catch (_) {}
     if (S.view !== "list") return;
     if (!d || !Array.isArray(d.items)) {
       S.main.textContent = "";
@@ -236,7 +238,9 @@
     // 素の append は null を「null」という文字にするので、出さない部品は先に外す(大会が1件以下のとき)
     S.main.append(...[
       h("div", { class: "ed-head" }, h("h1", {}, isFull() ? "運営する大会を選ぶ" : "受付する大会を選ぶ"),
-        isFull() ? null : h("div", {}, h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().newTournament() }, "大会をつくる"))),
+        h("div", {class:"ed-filters"},
+          h("a", {class:"ed-btn",href:"/admin/historical-results.html?queue=1"}, "未照合の選手"),
+          isFull() ? null : h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().newTournament() }, "大会をつくる"))),
       d.items.length > 1 ? h("div", { class: "ed-tools" },
         h("div", { class: "ed-find" }, h("input", { class: "ed-search", type: "search", value: S.lq, placeholder: "大会名で探す", "aria-label": "大会を探す",
           oninput: (e) => { S.lq = e.target.value; renderTl(); } })),

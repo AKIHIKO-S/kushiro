@@ -11878,7 +11878,7 @@ function _deskPeople(e, members, teamEntry, identityFor) {
   return people;
 }
 function getEntryDeskList() {
-  const ts = sqlite.prepare(`SELECT * FROM tournaments`).all();
+  const ts = sqlite.prepare(`SELECT id,name,date,venue,entry_deadline,entries_open,status FROM tournaments`).all();
   const cnt = sqlite.prepare(`SELECT e.tournament_id AS tid, COUNT(*) AS n, COUNT(DISTINCT s.id) AS subs
     FROM entrants e LEFT JOIN entry_submissions s ON s.id=e.submission_id AND s.tournament_id=e.tournament_id
     WHERE COALESCE(NULLIF(e.status,''),'confirmed')='confirmed' GROUP BY e.tournament_id`).all();
@@ -13782,11 +13782,13 @@ function historicalTeamMatcher(tid,event,team) {
 }
 function historicalIdentityCandidates(slot) {
   const pool = _loadPlayerMatchPool();
+  const guidance={};
   const active = new Map(pool.rows.map(p=>[p.id,p]));
   const merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all();
   const successors = new Map(merged.map(p=>[p.id,p.merged_into]));
-  const lookup = (name,team) => {
+  const lookup = (name,team,role) => {
     const key = _playerNameKey(name);
+    const info=guidance[role]={source:team || "",hold:"原本で氏名を確認してください。"};
     if (!key) return [];
     // 同名候補を8件に切る前に全員の当時所属を照合する。
     const matches=historicalTeamMatcher(slot.tournament_id,slot.event,team);
@@ -13794,14 +13796,27 @@ function historicalIdentityCandidates(slot) {
     const same=exact.map(p=>({p,hit:matches(p)}))
       .sort((a,b)=>(b.hit?.rank||0)-(a.hit?.rank||0));
     const unique=same.filter(c=>c.hit).length===1 && !merged.some(old=>_playerNameKey(old.name)===key);
+    if(historicalAffiliation.fullNameMatch(name,name)){
+      if(!same.length)info.hold="氏名が一致する候補がありません。旧姓・旧字や読取結果を確認してください。";
+      else if(!historicalAffiliation.teamKey(team))info.hold="当時の所属が不明です。申込名簿を確認してください。";
+      else if(!same.some(c=>c.hit))info.hold="当時の所属を確認できません。別種目の名簿や所属期間を確認してください。";
+      else if(!unique || same.length>1)info.hold="同名や統合済みの記録があります。本人を確認してください。";
+      else if(!same[0].hit.eligible)info.hold="所属期間・学校の略称・種目と登録内容を確認してください。";
+      else info.hold="別名・異体字や選手番号を確認してください。";
+    }
     const result=[];
     for(const {p,hit} of same) {
       if(!/^\d{6}$/.test(p.player_no)) continue;
       const row={number:p.player_no,name:p.name,team:p.team || "",reason:_playerNameKey(p.name)===key?"氏名一致":"別名一致"};
       if(hit) {
+        row.evidence=hit.rank===3?"同じ大会の別種目":hit.rank===2?"大会日の所属履歴":"取込名簿と選手DB";
+        row.event_team=hit.team;
         row.reason+="・"+(hit.rank===3?"同じ大会の別種目の所属":hit.rank===2?"大会当日の所属":"原本とDBの所属")+"一致　"+hit.team;
         if(unique && (same.length===1 || hit.rank===2) && hit.eligible &&
-            historicalAffiliation.fullNameMatch(name,p.name)) row.preferred=true;
+            historicalAffiliation.fullNameMatch(name,p.name)) {
+          row.preferred=true;
+          info.hold="";
+        }
       }
       result.push(row);
     }
@@ -13823,12 +13838,13 @@ function historicalIdentityCandidates(slot) {
     }
     return result;
   };
-  const first=lookup(slot.name,slot.team), partner=slot.partner_name ? lookup(slot.partner_name,slot.partner_team) : [];
+  const first=lookup(slot.name,slot.team,"first"), partner=slot.partner_name ? lookup(slot.partner_name,slot.partner_team,"partner") : [];
   if(first[0]?.preferred && first[0].number===partner[0]?.number && partner[0].preferred) {
+    guidance.first.hold=guidance.partner.hold="ペアの両方に同じIDが該当します。別々に確認してください。";
     delete first[0].preferred;
     delete partner[0].preferred;
   }
-  return {first,partner};
+  return {first,partner,guidance};
 }
 let historicalReview;
 function updateHistoricalCurrentAffiliation(playerId, previousTeam, team) {
@@ -13875,12 +13891,24 @@ function historicalSlotRegistrationOptions(slot) {
   const occupied=sqlite.prepare(`SELECT 1 FROM historical_review_slots s JOIN players p
     ON p.id=s.player_id OR p.id=s.partner_player_id
     WHERE s.tournament_id=? AND s.event=? AND p.player_no=? LIMIT 1`);
-  for (const row of [...candidates.first,...candidates.partner]) {
-    if(row.preferred && occupied.get(slot.tournament_id,slot.event,row.number)) delete row.preferred;
-  }
   const registration = {};
   for (const [role,name,team,id] of [["first",slot.name,slot.team,slot.player_id],
     ["partner",slot.partner_name,slot.partner_team,slot.partner_player_id]]) {
+    const info=candidates.guidance[role];
+    if(info && id) {
+      const current=sqlite.prepare("SELECT team FROM players WHERE id=? AND merged_into IS NULL").get(id);
+      if(current) {info.current=current.team || "";info.hold="";}
+      else {
+        info.hold="統合前のIDです。統合先を確認し、「照合済みのIDを訂正」を選んでください。";
+        for(const c of candidates[role])delete c.preferred;
+      }
+    }
+    for(const row of candidates[role]) {
+      if(row.preferred && occupied.get(slot.tournament_id,slot.event,row.number)) {
+        if(!id)info.hold="同じ種目にこのIDの登録があります。枠番号を確認してください。";
+        delete row.preferred;
+      }
+    }
     registration[role] = historicalRegistrationOption([slot.tournament_id,slot.event,slot.slot,role],
       name,team,id,candidates[role]);
   }

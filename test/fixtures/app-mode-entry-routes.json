@@ -13,6 +13,7 @@
  "GET /api/admin/entry-statistics/:id/corrections.xlsx",
  "GET /api/admin/entry-statistics/:id/export.xlsx",
  "GET /api/admin/entry-statistics/:id/group/:groupId/export.xlsx",
+ "GET /api/admin/historical-ledgers",
  "GET /api/admin/historical-ledgers/:id",
  "GET /api/admin/historical-ledgers/:id/identity-candidates",
  "GET /api/admin/historical-ledgers/:id/matches/:matchId/review",

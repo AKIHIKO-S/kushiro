@@ -122,6 +122,7 @@
     const entity = () => annual() ? "大会" : fromRecords(S.data.selected) ? "所属" : "団体";
     function rememberMode() {
       const url = new URL(root.location.href);
+      if (!/^#statistics(?:\/|$)/.test(url.hash)) return;
       if (annual()) {
         url.searchParams.set("stats","annual");
         url.searchParams.set("fy",S.annualYear);

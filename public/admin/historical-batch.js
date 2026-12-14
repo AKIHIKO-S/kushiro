@@ -36,6 +36,80 @@
     });
   }
 
+  // 一覧の応答には氏名や選手番号を含めず、選んだ種目の台帳だけ開く。
+  async function showQueue($,request) {
+    const node=(tag,text)=>{
+      const el=document.createElement(tag);
+      if(text!==undefined)el.textContent=text;
+      return el;
+    };
+    document.title="未照合の選手 | KTTA";
+    document.querySelector("h1").textContent="未照合の選手";
+    $("tournamentTitle").textContent="過去の大会から種目を選び、選手IDを照合します。";
+    $("message").textContent="大会を集計しています…";
+    const {items}=await request("/api/admin/historical-ledgers");
+    $("message").textContent="";
+    const year=$("hqYear"),filter=$("hqFilter"),search=$("hqSearch"),list=$("hqList");
+    const fiscal=t=>/^\d{4}-\d{2}/.test(t.date)?String(Number(t.date.slice(0,4))-Number(Number(t.date.slice(5,7))<4)):"未設定";
+    const url=new URL(location.href);
+    for(const y of new Set(items.map(fiscal)))year.add(new Option(y==="未設定"?y:y+"年度",y));
+    for(const [name,select] of [["year",year],["kind",filter]]) {
+      const v=url.searchParams.get(name);
+      if([...select.options].some(o=>o.value===v))select.value=v;
+    }
+    const norm=s=>s.normalize("NFKC").toLowerCase().replace(/\s+/gu,"");
+    function render() {
+      const q=norm(search.value),kind=filter.value;
+      let total=0,people=0,merged=0,blocked=0,saved=0,ready=0;
+      list.replaceChildren();
+      url.searchParams.set("year",year.value);
+      url.searchParams.set("kind",kind);
+      history.replaceState(null,"",url);
+      for(const t of items){
+        if(year.value && fiscal(t)!==year.value)continue;
+        const events=t.events.filter(e=>(kind==="missing"?e.missing+e.saved+e.blocked:e[kind]) && norm(t.name+e.event).includes(q));
+        if(!events.length)continue;
+        const group=node("details"),head=node("summary");
+        const sum=k=>events.reduce((a,e)=>a+e[k],0);
+        people+=sum("people");merged+=sum("merged");blocked+=sum("blocked");saved+=sum("saved");ready+=sum("ready");
+        total++;
+        head.append(node("strong",t.name),node("small",[(t.date||"日付未設定"),events.length+"種目・ブロック",
+          kind!=="missing"?sum(kind)+"試合":sum("people")?"要照合 "+sum("people")+"人分":"",
+          kind==="missing" && sum("saved")?"登録済みでID不足 "+sum("saved")+"試合":""].filter(Boolean).join("　")));
+        group.append(head);
+        group.ontoggle=()=>{
+          if(!group.open || group.childElementCount>1)return;
+          for(const e of events) {
+            const row=node("div");row.className="hq-event";
+            row.append(node("strong",e.event));
+            for(const [k,label,n] of [["slots","未照合の出場枠",e.missing+"枠・"+e.people+"人分"],["blocked","未登録でID不足",e.blocked+"試合"],["linkedSaved","登録済みでID不足",e.saved+"試合"],["ready","未登録でID照合済み",e.ready+"試合"]]) {
+              const key=k==="slots"?"missing":k==="linkedSaved"?"saved":k;
+              if(!e[key] || (kind==="missing"?key==="ready":kind!==key))continue;
+              const link=node("a",label+"　"+n+" ›");
+              if(k==="slots" && e.merged)link.textContent+="（うち統合先を確認 "+e.merged+"人分）";
+              link.href="?"+new URLSearchParams({tournament:t.id,event:e.event,view:k,year:year.value,kind});
+              link.onclick=()=>{url.searchParams.set("expand",t.id);history.replaceState(null,"",url);};
+              row.append(link);
+            }
+            group.append(row);
+          }
+        };
+        list.append(group);
+        group.open=t.id===url.searchParams.get("expand") || !!q;
+      }
+      if(total===1)list.firstElementChild.open=true;
+      const summary=[total+"大会",kind==="missing"?"出場枠の未照合 延べ"+(people-merged)+"人":"",
+        kind==="missing" && merged?"統合先を確認 延べ"+merged+"人":"",
+        kind==="ready"?"ID照合済み "+ready+"試合":"",
+        ["missing","blocked"].includes(kind)?"未登録でID不足 "+blocked+"試合":"",
+        ["missing","saved"].includes(kind)?"登録済みでID不足 "+saved+"試合":""];
+      $("hqSummary").replaceChildren(...(total?summary.filter(Boolean):["条件に合う大会はありません。"]).map(text=>node("span",text)));
+    }
+    year.onchange=filter.onchange=search.oninput=render;
+    $("idQueue").hidden=false;
+    render();
+    window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+  }
   function create({$,key,review,onSaved,correctOpponent,openIdentity,openSaved,openBracketReview}) {
     const storageKey="ktta.historical.batch:"+key;
     const draft=new Map(), errors=new Map(), imageHints=new Map();
@@ -94,7 +168,9 @@
     };
     $("batchMatchesView").onclick=()=>setView("matches");
     $("batchSourceView").onclick=()=>setView("source");
-    $("batchFilter").onchange=()=>render();
+    const crossRound=()=>["unlinked","blocked","linkedSaved","ready","slots"].includes($("batchFilter").value);
+    $("batchFilter").onchange=()=>{notice("");render();};
+    $("slotSearch").oninput=()=>render();
     const tag=(label,state)=>{
       const n=make("span","hb-tag",label);n.dataset.state=state;return n;
     };
@@ -129,7 +205,7 @@
         pair.append(choice({slot:m[side+"_slot"],name:bracket?m[player+"_name"]:matchNames(m,side),
           team:bracket?m[player+"_team"]:m[side+"_display_team"] ?? m[side+"_team"],
           winner:!bracket && !needsReview && side==="winner",kind:!needsReview && m.is_walkover?"walkover":"played",
-          disabled:!canLink,identity:canLink,key:m.id+side,click:canLink?()=>openSaved(m,side):undefined}));
+          disabled:!canLink,identity:canLink,key:m.id+side,click:canLink?e=>openSaved(m,side,false,e.currentTarget):undefined}));
       }
       row.append(head,pair);
       if(m.advancing)row.append(make("p","sub",`進出者　${m.advancing}`));
@@ -138,10 +214,10 @@
         row.append(button("結果を再入力",()=>openBracketReview(m)));
       } else if(canLink) {
         const action=make("button","quiet",needsReview?"結果を再入力":incomplete || m.identity_bulk?"選手IDを照合":"結果を訂正");
-        action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
+        action.type="button";action.addEventListener("click",e=>openSaved(m,null,false,e.currentTarget));row.append(action);
         if(!needsReview && (m.identity_editable || m.player1_entrant_id && m.player2_entrant_id)) {
           const correction=make("button","quiet","選手IDだけを訂正");correction.type="button";
-          correction.onclick=()=>openSaved(m,null,true);row.append(correction);
+          correction.onclick=e=>openSaved(m,null,true,e.currentTarget);row.append(correction);
         }
       } else if(incomplete) {
         row.append(make("p","sub","大会の試合管理から選手を確認してください。"));
@@ -197,7 +273,7 @@
       const no=c.candidate_no, row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
       row.dataset.candidate=String(no);
       const blocked=unlinked(c), value=draft.get(no), hint=suggested(c);
-      head.append(make("h3","",`対戦 ${no}`));
+      head.append(make("h3","",(crossRound()?roundLabel(c.round)+"　":"")+`対戦 ${no}`));
       if(value) head.append(tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft"));
       else if(hint.slot) head.append(tag(c.walkover_winner_slot?"棄権の記録あり":"勝者候補あり","todo"));
       if(blocked.length) head.append(tag("ID未照合","hold"));
@@ -216,7 +292,7 @@
       if(c.source)source.title=c.source;
       foot.append(source);
       if(blocked.length) {
-        for(const slot of order.filter(n=>blocked.includes(n)))foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,()=>openIdentity(slot)));
+        for(const slot of order.filter(n=>blocked.includes(n)))foot.append(action(`identity-${no}-${slot}`,`枠${slot}のID照合`,e=>openIdentity(slot,e.currentTarget)));
       } else if(!ledger.issues.length) {
         const winner=c.walkover_winner_slot && hint.slot===c.walkover_winner_slot ? hint.slot : null;
         if(winner && !value) {
@@ -231,6 +307,17 @@
       if(errors.has(no))row.append(make("p","error hb-result-error",errors.get(no)));
       row.append(foot);return row;
     }
+    function renderSlot(s) {
+      const row=make("li","hb-row row");
+      row.dataset.slot=s.slot;
+      const person=make("span","person",names(s));
+      const missing=s.partner_name && s.identity_missing===1?(s.number?"相方のみ未照合":"先頭の選手のみ未照合"):"";
+      person.append(make("small","",[teams(s),missing,s.identity_merged?"統合先を確認":""].filter(Boolean).join(" ／ ")));
+      const link=action("slot-"+s.slot,"照合",e=>openIdentity(s.slot,e.currentTarget));
+      link.setAttribute("aria-label","枠"+s.slot+"のID照合");
+      row.append(make("span","slot",s.slot),person,link);
+      return row;
+    }
     function render() {
       if(!ledger)return;
       const order=roundOrder();
@@ -240,6 +327,7 @@
       const found=[...new Set([...ledger.candidates,...saved,...recheck].map(m=>m.round))];
       found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));
       if(!found.includes(round))round=found[0]||"";
+      $("batchRounds").hidden=crossRound();
       $("batchRounds").replaceChildren(...found.map(r=>{
         const b=button(roundLabel(r)||"回戦なし",()=>{round=r;notice("");render();},"");
         b.dataset.hbFocus="round-"+found.indexOf(r);
@@ -251,12 +339,31 @@
       $("batchQuick").parentElement.hidden=!["all","todo"].includes(filter);
       const candidates=ledger.candidates.filter(current), existing=saved.filter(current);
       const unlinkedMatches=ledger.matches.filter(incompleteMatch);
-      $("batchFilter").options[3].textContent=`ID未照合（${unlinkedMatches.length}）`;
-      const rows=filter==="unlinked" ? unlinkedMatches.map(renderSaved) :
+      const missing=ledger.slots.filter(s=>s.identity_pending && s.disposition!=="absent" && s.result!=="欠場・取消");
+      const people=missing.reduce((n,s)=>n+(s.identity_missing || 1),0);
+      const blocked=ledger.candidates.filter(c=>unlinked(c).length);
+      const corrections=recheck.filter(incompleteMatch);
+      const resolved=ledger.candidates.filter(c=>!unlinked(c).length);
+      const blockedTotal=blocked.length+corrections.length,linkedTotal=blockedTotal+unlinkedMatches.length;
+      const labels={unlinked:"ID未照合 "+linkedTotal+"試合",blocked:"未登録でID不足 "+blockedTotal+"試合",linkedSaved:"登録済みでID不足 "+unlinkedMatches.length+"試合",ready:"未登録でID照合済み "+resolved.length+"試合",slots:"未照合の出場枠 "+missing.length+"枠"};
+      for(const o of $("batchFilter").options)if(labels[o.value])o.textContent=labels[o.value];
+      $("slotFind").hidden=filter!=="slots";
+      $("showUnlinked").hidden=!linkedTotal;
+      $("showUnlinked").textContent="未照合の対戦 "+linkedTotal+"試合";
+      $("showSlots").hidden=!missing.length;
+      $("showSlots").textContent="未照合 "+missing.length+"枠・"+people+"人分";
+      $("identityRequired").hidden=!linkedTotal && !missing.length;
+      const norm=s=>s.normalize("NFKC").toLowerCase().replace(/\s+/gu,"");
+      const term=filter==="slots"?norm($("slotSearch").value):"";
+      const rows=filter==="unlinked" ? [...blocked.map(renderCandidate),...corrections.map(renderSaved),...unlinkedMatches.map(renderSaved)] :
+        filter==="blocked" ? [...blocked.map(renderCandidate),...corrections.map(renderSaved)] :
+        filter==="linkedSaved" ? unlinkedMatches.map(renderSaved) :
+        filter==="ready" ? resolved.map(renderCandidate) :
+        filter==="slots" ? missing.filter(s=>!term || norm([s.slot,names(s),s.name,s.partner_name,s.team,s.partner_team,teams(s)].join(" ")).includes(term)).map(renderSlot) :
         [...(["all","todo"].includes(filter)?[...candidates.map(renderCandidate),...recheck.filter(current).map(renderSaved)]:[]),
           ...(filter==="todo"?[]:existing.map(renderSaved))];
-      $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",ledger.has_roster?"該当する対戦はありません。":"登録済みの戦績はここで確認できます。")]));
-      $("batchProgress").textContent=`登録済み ${ledger.matches.length}試合 / ID未照合 ${unlinkedMatches.length}試合${ledger.summary.identity_slots ? `・出場枠${ledger.summary.identity_slots}件` : ""} / 未登録 ${ledger.candidates.length+recheck.length}試合`;
+      $("batchRows").replaceChildren(...(rows.length?rows:[make("li","hb-empty",filter==="slots"?"該当する未照合の出場枠はありません。":"該当する対戦はありません。")]));
+      $("batchProgress").textContent=`未登録 ${ledger.candidates.length+recheck.length}試合（ID不足 ${blockedTotal}）／ 登録済み ${ledger.matches.length}試合（ID不足 ${unlinkedMatches.length}）`;
       $("batchCounts").textContent=`下書き ${draft.size}件`;
       $("batchQuick").disabled=sending||!!ledger.issues.length||!ledger.candidates.some(c=>quickEligible(c));
       $("batchImageQuick").hidden=!imageHints.size;
@@ -449,5 +556,5 @@
     }};
   }
   if(typeof module==="object"&&module.exports)module.exports={readRedHints};
-  else root.HistoricalBatch={create};
+  else root.HistoricalBatch={create,showQueue};
 })(globalThis);

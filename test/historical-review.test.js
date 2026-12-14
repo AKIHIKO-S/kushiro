@@ -1517,11 +1517,13 @@ test("大会日の所属を同名候補の上位に出し、候補8件外・相�
   const initial=options();
   assert.equal(initial.first[0].number,a.player_no);
   assert.equal(initial.first[0].preferred,true);
+  assert.equal(initial.first[0].evidence,"大会日の所属履歴");
   assert.equal(initial.partner[0].preferred,true);
   assert.equal(db.suggestPlayers(name,"江南",5,{requireNumber:true,historical:{tid,event}})[0].player_no,a.player_no);
   assert.equal(store.getIdentitySlot(tid,event,1).player_id,null);
   const duplicate=db.createPlayer({gender:"female",name,team:"江南高校"});
   assert.ok(!options().first.some(x=>x.preferred));
+  assert.match(options().guidance.first.hold,/同名/);
   const saved=store.setIdentity(tid,event,{slot:1,number:a.player_no,partner_number:mate.player_no},"test");
   assert.equal(saved.slots[0].display_team,"江南高校 / 釧路明輝高校");
   assert.equal(saved.slots[0].team,"江南");
@@ -1536,15 +1538,64 @@ test("同じ大会の別種目で照合した当時所属を参照し、略称�
   assert.ok(!store.seedRoster(tid,event,[{slot:1,name:person.name,team:"湖陵"},{slot:2,name:"対戦者例",team:"別所属"}]).error);
   const options=()=>db.historicalSlotRegistrationOptions(store.getIdentitySlot(tid,event,1));
   assert.ok(!options().first.some(c=>c.preferred));
+  assert.equal(options().guidance.first.source,"湖陵");
+  assert.match(options().guidance.first.hold,/当時の所属/);
   assert.ok(!store.seedRoster(tid,doubles,[
     {slot:1,name:"別選手甲",team:"北陽",partner_name:person.name,partner_team:"釧路湖陵高校",partner_player_id:person.id},
     {slot:2,name:"別選手乙",team:"湖陵",partner_name:person.name,partner_team:""}
   ]).error);
   assert.equal(options().first[0].preferred,true);
   assert.match(options().first[0].reason,/別種目/);
+  assert.equal(options().first[0].evidence,"同じ大会の別種目");
+  assert.equal(options().first[0].event_team,"釧路湖陵高校");
+  assert.equal(options().guidance.first.hold,"");
   const preview=(evt,slot,index)=>store.bulkIdentity(tid,evt,null,{slot,bulk_identity:{index,number:person.player_no},preview:true},"test");
   assert.equal(preview(event,1,0).slots,1);
   assert.match(preview(doubles,2,1).error,/所属/);
   assert.equal(db.getPlayer(person.id).team,"現在の所属");
   assert.equal(store.getIdentitySlot(tid,event,1).player_id,null);
+});
+
+test("大会横断の集計で出場枠を重複計上せず、登録済みとの重複対戦・欠場・相方を区別する",()=>{
+  const t=db.createTournament({name:"集計用大会",date:"2026-02-10"});
+  const one="男子シングルス",two="女子ダブルス";
+  const p=db.createPlayer({name:"架空 選手甲",team:"架空所属"});
+  const people=[p.name,"架空選手乙","架空選手丙","架空選手丁"].map((name,i)=>({slot:i+1,name,team:"架空所属"}));
+  const trials=[[1,2],[1,3],[3,4]].map(([slot_a,slot_b],i)=>({round:i===1?"2回戦":"1回戦",slot_a,slot_b,source:"合成資料"}));
+  const seeded=store.seedRoster(t.id,one,people,trials);
+  assert.ok(!seeded.error,seeded.error);
+  const summary=()=>store.identityOverview().items.find(i=>i.id===t.id).events;
+  const row=event=>summary().find(i=>i.event===event);
+  assert.deepEqual(row(one),{event:one,missing:4,people:4,blocked:3,saved:0,ready:0,merged:0});
+  const insert=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
+    winner_team,loser_team,winner_id,loser_id,public_player_history,winner_sets,loser_sets,player1_name,player2_name)
+    VALUES(?,?,?,'1回戦',1,'completed','historical_pdf',?,?,?, ?,NULL,NULL,0,3,1,?,?)`);
+  const save=(id,event)=>insert.run(id,t.id,event,people[1].name,p.name,p.team,p.team,p.name,people[1].name);
+  save("id-overview",one);
+  save("id-archived","別種目");
+  save("id-team","団体戦");
+  assert.equal(row("団体戦"),undefined);
+  assert.equal(row("別種目").saved,1);
+  assert.equal(row("別種目").people,0);
+  assert.equal(row(one).blocked,2);
+  assert.equal(row(one).saved,1);
+  sql.prepare("UPDATE matches SET status='void', review_state='recheck' WHERE id='id-overview'").run();
+  assert.equal(row(one).blocked,3);
+  assert.equal(row(one).saved,0);
+  const pairs=store.seedRoster(t.id,two,[{...people[0],player_id:p.id,partner_name:"架空相方甲",partner_team:"架空所属"},
+    {...people[1],partner_name:"架空相方乙",partner_team:"架空所属"}]);
+  assert.ok(!pairs.error,pairs.error);
+  assert.equal(row(two).people,3);
+  assert.equal(pairs.slots[0].identity_missing,1);
+  sql.prepare("UPDATE historical_review_slots SET disposition='absent' WHERE tournament_id=? AND event=? AND slot=2").run(t.id,two);
+  assert.deepEqual(row(two),{event:two,missing:1,people:1,blocked:0,saved:0,ready:0,merged:0});
+  const target=db.createPlayer({name:"架空 合併先",team:"合成所属"});
+  sql.prepare("UPDATE players SET merged_into=? WHERE id=?").run(target.id,p.id);
+  assert.equal(row(two).merged,1);
+  assert.equal(row(two).people,2);
+  assert.equal(store.getLedger(t.id,two).slots[0].identity_merged,true);
+  const afterMerge=db.historicalSlotRegistrationOptions(store.getIdentitySlot(t.id,two,1));
+  assert.match(afterMerge.guidance.first.hold,/統合先を確認/);
+  assert.ok(!afterMerge.first.some(x=>x.preferred));
+  assert.doesNotMatch(JSON.stringify(summary()),/架空選手|架空所属/);
 });

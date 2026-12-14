@@ -37,7 +37,10 @@ Object.assign(A, {
  else window.LoginSecurity?.prompt(session);
 
  document.querySelectorAll(".tab").forEach(t => {
- t.addEventListener("click", () => A.showTab(t.dataset.tab));
+ t.addEventListener("click", () => {
+   if (A.entryOnly && location.hash !== "#" + t.dataset.tab) location.hash = t.dataset.tab;
+   else A.showTab(t.dataset.tab);
+ });
  });
  const refreshHistory = () => {
    const playerId = document.getElementById("matchRecList")?.dataset.playerId;
@@ -268,6 +271,23 @@ Object.assign(A, {
  // URLハッシュから画面を復元 (ブラウザ戻る/進む対応)
  async handleHash() {
  if (A.spectatorOnly) return A.showTab("operations", true);
+ const target = location.hash;
+ const request = A.pageRequest = (A.pageRequest || 0) + 1;
+ // 次の画面の取得中に、遅れて届いた統計が遷移先のURLを書き戻すのを防ぐ。
+ window.EntryStatistics?.stop();
+ document.getElementById("pageLoadRetry")?.remove();
+ if (A.loadPage) {
+   try { await A.loadPage(target); }
+   catch (_) {
+     if (request !== A.pageRequest || target !== location.hash) return;
+     const retry = h("button", { id: "pageLoadRetry", className: "btn", type: "button",
+       onClick: () => A.handleHash() }, "通信エラー　もう一度読み込む");
+     document.body.prepend(retry);
+     retry.focus();
+     return;
+   }
+   if (request !== A.pageRequest || target !== location.hash) return;
+ }
  // 申込集計モードは受付台帳(entry-desk.js)が画面を持つ。既存のタブへ移るときだけ下へ進む
  if (window.EntryDesk && window.EntryDesk.route(location.hash)) {
    if (A.activeTab === "operations") O.stop();

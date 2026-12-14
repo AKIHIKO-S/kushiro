@@ -157,3 +157,26 @@ test("選手編集と通知表示は全選手取得を待たず、直接リン�
   assert.equal(await name.inputValue(), player.name);
   assert.deepEqual(errors, []);
 });
+
+test("受付の画面別にスクリプトを取得し、二重読込を防ぎ、失敗したファイルだけ再試行する", async () => {
+  const f=makeLogin();
+  const assets=["/admin/entry-statistics.js?v=fixture","/admin/participation.js","/admin/player-ledger.js?v=fixture","/shared/bracket-layout.js",appAsset];
+  const boot=f.admin.init(assets);
+  f.session.resolve({principal_type:"admin"});
+  f.mode.resolve({ json: async () => ({mode:"entry"}) });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.scripts.map(s=>s.src),[assets[0],assets[1],appAsset]);
+  for(const s of f.scripts)s.onload();
+  await boot;
+  const first=f.admin.loadPage("#players"),second=f.admin.loadPage("#players/example");
+  assert.equal(f.scripts.length,4);
+  f.scripts.at(-1).onerror();
+  await Promise.all([assert.rejects(first),assert.rejects(second)]);
+  const retry=f.admin.loadPage("#players");
+  assert.equal(f.scripts.length,5);
+  assert.equal(f.scripts.at(-1).src,assets[2]);
+  f.scripts.at(-1).onload();
+  await retry;
+  await f.admin.loadPage("#list");
+  assert.equal(f.scripts.length,5);
+});

@@ -2724,6 +2724,14 @@ app.delete("/api/match-records/:id", requireLedgerOwner, (req, res) => {
 });
 
 // 過去大会の結果照合。公開サイトからは到達させず、追加した対戦も別途確認するまで非公開。
+app.get("/api/admin/historical-ledgers", requireAdmin, async (req, res) => {
+  res.set("Cache-Control","no-store");
+  try {
+    res.json(await historicalReviewStore().readIdentityOverview());
+  } catch (_) {
+    res.status(503).json({error:"集計を読み込めませんでした。もう一度お試しください。"});
+  }
+});
 app.get("/api/admin/historical-ledgers/:id", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");
   const event = String(req.query.event || "");
@@ -2822,6 +2830,7 @@ app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner
       p.candidates=candidates.first;
       if (partner) partner.candidates=candidates.partner;
       for(const [index,person] of [p,partner].entries()) if (person) {
+        person.guidance=candidates.guidance[index?"partner":"first"];
         const option=registration.matchOption(req.params.id,event,req.params.matchId,side,index,person,person.candidates);
         person.can_create=!result.bulk_only && result.review_state!=="recheck" && option.allowed;
         person.candidate_review=person.can_create ? option.review : "";
@@ -2831,7 +2840,10 @@ app.get("/api/admin/historical-ledgers/:id/matches/:matchId/review",requireOwner
     const people=Object.values(result.sides).flat();
     const numbers=people.map(p=>p.number || p.candidates.find(c=>c.preferred)?.number);
     for(const p of people) for(const c of p.candidates) {
-      if(c.preferred && numbers.filter(n=>n===c.number).length>1) delete c.preferred;
+      if(c.preferred && numbers.filter(n=>n===c.number).length>1) {
+        delete c.preferred;
+        p.guidance.hold="同じIDが対戦内で重複しています。選手を確認してください。";
+      }
     }
   }
   res.status(result.error?404:200).json(result);

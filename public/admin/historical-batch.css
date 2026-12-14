@@ -1,4 +1,45 @@
 .hb {padding:0;margin:20px 0;border-top:2px solid var(--ink)}
+.hb [hidden],#idQueue[hidden]{display:none!important}
+.hq-tools{display:grid;grid-template-columns:1fr 2fr 3fr;gap:12px}
+.hq-guide{background:var(--pale);padding:9px 10px;line-height:1.55;font-size:14px}
+.hq-guide>div{display:grid;grid-template-columns:4em minmax(0,1fr);overflow-wrap:anywhere}
+.hq-guide>div+div{margin-top:4px}
+.hq-guide strong{color:var(--blue);font-size:13px}
+.hq-tools label,.hq-tools select,.hq-tools input,.hb-filters label,.hb-filters select{min-width:0;max-width:100%}
+#hqSummary{display:flex;flex-wrap:wrap;gap:3px 14px;font-size:14px;font-weight:700;margin:15px 0}
+#hqList{border-top:2px solid var(--ink)}
+#hqList details{border-bottom:1px solid var(--line)}
+#hqList summary{cursor:pointer;padding:13px 0;overflow-wrap:anywhere}
+#hqList summary small{display:block;color:var(--muted);margin-left:18px}
+#hqList details[open] summary{color:var(--blue)}
+.hq-event{display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;padding:10px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.hq-event:nth-child(even){background:var(--base)}
+.hq-event strong{flex:1;min-width:12em}
+.hq-event a,#queueBack:not([hidden]){display:inline-flex;align-items:center;min-height:44px;font-weight:700;text-underline-offset:4px}
+#slotFind{padding:10px 14px}
+#batchRows .row button,#identityRequired button,#backToBatch{min-height:44px}
+#identitySection .identity-heading{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px}
+#identitySection .identity-heading h2{margin:0}
+#identityForm,#identityForm label,#identityForm select,#identityForm .two{min-width:0}
+#identityForm{grid-template-columns:minmax(0,1fr)}
+#identityForm .bulk-action{white-space:normal;max-width:100%}
+#batchRows .row{border-bottom:1px solid var(--line);grid-template-columns:45px minmax(0,1fr) auto}
+#batch #identityRequired{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:9px 12px;border:0;background:var(--pale)}
+#identityRequired button{flex:auto;font-size:13px;padding:6px}
+@media(max-width:600px){
+  .head .back{white-space:nowrap;display:flex;align-items:center;min-height:44px}
+  .head .brand .sub{display:inline-block}
+  #identityForm select,#identityForm input:not([type=checkbox]),.hq-tools input,.hq-tools select,#slotFind input{font-size:16px;min-height:44px}
+  #batchRows .row button{min-width:44px}
+  .hq-guide>div{grid-template-columns:3.65em minmax(0,1fr)}
+  .hq-tools{grid-template-columns:2fr 3fr;gap:8px}
+  .hq-tools label:last-child{grid-column:1/-1}
+  .hq-event{display:grid;gap:0;font-size:14px}
+  .hq-event strong{font-size:15px}
+  #batch .hb-top{flex-wrap:wrap}
+  #batch .hb-filters label{width:100%;gap:6px}
+  #batch .hb-filters select{flex:1;max-width:calc(100% - 40px);font-size:16px}
+}
 #message:empty {display:none}
 #chooser {padding-block:13px}
 .hb-top,.hb-bar,.hb-actions {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}

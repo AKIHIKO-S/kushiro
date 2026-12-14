@@ -63,16 +63,47 @@ const A = {
    });
    return;
  }
- // 既存のグローバル参照と実行順を維持しながら、運営機能の取得を並行する。
- try {
-   await Promise.all(appScripts.map(src => new Promise((resolve, reject) => {
+ // 受付の一覧では統計・戦績・組合せなどを使わない。運営・観戦は従来の読込順を保つ。
+ const groups = {
+   players: ["player-match-records", "jtta-csv", "player-ledger", "participation"],
+   statistics: ["entry-statistics", "participation"],
+   desk: ["submission-editor", "kushiro"],
+   operations: ["tie-order", "bracket-layout", "kushiro", "player-match-records"],
+ };
+ const optional = new Set(Object.values(groups).flat());
+ const key = src => src.split("/").pop().split("?")[0].replace(/\.js$/, "");
+ const loaded = new Map();
+ function resources(hash) {
+   const page = hash.slice(1).split("/")[0];
+   if (!A.entryOnly || A.spectatorOnly) return appScripts;
+   let dependencies = groups[page];
+   if (["t","tournament","entries"].includes(page)) dependencies = groups.desk;
+   if (["", "list", "tournaments", "more", "spectator-trial"].includes(page)) dependencies = [];
+   if (!Array.isArray(dependencies)) return appScripts;
+   return appScripts.filter(src => !optional.has(key(src)) || dependencies.includes(key(src)));
+ }
+ function load(src) {
+   if (loaded.has(src)) return loaded.get(src);
+   const ready = new Promise((resolve, reject) => {
      const script = document.createElement("script");
      script.async = false;
      script.src = src;
      script.onload = resolve;
-     script.onerror = reject;
+     script.onerror = () => { loaded.delete(src); reject(new Error("画面を読み込めませんでした")); };
      document.head.appendChild(script);
-   })));
+   });
+   loaded.set(src, ready);
+   return ready;
+ }
+ A.loadPage = hash => Promise.all(resources(hash).map(load));
+ try {
+   // 初回の一覧だけは認証後、画面のスクリプトと並行して取得する。
+   const initial = location.hash;
+   if (!A.spectatorOnly && /^(#(list|tournaments)?)?$/.test(initial)) {
+     A.firstTournaments = api.get("/api/entry-desk/tournaments").catch(() => null);
+   }
+   await A.loadPage(initial);
+   if (initial !== location.hash) A.firstTournaments = null;
    await A.startAuthenticated(session);
  } catch (e) {
    console.error(e);

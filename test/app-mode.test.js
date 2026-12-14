@@ -197,10 +197,19 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
     body:JSON.stringify({event,roster:[{slot:1,name:"合成確認者",team:""},{slot:2,name:"対戦試験者",team:""}]})})).status,201);
   const suggestionURL = ledgerURL + "/identity-candidates?" + new URLSearchParams({event,slot:1});
   assert.ok([401,403].includes((await fetch(suggestionURL,{headers:adm})).status));
+  const indexURL=BASE+"/api/admin/historical-ledgers";
+  assert.ok([401,403].includes((await fetch(indexURL)).status));
+  const index=await fetch(indexURL,{headers:adm});
+  assert.equal(index.status,200);
+  assert.equal(index.headers.get("cache-control"),"no-store");
+  const overview=await index.json();
+  assert.equal(overview.items.find(t=>t.id===c.id).events.find(e=>e.event===event).people,2);
+  assert.doesNotMatch(JSON.stringify(overview),/合成確認者|対戦試験者/);
   const suggestions = await fetch(suggestionURL,{headers:own});
   assert.strictEqual(suggestions.status,200);
   assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");
   assert.deepStrictEqual(await suggestions.json(),{first:[],partner:[],first_number:"",partner_number:"",
+    guidance:{first:{source:"",hold:"氏名が一致する候補がありません。旧姓・旧字や読取結果を確認してください。"}},
     registration:{first:{allowed:true,review:""},partner:{allowed:false,review:""}}});
   assert.strictEqual((await fetch(suggestionURL.replace(/slot=1$/,"slot=2.5"),{headers:own})).status,404);
   const lookupEvent = "男子ダブルス・氏名検索";

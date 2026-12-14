@@ -79,10 +79,7 @@ function priorResult(source, advancingSlot) {
 
 const { historicalRoundView } = require("./lib/historical-rounds");
 
-function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliation) {
-  const sql = connection || new Database(dbPath);
-  sql.pragma("busy_timeout = 5000");
-  sql.pragma("foreign_keys = ON");
+function ensureReviewSchema(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS historical_review_slots (
       tournament_id TEXT NOT NULL,
@@ -140,6 +137,13 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     END;
   `);
 
+}
+
+function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliation) {
+  const sql = connection || new Database(dbPath);
+  sql.pragma("busy_timeout = 5000");
+  sql.pragma("foreign_keys = ON");
+  if (!sql.readonly) ensureReviewSchema(sql);
   const key = (name, team) => `${name}\u0000${team}`;
   const pairTeam = s => [...new Set([s.team, s.partner_team].filter(Boolean))].join(" / ");
   const slotKey = s => key([s.name, s.partner_name].filter(Boolean).join("・"), pairTeam(s));
@@ -283,10 +287,10 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       [s.player_id,s.partner_player_id].every((id,i)=>!id || !group[i]?.id || id===group[i].id));
     return matches.length===1 ? matches[0] : null;
   }
-  const missingIdentity = m => {
+  const missingIdentity = (m,isActive=active) => {
     if (!historic(m) || !individual(m)) return false;
     const ids=sides.flatMap(side=>rolesOf(m,side).map(p=>p.id));
-    return !ids.every(active) || ids.length!==new Set(ids).size;
+    return !ids.every(isActive) || ids.length!==new Set(ids).size;
   };
 
   const identityKey = value => String(value || "").replace(/[\s\u3000]+/gu,"");
@@ -484,7 +488,10 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       current_slots:Object.fromEntries(sides.map(side=>[side,originalSlot(roster,m,side)?.slot ?? null])),
       sides:Object.fromEntries(sides.map(side=>[side,(editable?rolesOf(m,side):bulk[side])
         .map((p,i)=>({...p,source_team:bulk?.[side]?.[i]?.team ?? (paired ? "" : p.team),bulk:!!identityTeam(bulk?.[side]?.[i]?.team) && !!bulk[side][i].name}))
-        .map(p=>{const person=withNumber(p);return {...person,matched_name:person.number?byNumber.get(person.number)?.name || "":""};})]))};
+        .map(p=>{
+          const person=withNumber(p),selected=person.number && byNumber.get(person.number);
+          return {...person,matched_name:selected?.name || "",registered_team:selected?.team || ""};
+        })]))};
   }
 
   function saveMatchIdentity(tid,event,id,data,actor,recordOp) {
@@ -829,6 +836,87 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     }).immediate();
   }
 
+  // 全種目の明細を生成すると選手情報の整形まで走る。ここでは登録と枠の照合だけを行う。
+  function identityOverview() {
+    const activeIds=new Set(),mergedIds=new Set();
+    for (const p of sql.prepare("SELECT id,merged_into FROM players").iterate()) {
+      (p.merged_into===null?activeIds:mergedIds).add(p.id);
+    }
+    const live=id=>activeIds.has(id);
+    const groups=new Map();
+    function group(tid,event) {
+      if(!groups.has(tid))groups.set(tid,new Map());
+      const events=groups.get(tid);
+      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),saved:0,blocked:0,ready:0,people:0,missing:0,merged:0,paired:isDoubles({event})});
+      return events.get(event);
+    }
+    for(const s of sql.prepare("SELECT tournament_id,event,slot,name,team,partner_name,partner_team,player_id,partner_player_id,disposition FROM historical_review_slots").iterate()) {
+      const g=group(s.tournament_id,s.event);
+      if(s.partner_name)g.paired=true;
+      if(s.disposition!=="absent")g.merged+=Number(mergedIds.has(s.player_id))+Number(!!s.partner_name && mergedIds.has(s.partner_player_id));
+      g.slots.set(s.slot,{key:slotKey(s),absent:s.disposition==="absent",first:live(s.player_id),partner:!!s.partner_name && live(s.partner_player_id)});
+    }
+    for(const m of sql.prepare('SELECT tournament_id,event,round,status,result_source,review_state,review_note,player1_name,player2_name,player1_team,player2_team,'+
+        'winner_name,loser_name,winner_team,loser_team,winner_id,loser_id,historical_winner_partner_id,historical_loser_partner_id,'+
+        'historical_winner_partner_name,historical_loser_partner_name FROM matches WHERE event<>? AND (status=? OR (status=? AND review_state IN (?,?)))')
+        .iterate("","completed","void","recheck","resolved")) {
+      const record=bracketReviewNote(m);
+      if(m.status==="void" && m.review_state!=="recheck" && !record)continue;
+      let g=groups.get(m.tournament_id)?.get(m.event);
+      if((m.status==="completed" || m.review_state==="recheck") && missingIdentity(m,live)) {
+        g=g||group(m.tournament_id,m.event);
+        if(m.status==="completed")g.saved++;
+        else g.blocked++;
+      }
+      if(!g?.slots.size)continue;
+      g.registered.add(record?pairKey(m.round,key(m.player1_name,m.player1_team),key(m.player2_name,m.player2_team)):
+        pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser")));
+    }
+    for(const events of groups.values())for(const g of events.values())for(const s of g.slots.values()) {
+      // 同じ選手が複数の回戦に登場しても、出場枠の各人を一度だけ数える。
+      s.count=Number(!s.first)+Number(g.paired && !s.partner);
+      if(s.count && !s.absent){g.missing++;g.people+=s.count;}
+    }
+    for(const c of sql.prepare("SELECT tournament_id,event,round,slot_a,slot_b FROM historical_review_candidates").iterate()){
+      const g=groups.get(c.tournament_id).get(c.event);
+      const a=g.slots.get(c.slot_a),b=g.slots.get(c.slot_b);
+      if(!a || !b || g.registered.has(pairKey(c.round,a.key,b.key)))continue;
+      if(a.count || b.count)g.blocked++;
+      else g.ready++;
+    }
+    const items=[];
+    for(const t of sql.prepare("SELECT id,name,date FROM tournaments ORDER BY date DESC,name,id").iterate()) {
+      const events=[];
+      for(const {event,saved,blocked,ready,people,missing,merged} of groups.get(t.id)?.values() || []) {
+        if(saved || blocked || ready || missing)events.push({event,saved,blocked,ready,people,missing,merged});
+      }
+      if(events.length)items.push({...t,events:events.sort((a,b)=>a.event.localeCompare(b.event,"ja",{numeric:true}))});
+    }
+    return {items};
+  }
+
+  // 全大会の集計で他の申込や検索を待たせない。実行中の追加要求は次の読取にまとめ、
+  // IDを保存した直後の再表示には、保存前に始まった集計を使い回さない。
+  let activeRead=Promise.resolve(), queuedRead;
+  function readIdentityOverview() {
+    if(sql.memory) return Promise.resolve(identityOverview());
+    if(!queuedRead) {
+      queuedRead=activeRead.then(()=>{
+        queuedRead=null;
+        return new Promise((resolve,reject)=>{
+          const {Worker}=require("node:worker_threads");
+          const worker=new Worker(require.resolve("./lib/historical-overview-worker"),{workerData:sql.name});
+          const noResult=()=>reject(new Error("集計結果を受信できませんでした"));
+          worker.once("message",data=>{worker.off("exit",noResult);resolve(data);});
+          worker.once("error",reject);
+          worker.once("exit",noResult);
+        });
+      });
+      activeRead=queuedRead.catch(()=>{});
+    }
+    return queuedRead;
+  }
+
   function overview(tid) {
     const t = tournament.get(tid);
     if (!t) return error("大会が見つかりません");
@@ -900,10 +988,12 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       partner_number:active(s.partner_player_id)?playerNumber.get(s.partner_player_id)?.player_no || "":"",
       ...display.slot(s,t.date),
       wins: wins.get(s.slot) || 0,
-      identity_pending: !active(s.player_id) || (pairedEvent && (!s.partner_name || !active(s.partner_player_id))),
+      identity_missing: Number(!active(s.player_id)) + Number(pairedEvent && (!s.partner_name || !active(s.partner_player_id))),
+      identity_merged: [s.player_id,s.partner_name && s.partner_player_id].some(id=>id && !active(id) && player.get(id)?.merged_into),
       result: losses.has(s.slot) ? "敗戦確認済" : s.slot === champion ? "優勝" : s.disposition === "absent" ? "欠場・取消" : "要確認",
       match_id: losses.get(s.slot) || null,
     }));
+    for(const s of reviewedSlots)s.identity_pending=s.identity_missing>0;
     const pending = reviewedSlots.filter(s => s.result === "要確認");
     const identitySlots = reviewedSlots.filter(s=>s.identity_pending && s.result!=="欠場・取消").length;
     const bySlot = new Map(slots.map(s => [s.slot, slotKey(s)]));
@@ -1347,7 +1437,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     })();
   }
 
-  return { overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, voidMatch, close: () => { if (!connection) sql.close(); } };
+  return { readIdentityOverview, identityOverview, overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, voidMatch, close: () => { if (!connection) sql.close(); } };
 }
 
 module.exports = { createHistoricalReviewStore };
