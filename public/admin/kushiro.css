@@ -37,3 +37,4 @@ dialog.kl{width:min(1260px,98vw);max-width:100vw;height:94dvh;max-height:100dvh;
  .kl .kl-game small{grid-column:1/-1}
  .kl .kl-game button{grid-column:1/-1}
 }
+.kl em.kl-error{color:#991a29;background:#ffeaeb}.kl aside em{display:block;padding:4px 6px}

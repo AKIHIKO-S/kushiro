@@ -46,10 +46,11 @@ window.openKushiro = async function (tid) {
     return diff ? (diff>0?"↑ ":"↓ ")+Math.abs(diff)+"部" : t.at && t.old ? "残留" : "";
   };
   function loadPlan(plan) {
-    last = plan?.last || Math.max(1,Math.ceil(data.teams.length/5));
+    last = plan?.last || data.auto?.last || Math.max(1,Math.ceil(data.teams.length/5));
     teams = window.KushiroRules.suggest(data.teams,data.previous,last);
     for (const t of teams) {
       const row = plan?.rows.find(r=>r.id===t.id);
+      if (row && !data.locked && !data.preview && row.at===row.proposal && !row.reason) continue;
       if (row) Object.assign(t,{at:row.at,reason:row.reason});
     }
     current = teams.find(t=>!t.at) || teams[0];
@@ -82,6 +83,8 @@ window.openKushiro = async function (tid) {
   }
   function store(action) {
     if (action==="final") {
+      const problem=window.KushiroRules.inspect(teams,last).find(a=>a.errors.length);
+      if(problem){choose(teams.find(t=>t.id===problem.id));return alert(problem.errors.join("・"));}
       const missing = teams.find(t=>!t.at || (t.at!==t.proposal && !t.reason.trim()));
       if (missing) { choose(missing); alert(missing.name+" の配置と理由を確認してください"); return; }
       const sizes = groups().map(d=>group(d).length);
@@ -103,6 +106,15 @@ window.openKushiro = async function (tid) {
     dirty=true;
     render();
   }
+  function updateAlerts() {
+    const report=window.KushiroRules.inspect(teams,last);
+    for (const [i,t] of teams.entries()){
+      t.errors=data.locked?[]:report[i].errors;
+      t.warnings=data.locked?[]:report[i].warnings;
+      const before=data.plans.B?.rows.find(r=>r.id===t.id);
+      if(slot!=="B" && t.at && before?.at && Math.abs(before.at-t.at)>=2)t.warnings.push("Bと2部以上の差");
+    }
+  }
   function details() {
     const t=current;
     panel.replaceChildren();
@@ -112,6 +124,8 @@ window.openKushiro = async function (tid) {
       el("details",{},el("summary",{},"登録選手・過去のシングルス成績"),
         ...t.members.map(m=>box(m.name,small(m.id && m.wins==null ? "ID連携済" : m.id ? m.wins+"勝 "+m.losses+"敗" : "ID未連携"))),
         small("開催日前のシングルス。不戦を除く。")));
+    if (t.errors.length) panel.append(el("em",{className:"kl-error"},"要修正　"+t.errors.join("・")));
+    if (t.warnings.length) panel.append(el("em",{},"要確認　"+t.warnings.join("・")));
     if (t.old?.members.length) panel.append(box("継続ID "+t.linked+"名／氏名一致候補 "+t.similar+"名"),
       small("前回　"+t.old.members.map(m=>m.name).join("・")));
     if (!data.locked && !t.old && data.previous.length) {
@@ -151,7 +165,9 @@ window.openKushiro = async function (tid) {
     const pick = t => {
       const b = button(t.name,()=>choose(t),t===current);
       b.append(small(prior(t)+" "+delta(t)));
-      if (t.issue || t.at!==t.proposal) b.append(el("em",{},t.issue || "裁量変更"));
+      if (t.errors.length) b.append(el("em",{className:"kl-error"},"! "+t.errors[0]));
+      else if(t.warnings.length) b.append(el("em",{},"! "+t.warnings[0]));
+      else if (t.issue || t.at!==t.proposal) b.append(el("em",{},t.issue || "裁量変更"));
       return b;
     };
     if (view===0) {
@@ -162,7 +178,7 @@ window.openKushiro = async function (tid) {
         board.append(el("article",{},el("b",{className:count!==5?"warn":""},title(n),small(count+(n?"/5":""))),list.map(pick)));
       }
     } else {
-      const rows = visible.filter(t=>view===1 || !t.at || t.issue || t.note || t.at!==t.proposal ||
+      const rows = visible.filter(t=>view===1 || t.errors.length || t.warnings.length || !t.at || t.issue || t.note || t.at!==t.proposal ||
         t.members.length<4 || group(t.at).length>5 || (t.wish && t.wish!==t.at))
         .sort((a,b)=>(a.old?.division||0)-(b.old?.division||0) || (a.old?.rank||0)-(b.old?.rank||0));
       board.append(small(rows.length+"チーム　前回順位順"));
@@ -229,8 +245,10 @@ window.openKushiro = async function (tid) {
       }));
   }
   function render() {
+    updateAlerts();
     if (dirty) note.textContent="未保存";
     if (data.preview) note.textContent="大会冊子の名簿で試算中です。Aは原則案、Bは冊子の配置が初期値です。実際の出場確定後は申込名簿に切り替わります。"+(dirty?" 未保存":"");
+    if (!data.preview && !data.locked && !dirty && !note.textContent) note.textContent="出場確定分を前回順位から自動配置。受付確認中 "+data.pending+"チームは対象外です。";
     if (data.changed) note.textContent="確定後に申込名簿が変更されています。確定時の編成を表示中です。";
     head.replaceChildren(box(...["全体配置","新旧対照","要検討","結果・順位"].slice(0,data.locked?4:3)
       .map((v,i)=>button(v,()=>{view=i;render();},view===i))));
@@ -242,6 +260,7 @@ window.openKushiro = async function (tid) {
         "空き "+counts.reduce((s,n)=>s+Math.max(0,5-n),0),"超過 "+counts.reduce((s,n)=>s+Math.max(0,n-5),0),
         data.previous.length?"前回 "+data.priorTitle:"前回確定順位なし"));
       if (!data.locked) {
+        head.append(box("要修正 "+teams.filter(t=>t.errors.length).length+"チーム","要確認 "+teams.filter(t=>t.warnings.length).length+"チーム"));
         const others=Object.entries(data.plans).filter(([s])=>s!==slot);
         if (others.length) {
           const compare=el("details",{},el("summary",{},"保存案との配置差"));
@@ -250,7 +269,7 @@ window.openKushiro = async function (tid) {
             compare.append(box(s+"案との差 "+changes.length+"件"));
             for (const t of changes) {
               const before=plan.rows.find(r=>r.id===t.id);
-              compare.append(box(t.name,s+"案 "+(before?title(before.at):"未登録")+" → "+slot+"案 "+title(t.at)));
+              compare.append(box(t.name,s+"案 "+(before?title(before.at):"未登録")+" → "+slot+"案 "+title(t.at),t.reason?small(t.reason):null));
             }
           }
           head.append(compare);

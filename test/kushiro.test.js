@@ -90,3 +90,35 @@ test("順位表を引き継ぎ、前回名簿での試算を出場者に混ぜ�
   assert.equal(actual.teams[0].name,"合成");
   assert.deepEqual(actual.plans,{});
 });
+
+test("受付途中でも前回順位を維持して自動配置し、申告内容で警告する",()=>{
+  const members=["甲","乙","丙","丁"].map((name,i)=>({name,id:String(i+1)}));
+  const old=[{name:"元",division:8,rank:1,members}];
+  const team={name:"改称",previous:"元",wish:3,id:"t1",members};
+  const plan=rules.automatic([team],old);
+  assert.equal(plan.rows[0].at,7);
+  assert.ok(plan.alerts[0].warnings.includes("希望3部と相違"));
+  const added={name:"新規",members:members.slice(0,3),id:"t2"};
+  const next=rules.automatic([team,added],old);
+  assert.equal(next.rows[1].at,0);
+  assert.ok(next.alerts.every(a=>a.errors.includes("選手ID重複")));
+  assert.ok(next.alerts[1].errors.includes("登録は4〜6名"));
+  assert.equal(rules.automatic([team,{...team,id:"t3"}],old).rows[0].at,0);
+});
+
+test("大会の読込時に出場確定分だけを再計算し手動案を上書きしない",()=>{
+  const t=db.createTournament({name:"くしろリーグ",date:"2016-01-01"});
+  const add=(name,status)=>db.createEntrant({tournament_id:t.id,event:"団体戦",name,team:name,status,team_members:["甲","乙","丙","丁"].map(v=>name+v)});
+  add("合成一","confirmed");
+  const initial=db.kushiro.read(t.id);
+  const first=db.kushiro.save(t.id,{action:"seed",revision:initial.revision,rows:[[1,1,"合成一"],[2,3,"合成二"]]});
+  const manual={id:first.teams[0].id,at:2,reason:"入替"};
+  db.kushiro.save(t.id,{action:"draft",revision:first.revision,slot:"A",last:2,rows:[manual]});
+  add("合成二","confirmed");
+  add("合成三","pending");
+  const next=db.kushiro.read(t.id);
+  assert.equal(next.pending,1);
+  assert.deepEqual(next.auto.rows.map(r=>r.at).sort(),[1,2]);
+  assert.equal(next.plans.A.rows[0].at,2);
+  assert.equal(next.plans.A.rows[0].reason,"入替");
+});

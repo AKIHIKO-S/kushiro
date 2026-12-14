@@ -35,7 +35,41 @@
       return { ...team, ...continuity, issue, proposal, old, reference, at: proposal, reason: "" };
     });
   }
-  const rules = { key, promote, suggest };
+  function inspect(teams,last) {
+    const ids=new Map(), names=new Map(), counts=new Map();
+    for (const t of teams) {
+      counts.set(t.at,(counts.get(t.at)||0)+1);
+      for (const p of t.members) {
+        if (p.id) ids.set(p.id,(ids.get(p.id)||0)+1);
+        const name=key(p.name);
+        if (name) names.set(name,(names.get(name)||0)+1);
+      }
+    }
+    return teams.map(t=>{
+      const errors=[], warnings=[];
+      if (!t.at || t.at>last) errors.push("未配置");
+      if (t.members.length<4 || t.members.length>6) errors.push("登録は4〜6名");
+      if (teams.some(u=>u!==t && key(u.name)===key(t.name))) errors.push("同名チーム");
+      if (t.members.some(m=>m.id && ids.get(m.id)>1)) errors.push("選手ID重複");
+      else if (t.members.some(m=>names.get(key(m.name))>1)) warnings.push("同姓同名を確認");
+      if (t.at && counts.get(t.at)>6) errors.push("7チーム以上");
+      if (t.at && counts.get(t.at)===1) errors.push("部内1チーム");
+      if (t.at && t.at!==t.proposal && !t.reason?.trim()) errors.push("変更理由が必要");
+      if (t.issue) warnings.push(t.issue);
+      if (t.wish && t.wish!==t.at) warnings.push("希望"+t.wish+"部と相違");
+      if (t.note) warnings.push("申告あり");
+      if (t.old && t.at && Math.abs(t.old.division-t.at)>=2) warnings.push("2部以上の変動");
+      if (t.at && counts.get(t.at)===6) warnings.push("6チーム編成");
+      return {id:t.id,errors,warnings};
+    });
+  }
+  function automatic(teams,previous) {
+    // 受付開始直後に、下位部のチームまで1部扱いになるのを防ぐ。
+    const last=Math.max(1,Math.ceil(teams.length/5),...previous.map(t=>t.division||0));
+    const rows=suggest(teams,previous,last);
+    return {last,rows:rows.map(({id,at})=>({id,at})),alerts:inspect(rows,last)};
+  }
+  const rules = { key, promote, suggest, inspect, automatic };
   if (typeof module !== "undefined") module.exports = rules;
   else window.KushiroRules = rules;
 })();
