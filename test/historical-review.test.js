@@ -1096,8 +1096,8 @@ test("原本の棄権枠を不戦勝として登録し、欠場記録や通常�
   assert.equal(store.voidMatch("test-cup",event,match.id,"owner").slots[1].result,"欠場・取消");
 });
 
-test("通常勝か不戦勝かを確認するメモは、勝者が分かっても種別確認待ちにする",()=>{
-  const event="合成原本 未確定の種別";
+test("旧取込の種別確認案内は通常試合でまとめて登録し、棄権の疑義は保留する",()=>{
+  const event="合成原本の種別確認案内";
   const pendingSource="原本p.1 / 赤線の勝者は枠1。通常勝か不戦勝かを確認";
   store.seedRoster("test-cup",event,linkedRoster(event,8),[
     candidate("1回戦",1,2,pendingSource),
@@ -1107,18 +1107,49 @@ test("通常勝か不戦勝かを確認するメモは、勝者が分かって�
   ]);
   const ledger=store.getLedger("test-cup",event);
   assert.deepEqual(ledger.candidates.map(c=>[c.result_kind_pending,c.walkover_winner_slot,c.confirmed_winner_slot]),
-    [[true,null,null],[true,null,null],[true,null,null],[false,7,null]]);
+    [[false,null,1],[true,null,null],[true,null,null],[false,7,null]]);
   assert.equal(ledger.candidates[0].source_winner_slot,1);
-  const row={candidate_no:1,winner_slot:1};
-  for (const kind of ["played","walkover"]) {
-    const rejected=store.addMatchBatch("test-cup",event,{batch:[{...row,kind}],preview:true},"owner");
-    assert.deepEqual(rejected.add,[]);
-    assert.match(rejected.hold[0].reason,/種別/);
-  }
+  const row={candidate_no:1,winner_slot:1,kind:"played"};
+  const refusedWalkover=store.addMatchBatch("test-cup",event,{batch:[{...row,kind:"walkover"}],preview:true},"owner");
+  assert.match(refusedWalkover.hold[0].reason,/種別/);
+  const conflict=store.addMatchBatch("test-cup",event,{batch:[{...row,winner_slot:2}],preview:true},"owner");
+  assert.match(conflict.hold[0].reason,/勝者が原本/);
   const manual={...matchData("1回戦",1,2),candidate_no:1};
   assert.match(store.addMatch("test-cup",event,{...manual,kind:"walkover",evidence:pendingSource},"owner").error,/棄権・不戦勝の記載/);
-  assert.match(store.addMatch("test-cup",event,{...manual,evidence:"",bracket_line:true,preview:true},"owner").error,/根拠/);
-  assert.ok(store.addMatch("test-cup",event,{...manual,evidence:"原本のゲームスコアで通常試合を確認。"},"owner").id);
+  assert.ok(store.addMatch("test-cup",event,{...manual,evidence:"",bracket_line:true,preview:true},"owner").advancement_token);
+  const batch=[row,{candidate_no:3,winner_slot:5,kind:"played"}];
+  const preview=store.addMatchBatch("test-cup",event,{batch,preview:true},"owner");
+  assert.equal(preview.add.length,1);
+  assert.match(preview.hold[0].reason,/試合の種別/);
+  const saved=store.addMatchBatch("test-cup",event,{batch,batch_token:preview.batch_token,source_confirmed:true},"owner");
+  assert.equal(saved.added,1);
+  assert.deepEqual(saved.ledger.matches.map(m=>[m.is_walkover,m.winner_sets,m.loser_sets]),[[0,0,0]]);
+});
+
+test("氏名の横線やキは棄権として扱い、勝ち上がり線だけの試合とは区別する",()=>{
+  const event="合成原本の棄権記号";
+  const result=store.seedRoster("test-cup",event,linkedRoster(event,10),[
+    candidate("1回戦",1,2,"原本p.1。枠2の氏名に横の罫線あり。枠1が進出。"),
+    candidate("1回戦",3,4,"原本p.1。枠4に「キ」。枠3が進出。"),
+    candidate("1回戦",5,6,"原本p.1。枠5はキ。枠6は棄権。"),
+    candidate("1回戦",7,8,"原本p.1。勝者枠は7。通常勝か不戦勝かを確認。枠8に「キ」の有無は要確認。"),
+    candidate("1回戦",9,10,"原本p.1。勝者枠は9。ゲーム数の記載なし。"),
+  ]);
+  assert.deepEqual(result.candidates.map(c=>[c.result_kind_pending,c.walkover_winner_slot,c.confirmed_winner_slot]),
+    [[false,1,null],[false,3,null],[true,null,null],[true,null,null],[false,null,9]]);
+  const batch=[1,2].map((candidate_no,i)=>({candidate_no,winner_slot:1+i*2,kind:"walkover"}));
+  assert.equal(store.addMatchBatch("test-cup",event,{batch,preview:true},"owner").add.length,2);
+});
+
+test("大会当日の対戦も種別を保留した場合は過去大会の確認待ちに表示する",()=>{
+  const event="合成の大会当日記録";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,review_state,review_note,winner_name,loser_name)
+    VALUES('live-void-check','test-cup',?,'1回戦',1,'void','recheck','合成の両者棄権','見本甲','見本乙')`).run(event);
+  assert.ok(store.overview("test-cup").events.includes(event));
+  const ledger=store.getLedger("test-cup",event);
+  assert.equal(ledger.matches.length,0);
+  assert.deepEqual(ledger.recheck.map(m=>[m.id,m.review_note,m.identity_editable]),
+    [["live-void-check","合成の両者棄権",false]]);
 });
 
 test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {

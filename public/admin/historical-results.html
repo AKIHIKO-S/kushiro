@@ -323,7 +323,7 @@
     </form>
   </dialog>
   <script src="/admin/record-history.js?v=20261213"></script>
-  <script src="/admin/historical-batch.js?v=20261214-walkover"></script>
+  <script src="/admin/historical-batch.js?v=20261214-played-default"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -728,7 +728,7 @@
         $("savedReviewCommit").textContent=key.matchIdentity?"選手IDだけを保存":"この内容で保存";
         $("savedReviewAttestLabel").textContent=key.matchIdentity?`原本と${key.peopleCount}人の選手IDを照合しました`:"原本と照合・訂正後の内容を確認しました";
         const recheck=info.review_state==="recheck";
-        $("savedReviewKind").value=recheck?"":info.walkover?"walkover":"played";
+        $("savedReviewKind").value=info.walkover?"walkover":"played";
         $("savedReviewKind").required=!key.bulkOnly && !key.matchIdentity;
         $("savedReviewKind").disabled=key.bulkOnly;
         $("savedReviewRound").textContent=`${recheck?"確認待ち":"登録時"}：${roundLabel(info.round) || "回戦未記録"}${recheck?"":` ／ ${savedGameLabel(info.games,info.walkover)}`}`;

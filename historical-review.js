@@ -19,9 +19,17 @@ function statedWinnerSlots(source, includeLineHint = false) {
   return [...new Set(slots)];
 }
 
-const WITHDRAWAL_MARK = /棄権|欠場|不戦|取(?:り)?消(?:し)?線/u;
-const UNCERTAIN_RESULT = /推定|疑義|矛盾|不明|未判読|未確認|未確定|要確認|要照合|確認待ち|確認予定|可能性|の疑い|組[み]?合[わ]?せ表のみ|確認が必要|判読できない|かどうか|か(?:を)?確認|の(?:別|有無)|ではない|でない|(?:棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線)(?:は|が|の記載(?:は|が)?)?(?:なし|ない)/u;
-const WITHDRAWAL_STATED = /(?:棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線)(?:の記載)?(?:あり|を確認|と(?:記載|明記))|^(?:棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線)$/u;
+const WITHDRAWAL_EVIDENCE = /(?:棄権|欠場|不戦[勝敗]|取(?:り)?消(?:し)?線|氏名(?:欄)?(?:に|の)(?:横線|横(?:の)?罫線)|[「『]キ[」』]|(?<![ァ-ヶー])キ(?![ァ-ヶー]))/u.source;
+const WITHDRAWAL_MARK = new RegExp(`${WITHDRAWAL_EVIDENCE}|不戦`,"u");
+const UNCERTAIN_RESULT = new RegExp(/推定|疑義|矛盾|不明|未判読|未確認|未確定|要確認|要照合|確認待ち|確認予定|可能性|の疑い|組[み]?合[わ]?せ表のみ|確認が必要|判読できない|かどうか|か(?:を)?確認|の(?:別|有無)|ではない|でない/u.source
+  + `|${WITHDRAWAL_EVIDENCE}(?:の(?:印|記載|表記))?(?:は|が)?[ 　]*(?:なし|ない)`,"u");
+const WITHDRAWAL_STATED = new RegExp(`${WITHDRAWAL_EVIDENCE}(?:の(?:印|記載|表記))?(?:あり|を確認|と(?:記載|明記))|^${WITHDRAWAL_EVIDENCE}$`,"u");
+const WITHDRAWN_SLOT = new RegExp(/枠\s*(\d+)\s*(?:の選手)?\s*(?:は|が|に|を|の)?\s*(?!不戦勝)/u.source
+  + WITHDRAWAL_EVIDENCE + /(?=$|[\s、,/()]|あり|を確認|と(?:記載|明記))/u.source,"gu");
+
+// 旧取込が各対戦に付けた入力案内は、原本に棄権の印があるという記録ではない。
+const resultEvidence = source => source.replace(
+  /(^|[。;\n])\s*通常(?:の)?(?:試合|勝(?:利)?)か不戦勝か(?:を)?確認(?:する)?\s*(?=$|[。;\n])/gu,"$1");
 
 function withdrawalStatements(source) {
   const clauses = source.normalize("NFKC").split(/[。;\n]/u).map(s=>s.trim()).filter(s=>!UNCERTAIN_RESULT.test(s));
@@ -29,7 +37,7 @@ function withdrawalStatements(source) {
   for (const clause of clauses) {
     for (const m of clause.matchAll(/不戦勝(?:者)?(?:枠は|は枠)\s*(\d+)(?!\d)|枠\s*(\d+)\s*(?:の選手)?(?:は|が)?\s*不戦勝(?=$|[\s、,/()]|を確認|と(?:記載|明記))/gu))
       winners.push(Number(m[1] || m[2]));
-    for (const m of clause.matchAll(/枠\s*(\d+)\s*(?:の選手)?(?:は|が|に|を)?\s*(?:棄権|欠場|不戦敗|取(?:り)?消(?:し)?線)(?=$|[\s、,/()]|あり|を確認|と(?:記載|明記))/gu))
+    for (const m of clause.matchAll(WITHDRAWN_SLOT))
       losers.push(Number(m[1]));
   }
   return {winners,losers,explicit:clauses.some(s=>WITHDRAWAL_STATED.test(s))};
@@ -54,7 +62,7 @@ function supportsWalkover(source, winner, loser) {
 }
 
 function priorResult(source, advancingSlot) {
-  if (WITHDRAWAL_MARK.test(source) || /不戦|取消|失格|「キ」|\bBYE\b|推定|疑義|矛盾|不明|未判読|未確認|未確定|判読できない|確定できない|要確認|要照合|確認が必要|照合が必要|組[み]?合[わ]?せ表のみ|対戦(?:カード|票|相手).{0,16}(?:なし|ない|未発見|空欄)|(?:赤線|朱線|勝ち上がり線).{0,5}(?:なし|ない|空欄)/iu.test(source)) return null;
+  if (WITHDRAWAL_MARK.test(source) || /取消|失格|\bBYE\b|推定|疑義|矛盾|不明|未判読|未確認|未確定|判読できない|確定できない|要確認|要照合|確認が必要|照合が必要|組[み]?合[わ]?せ表のみ|対戦(?:カード|票|相手).{0,16}(?:なし|ない|未発見|空欄)|(?:赤線|朱線|勝ち上がり線).{0,5}(?:なし|ない|空欄)/iu.test(source)) return null;
   const statedWinners = statedWinnerSlots(source);
   if (statedWinners.some(slot=>slot!==advancingSlot)) return null;
   const found = [...source.matchAll(/(?:原本(?:の)?(?:セット|ゲーム)数|赤線・セット数)(?:は|\s+)\s*([0-9]{1,2})[-–－]([0-9]{1,2})(?=\s|。|／|$)/gu)];
@@ -768,8 +776,9 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     const t = tournament.get(tid);
     if (!t) return error("大会が見つかりません");
     const events = sql.prepare(`SELECT event FROM historical_review_slots WHERE tournament_id=?
-      UNION SELECT event FROM matches WHERE tournament_id=? AND result_source IN ('historical_pdf','historical_manual')
-        AND (status='completed' OR (status='void' AND review_state='recheck')) AND event<>'' ORDER BY event`).all(tid,tid);
+      UNION SELECT event FROM matches WHERE tournament_id=? AND event<>'' AND
+        ((status='completed' AND result_source IN ('historical_pdf','historical_manual'))
+          OR (status='void' AND review_state='recheck')) ORDER BY event`).all(tid,tid);
     const view=historicalRoundView(sql,tid);
     return { tournament: t, events: events.map(row => row.event),
       event_labels:Object.fromEntries(events.map(row=>[row.event,view.eventInfo(row.event).label])) };
@@ -791,7 +800,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       ...display.match(m,t.date,tid),
       identity_bulk:!canEdit(m) && bulkEligible(m) && !!bulkMatchPeople(fullMatch.get(m.id),slots)});
     const matches = allMatches.filter(m => m.status === "completed").map(withIdentity);
-    const recheck = allMatches.filter(m=>historic(m) && m.status==="void" && m.review_state==="recheck").map(withIdentity);
+    const recheck = allMatches.filter(m=>m.status==="void" && m.review_state==="recheck").map(withIdentity);
     const identityMatches=matches.filter(m=>m.identity_pending).length;
     if (!slots.length) {
       const archived = matches.filter(m=>["historical_pdf","historical_manual"].includes(m.result_source));
@@ -841,17 +850,18 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
     const absentSlots = new Set(slots.filter(s=>s.disposition==="absent").map(s=>s.slot));
     const candidates = rawCandidates.filter(c => !registered.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))))
       .map(c=>{
-        const pair=[c.slot_a,c.slot_b], declared=statedWinnerSlots(c.source,true);
+        const evidence=resultEvidence(c.source);
+        const pair=[c.slot_a,c.slot_b], declared=statedWinnerSlots(evidence,true);
         const sourceWinner = declared.length===1 && pair.includes(declared[0]) &&
-          (!WITHDRAWAL_MARK.test(c.source) || UNCERTAIN_RESULT.test(c.source)) &&
-          !/組[み]?合[わ]?せ表のみ|推定|不明|未判読|矛盾/u.test(c.source) ? declared[0] : null;
+          (!WITHDRAWAL_MARK.test(evidence) || UNCERTAIN_RESULT.test(evidence)) &&
+          !/組[み]?合[わ]?せ表のみ|推定|不明|未判読|矛盾/u.test(evidence) ? declared[0] : null;
         const advanced = pair.filter(slot=>lastRound.get(slot)>ROUNDS.get(c.round));
         const original = sourceWinner || (advanced.length===1?advanced[0]:null);
-        const confirmed = original && advanced.length < 2 && (!advanced.length || advanced[0]===original) && priorResult(c.source,original);
+        const confirmed = original && advanced.length < 2 && (!advanced.length || advanced[0]===original) && priorResult(evidence,original);
         const absent=pair.filter(slot=>absentSlots.has(slot));
-        const walkover=withdrawalHint(c.source,pair,declared,advanced,absent);
-        const uncertainKind=/(?:試合(?:の)?(?:実施|種別)|通常(?:の試合|試合|勝))/u.test(c.source) && UNCERTAIN_RESULT.test(c.source);
-        const kindPending=!walkover.winner && (walkover.note || WITHDRAWAL_MARK.test(c.source) || uncertainKind || absent.length>0);
+        const walkover=withdrawalHint(evidence,pair,declared,advanced,absent);
+        const uncertainKind=/(?:試合(?:の)?(?:実施|種別)|通常(?:の試合|試合|勝))/u.test(evidence) && UNCERTAIN_RESULT.test(evidence);
+        const kindPending=!walkover.winner && (walkover.note || WITHDRAWAL_MARK.test(evidence) || uncertainKind || absent.length>0);
         return {...c, advanced_slots:advanced,source_winner_slot:sourceWinner,
           confirmed_winner_slot:confirmed && !kindPending && !walkover.winner ? original : null,
           walkover_note:walkover.note,walkover_winner_slot:walkover.winner,result_kind_pending:kindPending};
@@ -1227,9 +1237,12 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
         if (hinted.result_kind_pending || (kind==="walkover" ? hinted.walkover_winner_slot!==winner.slot : !!hinted.walkover_winner_slot)) {
           hold("原本で試合の種別を確認し、個別入力してください");continue;
         }
+        if (hinted.advanced_slots.length>1 || (hinted.source_winner_slot && hinted.source_winner_slot!==winner.slot)) {
+          hold("勝者が原本メモや後の回戦と一致しません。原本を確認し、個別入力してください");continue;
+        }
         const problem=checkMatch(projected,winner,loser,c.round,kind);
         if(problem) { hold(problem);continue; }
-        const scores=kind==="played"?priorResult(c.source,winner.slot)?.sets:null;
+        const scores=kind==="played"?priorResult(resultEvidence(c.source),winner.slot)?.sets:null;
         const evidence=(`原本を運営が確認し、回戦まとめ入力で${kind==="played"?"勝敗":"不戦勝"}を確定。 `+c.source).slice(0,400);
         const spec={round:c.round,winner,loser,kind,winnerSets:scores?.[0]??null,loserSets:scores?.[1]??null,evidence};
         plan.push(spec);

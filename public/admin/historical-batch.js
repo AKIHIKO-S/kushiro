@@ -127,6 +127,7 @@
         winner:!needsReview && side==="winner",kind:!needsReview && m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
         click:canLink?()=>openSaved(m,side):undefined}));
       row.append(head,pair);
+      if(needsReview && !m.result_source && m.review_note) row.append(make("p","sub",m.review_note));
       if(canLink) {
         const action=make("button","quiet",needsReview?"原本と再照合":incomplete || m.identity_bulk?"選手IDを照合":"結果を訂正");
         action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
@@ -163,7 +164,8 @@
             const kind=c.walkover_winner_slot===slot?"walkover":"played";
             draft.set(no,{candidate_no:no,winner_slot:slot,kind});
             const next=downstream(c,slot);
-            notice(next?`${names(s)}：次の対戦候補は ${roundLabel(next.round)}（対戦 ${next.candidate_no}）。`:"原本で確認した勝者を下書きに追加しました。");
+            const saved=kind==="walkover"?"不戦勝で下書きに追加しました。":"通常試合で下書きに追加しました。";
+            notice(saved+(next?` 次の対戦候補は${roundLabel(next.round)}（対戦 ${next.candidate_no}）です。`:""));
             saveDraft();render();
           }}));
       }
