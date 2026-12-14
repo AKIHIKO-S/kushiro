@@ -3561,6 +3561,18 @@ app.post("/api/tournaments/:id/seed-suggestions/apply", requireAdmin, (req, res)
   res.json({ ok: true, applied });
 });
 // 団体リーグ(総当たり)を生成。body: { event, num_blocks?, assignments?, regenerate?, force? }
+const leaguePath = "/api/tournaments/:id/kushiro";
+function leagueRequest(req, res) {
+  try {
+    const result = req.method === "POST" ? db.kushiro.save(req.params.id, req.body) : db.kushiro.read(req.params.id);
+    res.set("Cache-Control", "no-store").json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : "リーグの処理に失敗しました" });
+  }
+}
+app.get(leaguePath, requireAdmin, leagueRequest);
+app.post(leaguePath, requireAdmin, leagueRequest);
+
 app.post("/api/tournaments/:id/league/generate", requireAdmin, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
@@ -4271,13 +4283,13 @@ app.get("/api/tournaments/:id/receipts.xlsx", requireAdmin, (req, res) => {
 
 // ─── リーグ順位表 (星取マトリクス) Excel 出力 ───
 // 画面の順位表(TT.leagueTableEl)と同一定義。?event= で1種目に絞れる(未指定=全リーグ種目)。
-app.get("/api/tournaments/:id/standings.xlsx", requireAdmin, (req, res) => {
+app.get(["/api/tournaments/:id/standings.xlsx", leaguePath+"/standings.xlsx"], requireAdmin, (req, res) => {
   try {
     const tournament = db.getTournament(req.params.id);
     if (!tournament) return res.status(404).json({ error: "大会が見つかりません" });
     // リーグ(league_block あり)の種目を列挙(公開 standings API と同じ判定)
-    const events = req.query.event ? [String(req.query.event)]
-      : db.listLeagueEvents(req.params.id);
+    const events = /\/kushiro\/standings/i.test(req.path) ? ["くしろリーグ 団体戦"]
+      : req.query.event ? [String(req.query.event)] : db.listLeagueEvents(req.params.id);
     if (!events.length) return res.status(400).json({ error: "リーグ戦(総当たり)の種目がありません" });
     const standingsByEvent = {}, matchesByEvent = {};
     for (const ev of events) {
@@ -6236,7 +6248,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
-        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);

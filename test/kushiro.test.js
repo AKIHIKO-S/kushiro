@@ -1,0 +1,71 @@
+"use strict";
+process.env.DB_PATH = ":memory:";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const db = require("../db");
+const rules = require("../public/shared/kushiro");
+function setup(date) {
+  const { id } = db.createTournament({name:"くしろリーグ",date});
+  for (let i=0;i<6;i++) db.createEntrant({tournament_id:id,event:i%2?"一般団体":"学生団体",
+    team:"合成"+i,name:"合成"+i,status:"confirmed",team_members:["甲","乙","丙","丁"]});
+  return id;
+}
+test("部をまたぐ移動、合同編成と順位の引き継ぎ", () => {
+  const id = setup("2026-01-01");
+  let state = db.kushiro.read(id);
+  const rows = state.teams.map((t,i)=>({id:t.id,at:i<3?1:2,reason:"初回"}));
+  const plan = {action:"draft",slot:"A",last:2,revision:state.revision,rows};
+  state = db.kushiro.save(id,plan);
+  assert.throws(()=>db.kushiro.save(id,plan),/更新/);
+  state = db.kushiro.save(id,{...plan,action:"final",revision:state.revision});
+  assert.equal(state.matches.length,6);
+  for (const m of state.matches) {
+    const home = m.p1_name < m.p2_name ? 4 : 1;
+    state = db.kushiro.save(id,{action:"score",match:m.id,home,revision:state.revision});
+  }
+  assert.equal(state.standings["1部"][0].wins,2);
+  const next = db.kushiro.read(setup("2026-07-01"));
+  assert.equal(next.previous.length,6);
+  assert.equal(rules.suggest(next.teams,next.previous,2).filter(t=>t.proposal===1).length,5);
+  assert.equal(rules.promote(5,1,7),4);
+  assert.equal(rules.promote(5,4,7),6);
+});
+test("申込時に団体別の希望・継続チームを保存し、7人目を拒否する",()=>{
+  const cfg={name:"一般団体",type:"team",per_team:6,per_team_min:4,kushiro:true};
+  const t=db.createTournament({name:"くしろリーグ",entries_open:true,event_config:[cfg]});
+  const entry={type:"team",event:"一般団体",team_name:"合成甲",members:["甲","乙","丙","丁","戊","己"],
+    extra_json:{league:{previous:"合成Z",wish:"4",note:"交代"}}};
+  const submit=()=>db.createTeamEntry(t.id,{team_name:"合成組",contact_name:"合成",contact_tel:"00000000000",
+    contact_email:"test@example.invalid",entries:[entry]},"",{enforce:true});
+  entry.members.push("庚");
+  assert.match(submit().error,/6人/);
+  entry.members.pop();
+  const result=submit();
+  assert.ok(result.ok,result.error);
+  const team=db.kushiro.read(t.id).teams[0];
+  assert.equal(team.wish,4);
+  assert.equal(team.previous,"合成Z");
+  assert.equal(team.members.length,6);
+});
+test("複数部の裁量移動は理由を保存し、未完了の順位は引き継がない",()=>{
+  const id=setup("2025-01-12");
+  const first=db.kushiro.read(id);
+  const seed=first.teams.map((t,i)=>[i+1,3,t.name]);
+  const draft=db.kushiro.save(id,{action:"seed",rows:seed,revision:first.revision});
+  const rows=draft.teams.map((t,i)=>({id:t.id,at:2-i%2,reason:"再編"}));
+  const plan={revision:draft.revision,slot:"B",last:2,action:"final",rows};
+  rows[5].reason="";
+  assert.throws(()=>db.kushiro.save(id,plan),/理由/);
+  rows[5].reason="卒業に伴う再編";
+  const final=db.kushiro.save(id,plan);
+  assert.equal(final.plans.B.rows[5].reason,rows[5].reason);
+  const next=db.kushiro.read(setup("2025-07-01"));
+  assert.ok(next.previous.every(t=>!t.rank));
+  const m=final.matches[0];
+  const score={action:"score",match:m.id,home:0,revision:final.revision};
+  const played=db.kushiro.save(id,score);
+  assert.equal(played.matches[0].p2_wins,5);
+  const corrected=db.kushiro.save(id,{...score,home:3,revision:played.revision});
+  assert.equal(corrected.matches[0].p1_wins,3);
+  assert.equal(corrected.matches[0].p2_wins,2);
+});

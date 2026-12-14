@@ -1529,6 +1529,9 @@ Object.assign(A, {
    return el;
  };
  const openOps = () => A.openOperations(t.id);
+ if (/^kushiro_league_/.test(t.template_id) || /(?:くしろ|釧路)リーグ/.test(t.name)) {
+   steps.appendChild(h("button", { className:"btn", onClick:()=>window.openKushiro(t.id) }, "くしろリーグ　編成・結果"));
+ }
  // 取込は精度100%を保証できない(番号アンカー方式)ため、取込直後にすぐ手直しできる導線を
  // 常設する。進行管理へ切替→大会選択→データ読込を待って罫線編集モーダルを開く(#機能B)。
  const openBracketEdit = async () => {
@@ -11331,6 +11334,9 @@ const O = {
 
  // ── 釧路リーグ: 部別(division)振り分け(前回順位→昇降格提案→手動調整→生成) ──
  async openKushiroLeagueAssign(event) {
+ if (/(?:くしろ|釧路)リーグ/.test(O.state?.tournament?.name) || O._eventConfig()?.some(e=>e.kushiro)) {
+   return window.openKushiro(O.tournamentId);
+ }
  const ev = (O._eventConfig() || []).find(c => c && c.name === event);
  if (!ev || ev.type !== "team") return toast("団体種目を選んでから押してください", "err");
  let prevs = [];

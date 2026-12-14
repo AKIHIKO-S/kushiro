@@ -157,7 +157,7 @@ test("公式テンプレートに要項の人数規定が入っている", () =>
   // 中学選抜「登録選手6〜8名」
   assert.match(blockOf("chugaku_senbatsu_dantai"), /per_team: 8, per_team_min: 6/, "中学選抜は6〜8人");
   // くしろリーグ「1チームメンバー4人以上」
-  assert.match(blockOf("kushiro_league_summer"), /per_team: 4, per_team_min: 4/, "くしろリーグは4人以上");
+  assert.match(blockOf("kushiro_league_summer"), /per_team: 6, per_team_min: 4/, "くしろリーグは4〜6人");
   // ホープス「1チーム3〜4人」
   assert.match(blockOf("hopes_cub_bambi"), /per_team: 4, per_team_min: 3/, "ホープスは3〜4人");
   // バタフライ「1チーム4〜6人」

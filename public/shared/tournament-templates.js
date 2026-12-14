@@ -159,6 +159,7 @@
     },
     {
       id: "kushiro_league_summer",
+      short: "くしろリーグ（夏季・4〜6名）",
       entry_preset: ENTRY_TEAM,
       name: "くしろリーグ団体選手権",
       season: "夏季",
@@ -169,8 +170,8 @@
       description: "くしろリーグ団体選手権 (夏季開催)。5チームずつの部別リーグ戦。",
       eligibility: "釧路卓球協会登録団体。1団体何チームでも参加可能。",
       events: [
-        { name: "団体戦 小学・中学・高校", category: "youth", type: "team", per_team: 4, per_team_min: 4, fee: 3000, format: "league" },
-        { name: "団体戦 一般",           category: "general",type: "team", per_team: 4, per_team_min: 4, fee: 4000, format: "league" },
+        { name: "団体戦 小学・中学・高校", category: "youth", type: "team", kushiro: true, tie_format: "D,S,S,S,S", per_team: 6, per_team_min: 4, fee: 3000, format: "league" },
+        { name: "団体戦 一般",           category: "general",type: "team", kushiro: true, tie_format: "D,S,S,S,S", per_team: 6, per_team_min: 4, fee: 4000, format: "league" },
       ],
       rules: { ...RULE_TEAM_LEAGUE, structure: "1部/2部/3部 別 5チームリーグ" },
       court: DEFAULT_COURT,
@@ -354,6 +355,7 @@
     },
     {
       id: "kushiro_league_winter",
+      short: "くしろリーグ（冬季・4〜6名）",
       entry_preset: ENTRY_TEAM,
       name: "くしろリーグ団体選手権",
       season: "冬季",
@@ -363,8 +365,8 @@
       description: "くしろリーグ団体選手権 (冬季開催)。5チームずつの部別リーグ戦。",
       eligibility: "釧路卓球協会登録団体。",
       events: [
-        { name: "団体戦 小学・中学・高校", category: "youth",  type: "team", per_team: 4, per_team_min: 4, fee: 3000, format: "league" },
-        { name: "団体戦 一般",          category: "general",type: "team", per_team: 4, per_team_min: 4, fee: 4000, format: "league" },
+        { name: "団体戦 小学・中学・高校", category: "youth",  type: "team", kushiro: true, tie_format: "D,S,S,S,S", per_team: 6, per_team_min: 4, fee: 3000, format: "league" },
+        { name: "団体戦 一般",          category: "general",type: "team", kushiro: true, tie_format: "D,S,S,S,S", per_team: 6, per_team_min: 4, fee: 4000, format: "league" },
       ],
       rules: { ...RULE_TEAM_LEAGUE },
       court: DEFAULT_COURT,

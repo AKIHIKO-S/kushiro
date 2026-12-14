@@ -655,6 +655,8 @@
         h("button", { class: "ed-chip", type: "button", onclick: () => { S.only = "warn"; renderDesk(); } }, "要確認 " + d.rows.filter(r => r.issues.length).length + "件"),
         h("button", { class: "ed-chip", type: "button", onclick: (e) => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id, e.currentTarget); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
         h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
+      (d.tournament.kushiro || /(?:くしろ|釧路)リーグ/.test(d.tournament.name)) &&
+        h("button", { type:"button", class:"ed-btn ed-btn--main", onclick: () => root.openKushiro(S.tid) }, "くしろリーグ　編成・結果"),
       phase(1, "準備", "申込フォームを用意して、URLを配る", st === "before", prepButtons()),
       phase(2, "受付中", "届いた申込を見て、要確認を直す", st === "open", [
         h("div", { class: "ed-tools" },

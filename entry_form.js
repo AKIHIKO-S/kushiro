@@ -195,6 +195,7 @@ function buildEntryFormHTML(tournament, events, opts) {
   const optionsJson = jsonForScript(entryOptions.map(o => ({ key: o.key, label: o.label, price: o.price, unit: o.unit, max: o.max })));
 
   const eventsJson = jsonForScript(events.map(e => ({
+    kushiro: !!e.kushiro,
     name: e.name,
     fee: e.fee || 0,
     // 残り枠(null=無制限)と満員フラグ。満員種目は行を追加できないようにする。
@@ -2168,6 +2169,11 @@ function addEntry(eventIdx) {
 
   if (isTeam) {
     html += '<input type="text" name="ev' + eventIdx + '_team' + idx + '_name" placeholder="チーム名" aria-label="チーム名" oninput="recalcTotal()" style="margin-bottom:9px;" />';
+    if (ev.kushiro) {
+      html += '<div class="entry-grid"><label>前回のチーム名<input data-kl="previous" maxlength="80" placeholder="新規の場合は空欄"></label>' +
+        '<label>希望する部<input data-kl="wish" type="number" min="1" max="99" placeholder="任意"></label>' +
+        '<label>編成について<input data-kl="note" maxlength="120" placeholder="卒業・新加入・チーム再編など"></label></div>';
+    }
     const per = ev.per_team || 6;
     // 要項の最少人数(例: プリンセス大会は4〜7人)。ここまでは必須、それ以降は任意にする。
     // 登録できる上限の人数ぶん欄を出しているだけなので、全部埋めさせてはいけない。
@@ -2441,6 +2447,11 @@ function gatherFormData(duplicateTargets) {
         division_label: rowDivLabel(row) };                    // 区分の表示ラベル(entry_categories 用)
       if (ev.type === "team") {
         obj.team_name = val('input[name*="_team"][name$="_name"]');
+        if (ev.kushiro) {
+          const league = {};
+          row.querySelectorAll("[data-kl]").forEach(field => { league[field.dataset.kl] = field.value.trim(); });
+          obj.extra_json = { league };
+        }
         obj.members = [];
         // メンバー氏名は「_m<数字>」で終わる入力だけを拾う(可変項目 _m0_x_furi 等と混ざらないように)。
         // 数字クラスは \\d と二重に書く(テンプレートリテラル内なので、単一だと文字dに化ける)。

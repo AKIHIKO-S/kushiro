@@ -428,6 +428,11 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_matches_loser ON matches(loser_id);
   CREATE INDEX IF NOT EXISTS idx_tp_tournament ON tournament_players(tournament_id);
 
+  -- くしろリーグの配置案と確定時名簿
+  CREATE TABLE IF NOT EXISTS kushiro_plans (
+    tournament_id TEXT PRIMARY KEY REFERENCES tournaments(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL
+  );
   -- アプリ設定 (VAPID鍵などの key-value)
   CREATE TABLE IF NOT EXISTS app_kv (
     k TEXT PRIMARY KEY,
@@ -7439,7 +7444,7 @@ function generateTeamLeague(tournamentId, event, opts = {}) {
   // 破壊的再生成ガード: 生成は常にリーグ対戦を置換する。結果入力済みなら force 無しで作り直さない。
   const g = _destructiveGuard(tournamentId, event, opts.force, "リーグを生成(作り直し)");
   if (g) return g;
-  let teams = entrantStmts.listByEvent.all(tournamentId, event);
+  let teams = opts.leagueTeams || entrantStmts.listByEvent.all(tournamentId, event);
   if (!opts.include_all_status) teams = teams.filter(e => (e.status || "confirmed") === "confirmed");
   if (teams.length < 2) return { error: "リーグには2チーム以上必要です", count: teams.length };
   teams.sort((a, b) => ((a.seed || 9999) - (b.seed || 9999)) ||
@@ -7570,6 +7575,10 @@ function computeLeagueStandings(tournamentId, event, block) {
     });
     // 率は「失0」のとき算出不能(∞ or データ無し) → null。表示は星取表側が生カウントから ∞/— を出し分ける。
     const rateOf = (won, lost) => lost === 0 ? null : +(won / lost).toFixed(3);
+    if (event === "くしろリーグ 団体戦") {
+      const tieRank = sqlite.prepare("SELECT tiebreak_rank FROM entrants WHERE tournament_id=? AND id=?");
+      for (const team of Object.values(teams)) team.tiebreak_rank = tieRank.get(tournamentId,team.entrant_id)?.tiebreak_rank || 0;
+    }
     const arr = Object.values(teams).map(t => ({
       ...t,
       set_diff: t.sets_won - t.sets_lost, pts_diff: t.pts_won - t.pts_lost,
@@ -12006,7 +12015,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
   if (selected) return { row: rows[0] };
   const sumAll = summarizeEntries(all);
   return {
-    tournament: { id: t.id, name: t.name, date: t.date || "", venue: t.venue || "", deadline: t.entry_deadline || "",
+    tournament: { id: t.id, name: t.name, kushiro: /^kushiro_league_/.test(t.template_id), date: t.date || "", venue: t.venue || "", deadline: t.entry_deadline || "",
       days_left: _deskDaysLeft(t), state: _deskState(t), zendo_enabled: zendoEnabled(t) },
     events: evNames.map(n => ({ name: n, count: evCount.get(n) || 0 })),
     totals: { teams: rows.filter(r => r.entries > 0).length, entries: sumAll.confirmed, submissions: subs.length,
@@ -12749,6 +12758,9 @@ function _enforceEntryLimits(t, entries) {
     if (!evName) continue;
     const type = ent.type || "singles";
     const cfg = cfgOf[evName] || {};
+    if (cfg.kushiro && (type !== "team" || !String(ent.team_name || "").trim())) {
+      return evName+"のチーム名を入力してください";
+    }
     if (type === "team") {
       const members = Array.isArray(ent.members) ? ent.members.filter(m => String(m || "").trim()) : [];
       const filled = String(ent.team_name || "").trim() || members.length;
@@ -17540,6 +17552,8 @@ try {
 const getRecordHistory = require("./lib/record-history").installRecordHistory(sqlite);
 
 module.exports = {
+  kushiro: require("./lib/kushiro-league")({ sqlite, entrantMembers, isConfirmedEntry, generateTeamLeague,
+    computeLeagueStandings, getLeagueMatchResults, finishMatchOp, correctResult, resolvePlayerId }),
   getRecordHistory,
   participation: _participation,
   previewEntryFurigana: _entryFurigana.preview, applyEntryFurigana: _entryFurigana.apply,
