@@ -306,8 +306,8 @@
       h("section", { class: "ed-card" },
         h("h2", {}, "試合を進める・見せる"),
         h("div", { class: "ed-btns" },
-          h("button", { class: "ed-btn", type: "button", onclick: () => leaveTo("operations") }, "進行(台の割り当て・結果入力)"),
-          h("a", { class: "ed-btn", href: "/viewer", target: "_blank", rel: "noopener" }, "観戦画面を開く"))),
+          h("a", { class: "ed-btn", href: "#operations/" + encodeURIComponent(t.id) }, "進行(台の割り当て・結果入力)"),
+          h("a", { class: "ed-btn", href: "/viewer/live/?t=" + encodeURIComponent(t.id), target: "_blank", rel: "noopener" }, "観戦画面を開く"))),
       h("section", { class: "ed-card" },
         h("h2", {}, "申込のこと"),
         h("p", { class: "ed-sub", style: "margin:4px 0 0" }, "申込フォームの作成・公開、申込の確認、名簿づくりは「申込集計」モードで行います(右上の切替から)。")));

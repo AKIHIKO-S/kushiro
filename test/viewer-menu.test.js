@@ -86,3 +86,40 @@ test("公開観戦のダブルスは選手IDがあっても氏名と枠番号だ
     { tag: "span", label: "#15" }, "架空 一", { tag: "span", label: "・" }, "架空 二",
   ]);
 });
+
+test("観戦大会の切替後に届いた旧応答は破棄し、速報取得失敗は生存通知中でも再試行する", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "../public/viewer/live/index.html"), "utf8");
+  const methods = ["tick", "fetch"].map(name =>
+    html.match(new RegExp(`^  async ${name}\\(\\) \\{[\\s\\S]*?^  \\},`, "m"))[0]);
+  const requests = [];
+  const context = {
+    api: { get: url => new Promise(resolve => requests.push({url, resolve})) },
+    document: { getElementById: () => ({ replaceChildren() {} }) },
+    h() {},
+  };
+  const LV = context.LV = vm.runInNewContext("({" + methods.join("\n") + "})", context);
+  const rendered = [];
+  LV.render = () => rendered.push(LV.state.tournament.id);
+  LV._updateConnBadge = () => {};
+  LV.tournamentId = "old";
+  const slow = LV.fetch();
+  LV.tournamentId = "new";
+  const fast = LV.fetch();
+  requests[1].resolve({ tournament: { id: "new" }, revision: "a" });
+  await fast;
+  requests[0].resolve({ tournament: { id: "old" }, revision: "b" });
+  await slow;
+  assert.deepStrictEqual(rendered, ["new"]);
+
+  const failed = LV.fetch();
+  requests[2].resolve({ error: "一時的に取得できません" });
+  await failed;
+  assert.strictEqual(LV._fetchFailed, true);
+  LV._sseLastMsg = Date.now();
+  const retry = LV.tick();
+  assert.strictEqual(requests[3].url, "/api/public/tournaments/new/live");
+  requests[3].resolve({ tournament: { id: "new" }, revision: "c" });
+  await retry;
+  assert.strictEqual(LV._fetchFailed, false);
+  assert.strictEqual(LV.state.revision, "c");
+});

@@ -267,16 +267,21 @@ Object.assign(A, {
 
  // URLハッシュから画面を復元 (ブラウザ戻る/進む対応)
  async handleHash() {
- if (A.spectatorOnly) { A.showTab("operations", true); return; }
+ if (A.spectatorOnly) return A.showTab("operations", true);
  // 申込集計モードは受付台帳(entry-desk.js)が画面を持つ。既存のタブへ移るときだけ下へ進む
  if (window.EntryDesk && window.EntryDesk.route(location.hash)) {
+   if (A.activeTab === "operations") O.stop();
    A.activeTab = null;
    return;
  }
  const hash = location.hash.slice(1);
  if (!hash) { A.showTab("tournaments", true); return; }
  const [type, id, historyTournamentId] = hash.split("/");
- if (type === "t" && id) {
+ if (type === "operations") {
+   let tournamentId = id;
+   try { if (id) tournamentId = decodeURIComponent(id); } catch (_) {}
+   return A.showTab("operations", true, tournamentId);
+ } else if (type === "t" && id) {
    // 一覧を経由しないハッシュでも大会の存在を確認する。
    await A.loadList("tournaments");
    if (location.hash.slice(1) !== hash) return;
@@ -297,7 +302,12 @@ Object.assign(A, {
  }
  },
 
- showTab(name, skipHash) {
+ openOperations(id) {
+   history.pushState(null, "", "#operations/" + encodeURIComponent(id));
+   return A.handleHash();
+ },
+
+ showTab(name, skipHash, operationTournamentId) {
  if (A.spectatorOnly) name = "operations";
  // 申込集計モードで閉じた画面へURL直打ち・履歴で来たら、エラーにせず申込一覧へ案内する
  if (A.entryOnly && ["entrants", "bracket-mgmt", "coaches"].includes(name)) {
@@ -310,10 +320,7 @@ Object.assign(A, {
  // 進行管理タブから離れる時はポーリング停止＋SSEも閉じる
  // (#190 ポーリング残り / SSEを閉じないと裏で ops 受信→hiddenな #opMain へ再描画し続ける #264)
  // 復帰時は O.init()→selectTournament() がSSE/ポーリングを張り直すため安全。
- if (name !== "operations" && typeof O !== "undefined") {
-   if (O.poller) { clearInterval(O.poller); O.poller = null; }
-   if (typeof O._closeOpsStream === "function") O._closeOpsStream();
- }
+ if (name !== "operations" && typeof O !== "undefined") O.stop();
  document.querySelectorAll(".tab").forEach(t =>
  t.classList.toggle("active", t.dataset.tab === name));
  // 案A: オーバーフロー(設定・連携)内のタブがactiveのとき summary もactive表示にし、選択でポップオーバーを閉じる
@@ -333,7 +340,7 @@ Object.assign(A, {
  else if (name === "players") return A.showPlayers();
  else if (name === "operations") {
    if (!A.spectatorOnly && !A.entryOnly && !A.state.pushPlayers) A.loadPushPlayers();
-   O.init();
+   return O.init(operationTournamentId);
  }
  else if (name === "entrants") EnT.init();
  else if (name === "coaches") A.renderCoaches();
@@ -1441,15 +1448,7 @@ Object.assign(A, {
  h("div", { className: "card-title" }, "進行管理 (LIVE)"),
  h("div", { className: "flex gap-2 flex-wrap" },
  h("button", { className: "btn btn-sm",
- onClick: () => {
-   if (typeof O !== "undefined") O.tournamentId = t.id;
-   A.showTab("operations");
-   setTimeout(() => {
-     const sel = document.getElementById("opTournamentSel");
-     if (sel) { sel.value = t.id; TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" }); }
-     if (typeof O !== "undefined") O.selectTournament(t.id);
-   }, 60);
- } }, "進行管理を開く"),
+ onClick: () => A.openOperations(t.id) }, "進行管理を開く"),
  h("a", { className: "btn btn-sm btn-ghost",
  href: "/viewer/live/?t=" + encodeURIComponent(t.id), target: "_blank" },
  "観戦ビュー"),
@@ -1529,28 +1528,12 @@ Object.assign(A, {
    steps.appendChild(el);
    return el;
  };
- const openOps = () => {
-   if (typeof O !== "undefined") O.tournamentId = t.id;
-   A.showTab("operations");
-   setTimeout(() => {
-     const sel = document.getElementById("opTournamentSel");
-     if (sel) { sel.value = t.id; TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" }); }
-     if (typeof O !== "undefined") O.selectTournament(t.id);
-   }, 60);
- };
+ const openOps = () => A.openOperations(t.id);
  // 取込は精度100%を保証できない(番号アンカー方式)ため、取込直後にすぐ手直しできる導線を
  // 常設する。進行管理へ切替→大会選択→データ読込を待って罫線編集モーダルを開く(#機能B)。
- const openBracketEdit = () => {
-   if (typeof O !== "undefined") O.tournamentId = t.id;
-   A.showTab("operations");
-   setTimeout(() => {
-     const sel = document.getElementById("opTournamentSel");
-     if (sel) { sel.value = t.id; TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" }); }
-     if (typeof O !== "undefined") {
-       O.selectTournament(t.id);
-       setTimeout(() => { if (O.openVisualBracket) O.openVisualBracket(); }, 250);
-     }
-   }, 60);
+ const openBracketEdit = async () => {
+   await openOps();
+   if (A.activeTab === "operations" && O.state?.tournament.id === t.id) O.openVisualBracket();
  };
 
  const s1 = t.entries_open && !t.entry_closed_reason ? chip("● 受付中", "ok") : chip("受付停止 / 未設定", "warn");
@@ -8539,19 +8522,36 @@ const O = {
  _es: null,            // SSE (EventSource) 接続 (#264)
  _sseLastMsg: 0,       // 直近にSSEメッセージを受けた時刻 (健全性判定用)
  selectedEvent: "",
+ _refreshId: 0,
 
- async init() {
+ stop() {
+   if (O.poller) clearInterval(O.poller);
+   O.poller = null;
+   O._closeOpsStream();
+   O._selection = null;
+   O._request = null;
+ },
+
+ async init(requestedId) {
+ const previousId = O.tournamentId;
+ const selection = O._resetSelection(requestedId || "");
+ const main = document.getElementById("opMain");
+ main.replaceChildren(O._opEmpty("大会を読み込んでいます…"));
+ const sel = document.getElementById("opTournamentSel");
+ sel.replaceChildren(h("option", { value: "" }, "大会を読み込んでいます…"));
+ TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });
  try {
  // 大会セレクタ: 進行中 → 準備中 → 予定 → 終了 の順で並べる
- const sel = document.getElementById("opTournamentSel");
  const ts = await api.get("/api/tournaments");
+ if (selection !== O._selection) return;
+ if (!Array.isArray(ts)) throw new Error(ts?.error || "大会一覧を読み込めませんでした。");
  clear(sel);
  sel.appendChild(h("option", { value: "" }, "— 大会を選択 —"));
  const order = { ongoing: 0, preparation: 1, scheduled: 2, completed: 3, cancelled: 4 };
  // 進行管理(LIVE)は「進行中」の大会のみ表示。
  // ただし管理中(選択中)の大会は、状態が変わっても消えないよう残す。
  const sorted = [...ts]
-   .filter(t => t.status === "ongoing" || t.id === O.tournamentId)
+   .filter(t => t.status === "ongoing" || t.id === requestedId || (!requestedId && t.id === previousId))
    .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
  const statusLabel = {
    ongoing: "進行中", preparation: "準備中",
@@ -8567,30 +8567,17 @@ const O = {
  O._allTournaments = ts;
  O._populateCompare();
 
- // 進行中があれば自動選択。それ以外は明示選択を促す。
- const ongoing = sorted.find(t => t.status === "ongoing");
- if (ongoing && !O.tournamentId) {
-   sel.value = ongoing.id;
-   TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });
-   O.selectTournament(ongoing.id);
- } else if (O.tournamentId && ts.find(t => t.id === O.tournamentId)) {
-   sel.value = O.tournamentId;
-   TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });
-   O.reload();
- } else if (sorted.length) {
-   // 進行中なし。最初の項目 (準備中 or 予定 or 終了) を選んでもらう
-   const main = document.getElementById("opMain");
-   if (main) {
-     clear(main);
-     main.appendChild(h("div", { className: "empty-state",
-       style: { padding: "30px" } },
-       h("div", { className: "text-sm mb-2" },
-         "進行中の大会がありません。"),
-       h("div", { className: "text-xs text-sub" },
-         "上の選択欄から大会を選ぶか、大会管理タブで状態を「進行中」に変更してください。")));
-   }
+ // 指定大会が見つからなくても、別の大会へ自動で切り替えない。
+ if (requestedId && !sorted.some(t => t.id === requestedId)) {
+   O.selectTournament("", { keepHash: true });
+   main.replaceChildren(O._opEmpty("指定された大会を開けません。大会一覧を確認してください。"));
+   return;
  }
+ const ongoing = sorted.filter(t => t.status === "ongoing");
+ const id = requestedId || sorted.find(t => t.id === previousId)?.id || (ongoing.length === 1 ? ongoing[0].id : "");
+ await O.selectTournament(id);
  } catch (e) {
+   if (selection !== O._selection) return;
    console.error("[Operations init error]", e);
    const main = document.getElementById("opMain");
    if (main) {
@@ -8626,10 +8613,37 @@ const O = {
    O.reload();
  },
 
- selectTournament(id) {
- O.tournamentId = id;
- if (O.poller) clearInterval(O.poller);
- O._closeOpsStream();
+ _resetSelection(id) {
+   O.stop();
+   O._selection = Symbol();
+   O.tournamentId = id;
+   O.state = null;
+   O.selectedEvent = "";
+   O._renderPending = false;
+   O._opMatchList = null;
+   O._opMatchRequest = null;
+   O._opMatchSig = null;
+   O._opMatchErr = false;
+   O._opBracketPanelEl = null;
+   O._bracketRev = {};
+   O._vbReload = O._vbEvent = null;
+   O.best8 = null;
+   O.teamRosterTid = null;
+   O.teamRosterMap = O.teamRosterByEid = null;
+   return O._selection;
+ },
+
+ selectTournament(id, { keepHash = false } = {}) {
+ O._resetSelection(id);
+ if (!A.spectatorOnly && !keepHash) {
+   history.replaceState(null, "", "#operations" + (id ? "/" + encodeURIComponent(id) : ""));
+ }
+ const sel = document.getElementById("opTournamentSel");
+ sel.value = id;
+ TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });
+ const main = document.getElementById("opMain");
+ main.replaceChildren(O._opEmpty(id ? "進行状況を読み込んでいます…" :
+   sel.options.length > 1 ? "大会を選択してください。" : "進行中の大会がありません。大会一覧から対象の大会を開いてください。"));
  O._populateCompare();
  const liveLink = document.getElementById("opLiveLink");
  if (liveLink) {
@@ -8637,23 +8651,14 @@ const O = {
    liveLink.style.opacity = id ? "1" : "0.4";
    liveLink.style.pointerEvents = id ? "auto" : "none";
  }
- if (!id) {
-   const main = document.getElementById("opMain");
-   if (main) {
-     clear(main);
-     main.appendChild(h("div", { className: "empty-state",
-       style: { padding: "30px" } }, "大会を選択してください。"));
-   }
-   return;
- }
- O._lastOpsVer = undefined;
- O.reload();
+ if (!id) return;
+ const ready = O.reload();
  O.initPullToRefresh();   // スワイプ更新を有効化 (#238)
  O.initRenderGuard();     // 操作中の再描画保留(#11: 押そうとした行が動く問題への対策)
  O._initNet();            // オフライン/送信待ち監視を有効化 (#線断対策)
- if (!A.entryOnly) O._initOpsStream();      // SSE リアルタイム push を有効化 (#264)。申込集計モードではポーリングのみ
  // 自動更新 (1.5秒): SSE が生きている間は省略。SSE 断時のフォールバックとして ops-version をポーリング。
  O.poller = setInterval(() => O.tick(), 1500);
+ return ready;
  },
 
  // ── SSE リアルタイム push (#264) ──
@@ -8665,9 +8670,10 @@ const O = {
      const es = new EventSource("/api/public/tournaments/" + encodeURIComponent(O.tournamentId) + "/ops-stream");
      O._es = es;
      es.onmessage = (e) => {
+       if (O._es !== es) return;
        O._sseLastMsg = Date.now();   // ping/hello/ops いずれでも健全性を更新
        let d = null; try { d = JSON.parse(e.data || "{}"); } catch (_) {}
-       if (d && d.type === "ops") O.reload(true);   // 変化 → 即時リロード
+       if (d && (d.type === "ops" || (d.type === "hello" && O.state))) O.reload(true);
      };
      es.onerror = () => { /* 自動再接続。復帰までは tick(ポーリング)が代替 */ };
    } catch (e) { /* SSE 不可環境 → tick が代替 */ }
@@ -8680,12 +8686,13 @@ const O = {
  // 変化検知ティック (重い /operations 取得・再描画は変化時のみ)。
  // SSE が生きている間 (直近メッセージ < 7秒) はポーリングを省略 (SSE が変化を即push)。
  async tick() {
- if (!O.tournamentId) return;
- if (O._sseLastMsg && (Date.now() - O._sseLastMsg) < 7000) return;
+ if (!O.tournamentId || !O._selection || O._request) return;
+ if (O.state && !O._netDown && O._sseLastMsg && (Date.now() - O._sseLastMsg) < 7000) return;
+ const selection = O._selection;
  try {
-   const v = await api.get("/api/public/tournaments/" + O.tournamentId + "/ops-version");
-   const ver = JSON.stringify(v || {});
-   if (ver !== O._lastOpsVer) { O._lastOpsVer = ver; O.reload(true); }
+   const v = await api.get(O._operationsUrl("?view=version"));
+   if (selection === O._selection && !O._request && v?.v !== undefined &&
+       (v.v !== O.state?.revision || O._netDown)) O.reload(true);
  } catch (e) { /* 失敗は無視・次のtickで再試行 */ }
  },
 
@@ -8706,7 +8713,7 @@ const O = {
    const orig = b ? b.textContent : "";
    if (b) { b.disabled = true; b.textContent = "更新中…"; }
    // 手動更新は全データを取り直す (団体名簿も含め最新化)
-   try { O._lastOpsVer = undefined; O.teamRosterTid = null; await O.reload(); }
+   try { O._refreshId++; O.teamRosterTid = null; await O.reload(); }
    finally { if (b) { b.disabled = false; b.textContent = orig; } }
  },
 
@@ -8846,21 +8853,28 @@ const O = {
  }
  },
 
+ _operationsUrl(query = "") {
+   return "/api/tournaments/" + encodeURIComponent(O.tournamentId) + "/operations" + query;
+ },
+
  async reload(silent) {
- if (!O.tournamentId) return;
+ if (!O.tournamentId || !O._selection) return;
+ const request = O._request = Symbol();
+ const id = O.tournamentId;
  const main = document.getElementById("opMain");
  try {
  // 「操作しているPCをリアルタイムに」近づけるため、必要な取得を並列化 (#263)。
- //  operations=毎回必須 / team-rosters=静的(団体名簿。大会が変わった時だけ) / best8=非silent or 未取得時。
+ //  operations/best8=結果訂正にも追随 / team-rosters=大会切替・手動更新時のみ。
  // 旧: 3本を逐次awaitしていたため操作のたびに往復が積み上がっていた → Promise.allで1往復に短縮。
- const needRosters = (O.teamRosterTid !== O.tournamentId);
- const needBest8 = (!silent || !O.best8);
+ const needRosters = (O.teamRosterTid !== id);
  const [state, tr, b] = await Promise.all([
-   api.get("/api/tournaments/" + O.tournamentId + "/operations"),
-   needRosters ? api.get("/api/tournaments/" + O.tournamentId + "/team-rosters").catch(() => null) : Promise.resolve(null),
-   needBest8 ? api.get("/api/tournaments/" + O.tournamentId + "/best8").catch(() => null) : Promise.resolve(null),
+   api.get(O._operationsUrl()),
+   needRosters ? api.get("/api/tournaments/" + encodeURIComponent(id) + "/team-rosters").catch(() => null) : Promise.resolve(null),
+   api.get("/api/tournaments/" + encodeURIComponent(id) + "/best8").catch(() => null),
  ]);
- if (state.error) {
+ if (request !== O._request) return;
+ if (state.tournament?.id !== id || state.error) {
+   O._netDown = true;
    if (main) {
      clear(main);
      main.appendChild(h("div", { className: "empty-state",
@@ -8870,6 +8884,9 @@ const O = {
    return;
  }
  O.state = state;
+ if (!A.entryOnly && state.tournament.public_view_enabled) {
+   if (!O._es) O._initOpsStream();
+ } else if (O._es) O._closeOpsStream();
  O._netDown = false; O._updateNetBar();   // 取得成功 → オンライン表示 (#線断対策)
  if (needRosters && tr) {   // 団体名簿は静的: 大会切替/手動更新時のみ反映 (操作のたびの再取得を廃止)
    O.teamRosterTid = O.tournamentId;
@@ -8881,12 +8898,13 @@ const O = {
    });
    O.teamRosterMap = map; O.teamRosterByEid = byEid;
  }
- if (needBest8 && b) { O.best8 = (b.events) || []; }
+ if (b?.events) O.best8 = b.events;
  // 操作中(指/ポインタが#opMainに触れている間)は再描画を保留し、離した直後にまとめて反映する
  // (#11: 他端末の更新のたびにDOMが差し替わり、押そうとした行が動いて誤タップになる問題への対策)。
  const stale = O._touchBusy && (Date.now() - (O._touchBusySince || 0) > 4000);
  if (O._touchBusy && !stale) { O._renderPending = true; } else { O._doRender(); }
  } catch (e) {
+   if (request !== O._request) return;
    if (!silent) console.error("[Operations fetch error]", e);
    // オフライン/回線断: すでに表示済みなら画面を消さず維持 (#線断対策で運用継続)。
    // 呼出/結果入力/修正は opSend が端末に保存し、回線復旧で自動送信される。
@@ -8898,6 +8916,8 @@ const O = {
        h("div", { className: "text-sm" }, "オフラインの可能性があります。操作は端末に保存され、復旧時に自動送信されます。"),
        h("button", { className: "btn btn-sm mt-2", onClick: () => O.reload() }, "再試行")));
    }
+ } finally {
+   if (request === O._request) O._request = null;
  }
  },
 
@@ -9266,24 +9286,26 @@ const O = {
 
  _opEmpty(msg) { return h("div", { className: "op-browse-empty" }, msg); },
 
- // 待機/総試合タブの参照用シグネチャ (状態が変われば全試合リストを再取得)
- _opSig() { const s = O.state || {}; return [(s.on_table || []).length, (s.callable || []).length, s.waiting, s.total_matches].join("|"); },
+ // 件数が同じでも、大会・進行版・手動更新が変われば一覧を取り直す。
+ _opSig() { return JSON.stringify([O.tournamentId, O.state?.revision, O._refreshId]); },
 
  // 全試合リストを遅延取得 (待機/総試合タブを開いた時だけ。状態変化時のみ再取得)
  async ensureOpMatchList() {
- if (!O.tournamentId || O._opMlLoading) return;
+ if (!O.tournamentId || !O._selection) return;
  const sig = O._opSig();
- if (O._opMatchSig === sig) return;
- O._opMlLoading = true;
- let ok = false;
+ if (O._opMatchSig === sig || O._opMatchRequest?.sig === sig) return;
+ const request = O._opMatchRequest = { sig };
+ let matches = null;
  try {
-   const r = await api.get("/api/public/tournaments/" + O.tournamentId + "/match-list");
-   if (r && r.matches) { O._opMatchList = r.matches; ok = true; }
+   const r = await api.get(O._operationsUrl("?view=matches"));
+   if (Array.isArray(r?.matches)) matches = r.matches;
  } catch (e) {}
- O._opMatchSig = sig;            // 成否に関わらず記録 (失敗時の無限リトライ防止)
- if (!ok && !O._opMatchList) O._opMatchList = [];
- O._opMatchErr = !ok;
- O._opMlLoading = false;
+ if (O._opMatchRequest !== request || !O._selection) return;
+ O._opMatchRequest = null;
+ if (sig !== O._opSig()) return;
+ O._opMatchSig = sig;
+ O._opMatchList = matches;
+ O._opMatchErr = matches === null;
  if (O.activeOpTab === "waiting" || O.activeOpTab === "all") {
    const c = document.getElementById("opTabContent");
    if (c) O._fillOpBrowse(c, O.activeOpTab);
@@ -9293,9 +9315,13 @@ const O = {
  // 待機/総試合タブのコンパクト一覧を描画 (種目フィルタ反映)
  _fillOpBrowse(container, tab) {
  clear(container);
- if (!O._opMatchList || O._opMatchSig !== O._opSig()) {
-   container.appendChild(O._opEmpty(O._opMatchErr ? "読み込みに失敗しました。「↻ 更新」で再取得してください。" : "読み込み中…"));
+ if (O._opMatchSig !== O._opSig()) {
+   container.appendChild(O._opEmpty("試合一覧を読み込んでいます…"));
    O.ensureOpMatchList();
+   return;
+ }
+ if (O._opMatchErr) {
+   container.appendChild(O._opEmpty("試合一覧を読み込めませんでした。「更新」で再取得してください。"));
    return;
  }
  let rows = (tab === "waiting") ? O._opMatchList.filter(m => m.status === "waiting") : O._opMatchList.slice();
@@ -9397,21 +9423,25 @@ const O = {
  const fitWidth = () => { try { const natural = area.scrollWidth / (zoom || 1);
    if (natural > 20) { let f = (area.clientWidth - 14) / natural; f = Math.max(0.4, Math.min(1.3, Math.round(f * 20) / 20)); zoom = f; applyZoom(); } } catch (e) {} };
 
- // 現在の状態シグネチャ (種目内の試合状況が変われば再描画)
- const sigOf = () => {
-   const st = (O.state.event_stats || {})[sel] || {};
-   return [sel, st.total || 0, st.completed || 0,
-     O.state.on_table.filter(m => m.event === sel).length,
-     O.state.callable.filter(m => m.event === sel).length].join("|");
- };
+ const selection = O._selection;
+ const sigOf = () => JSON.stringify([O._opSig(), sel]);
+ let requestedSig = "";
+ let sequence = 0;
 
  const load = async () => {
+   if (O._selection !== selection) return;
+   const seq = ++sequence;
+   const sig = requestedSig = sigOf();
+   const event = sel;
+   const tid = encodeURIComponent(O.tournamentId);
+   const isCurrent = () => seq === sequence && selection === O._selection && sig === sigOf();
    area.innerHTML = "読込中…";
    // 団体リーグ(総当たり)なら星取表(順位＋交差表)を描画
-   const evCfg = (O._eventConfig() || []).find(c => c && c.name === sel);
+   const evCfg = (O._eventConfig() || []).find(c => c && c.name === event);
    if (evCfg && evCfg.type === "team") {
      try {
-       const sd = await api.get(`/api/public/tournaments/${O.tournamentId}/standings?event=` + encodeURIComponent(sel));
+       const sd = await api.get(O._operationsUrl("?view=standings&event=" + encodeURIComponent(event)));
+       if (!isCurrent()) return;
        const blocks = sd && sd.standings;
        const has = blocks && (Array.isArray(blocks) ? blocks.length : Object.keys(blocks).length);
        if (has) {
@@ -9420,31 +9450,33 @@ const O = {
          area.appendChild(h("div", { style: { textAlign: "right", marginBottom: "6px" } },
            h("button", { className: "btn btn-sm btn-ghost", title: "この種目のリーグ順位表(星取)をExcelで出力",
              onClick: () => A.downloadAuthedFile(
-               `/api/tournaments/${O.tournamentId}/standings.xlsx?event=` + encodeURIComponent(sel),
-               `リーグ順位表_${sel}.xlsx`) }, "順位表をExcelに出力")));
+               `/api/tournaments/${tid}/standings.xlsx?event=` + encodeURIComponent(event),
+               `リーグ順位表_${event}.xlsx`) }, "順位表をExcelに出力")));
          const byBlock = Array.isArray(blocks) ? { "": blocks } : blocks;
          Object.keys(byBlock).sort().forEach(bk => {
            area.appendChild(TT.leagueTableEl(bk, byBlock[bk], (sd.matches || []).filter(m => m.block === bk)));
          });
-         applyZoom(); lastSig = sigOf(); return;
+         applyZoom(); lastSig = sig; return;
        }
      } catch (e) { /* リーグ未生成ならブラケット描画にフォールバック */ }
    }
    try {
-     const bdata = await api.get(`/api/tournaments/${O.tournamentId}/bracket/export?event=` +
-       encodeURIComponent(sel));
+     if (!isCurrent()) return;
+     const bdata = await api.get(`/api/tournaments/${tid}/bracket/export?event=` + encodeURIComponent(event));
+     if (!isCurrent()) return;
      if (!bdata || bdata.error) {
-       area.innerHTML = '<div style="padding:12px;color:#dc2626">' +
-         ((bdata && bdata.error) || "この種目のトーナメント表はありません") + '</div>';
-       lastSig = sigOf(); return;
+       area.replaceChildren(O._opEmpty(bdata?.error || "この種目のトーナメント表はありません"));
+       lastSig = sig; return;
      }
      area.innerHTML = "";
      if (bdata && bdata.event) { O._bracketRev = O._bracketRev || {}; O._bracketRev[bdata.event] = bdata.bracket_rev; }   // 同時作業ガード用に組合せの版を種目別に保持
      area.appendChild(O.renderPaperBracket(bdata, { readOnly: A.spectatorOnly }));   // 紙面ミラー(承認案1): タップ2回で組換
      applyZoom();
-     lastSig = sigOf();
+     lastSig = sig;
    } catch (e) {
-     area.innerHTML = '<div style="padding:12px;color:#dc2626">読込に失敗しました</div>';
+     if (isCurrent()) area.replaceChildren(O._opEmpty("組合せ表を読み込めませんでした。「更新」で再取得してください。"));
+   } finally {
+     if (seq === sequence) requestedSig = "";
    }
  };
  // D&D入替・スロット編集・削除後の再描画フックを共有
@@ -9537,7 +9569,7 @@ const O = {
  // 開閉状態の記憶 + 開いた時の遅延ロード
  card.addEventListener("toggle", () => {
    O._bracketOpen = card.open;
-   if (card.open && !area.dataset.loaded) { area.dataset.loaded = "1"; load(); }
+   if (card.open) card._refresh();
  });
  if (card.open) { area.dataset.loaded = "1"; load(); }
 
@@ -9545,7 +9577,8 @@ const O = {
  card._refresh = () => {
    if (!card.open) return;
    if (!area.dataset.loaded) { area.dataset.loaded = "1"; load(); return; }
-   if (sigOf() !== lastSig) load();
+   const sig = sigOf();
+   if (sig !== lastSig && sig !== requestedSig) load();
  };
  return card;
  },
@@ -9690,19 +9723,22 @@ const O = {
  // 団体戦(tie)は勝敗反転だけだと内訳(ゲーム得点)が失われセット率/得点率が壊れる。専用修正へ誘導。
  const teamEvSw = O._teamEventCfg(m);
  if (teamEvSw) return O.openTeamResultInput(m, teamEvSw, { correct: true });
+ if (m.winner_slot !== 1 && m.winner_slot !== 2) return O.openCorrectResult(m);
+ if (m.loser_name === "BYE") return toast("空き枠を勝者にすることはできません。", "err");
  if (!confirm(`勝者を「${m.loser_name || "BYE"}」に反転します。\n` +
               `現在の勝者「${m.winner_name}」は敗者になり、` +
               `次の試合への進出も切り替わります。\n` +
               `よろしいですか?`)) return;
- // セットは現状を反転 (winner_sets 反転 loser_sets)
+ // 各ゲームの左右は交換するが、勝者・敗者それぞれの取得数は変えない。
  const sets = (m.sets || []).map(s => Array.isArray(s) && s.length === 2 ? [s[1], s[0]] : s);
  // 新しい勝者は元 loser (= player1 か player2 のどちらか)
- const newWinnerSlot = m.winner_name === m.player1_name ? 2 : 1;
+ const newWinnerSlot = m.winner_slot === 1 ? 2 : 1;
  const r = await api.opSend("POST", `/api/matches/${m.id}/correct`, {
    winner_slot: newWinnerSlot,
    sets,
-   winner_sets: m.loser_sets,  // 反転
-   loser_sets: m.winner_sets,
+   winner_sets: m.winner_sets,
+   loser_sets: m.loser_sets,
+   walkover: !!m.is_walkover,
  }, { tag: m.id });
  if (r.queued) return toast("オフライン: 勝敗反転を保存しました（接続復帰後に自動送信）", "warn");
  if (r.error) return toast(r.error, "err");
@@ -9715,16 +9751,15 @@ const O = {
  // 団体戦(tie)の訂正は専用モーダル(個別試合のゲーム得点を保持して /correct へ)。
  const teamEv = O._teamEventCfg(m);
  if (teamEv) return O.openTeamResultInput(m, teamEv, { correct: true });
- const p1Won = m.winner_name === m.player1_name;
- // 既存セット (winner-perspective を player1-perspective に正規化)
+ // DBの各ゲームは対戦枠の順番で保存されている。
  const setsP1 = (m.sets || []).map(s => {
    if (!Array.isArray(s)) return [0, 0];
-   return p1Won ? [s[0], s[1]] : [s[1], s[0]];
+   return [s[0], s[1]];
  });
  // 5セット分 (足りない部分は空)
  while (setsP1.length < 5) setsP1.push([0, 0]);
 
- let winnerSlot = p1Won ? 1 : 2;
+ let winnerSlot = m.winner_slot || 0;
  const setInputs = [];
 
  const buildSetRow = (i) => {
@@ -9753,12 +9788,12 @@ const O = {
      h("input", { type: "radio", name: "winSlot", value: "1",
        checked: winnerSlot === 1 ? "" : null,
        onChange: () => { winnerSlot = 1; } }),
-     h("span", { style: { fontWeight: 700 } }, m.player1_name || "選手1")),
+     h("span", { style: { fontWeight: 700 } }, [m.player1_name || "選手1", m.player1_team].filter(Boolean).join(" ／ "))),
    h("label", { className: "flex gap-1", style: { alignItems: "center", cursor: "pointer" } },
      h("input", { type: "radio", name: "winSlot", value: "2",
        checked: winnerSlot === 2 ? "" : null,
        onChange: () => { winnerSlot = 2; } }),
-     h("span", { style: { fontWeight: 700 } }, m.player2_name || "選手2")),
+     h("span", { style: { fontWeight: 700 } }, [m.player2_name || "選手2", m.player2_team].filter(Boolean).join(" ／ "))),
  );
 
  const body = h("div", {},
@@ -9778,10 +9813,11 @@ const O = {
  const foot = h("div", { className: "flex gap-2" },
    h("button", { className: "btn",
      onClick: async () => {
+       if (!winnerSlot) return toast("原本を確認して、勝者を選んでください。", "err");
        const sets = setInputs
          .map(({ p1, p2 }) => [parseInt(p1.value) || 0, parseInt(p2.value) || 0])
          .filter(s => s[0] > 0 || s[1] > 0);
-       const payload = { winner_slot: winnerSlot, sets };
+       const payload = { winner_slot: winnerSlot, sets, walkover: !!m.is_walkover };
        // セット別点数が無い修正(「セット数だけ」「勝者のみ」由来=m.sets が空)で sets=[] を送ると
        // サーバが 0-0 と計算し、記録済みの 3-1 等が消える。記録済みスコアを勝者基準(高い方=勝者)で保持。
        if (!sets.length) {

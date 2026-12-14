@@ -548,6 +548,29 @@ test("(w) 審判の割当/解放で ops フィンガープリントが変化す�
   assert.notStrictEqual(v3, v2, "審判解放でもフィンガープリント変化");
 });
 
+test("非公開大会の全対戦と更新版は運営側だけ取得できる", async () => {
+  const t = await adminPost("/api/tournaments", { name: "非公開進行検証", date: "2027-01-01" });
+  await adminPut(`/api/tournaments/${t.id}`, { public_view_enabled: false });
+  const event = "男子シングルス";
+  await adminPut(`/api/tournaments/${t.id}/entry-settings`, { event_config: [{ name: event, type: "singles" }] });
+  for (const name of ["試験 左", "試験 右"]) {
+    await adminPost(`/api/tournaments/${t.id}/entrants`, { event, name, status: "confirmed" });
+  }
+  await adminPost(`/api/tournaments/${t.id}/bracket`, { event, regenerate: true });
+  const admin = BASE + `/api/tournaments/${t.id}/operations`;
+  assert.strictEqual((await fetch(BASE + `/api/public/tournaments/${t.id}/match-list`)).status, 404);
+  for (const view of ["matches", "version", "standings"]) {
+    assert.strictEqual((await fetch(admin + "?view=" + view + "&event=" + encodeURIComponent(event))).status, 401);
+  }
+  const matches = await fetch(admin + "?view=matches", { headers: akhead });
+  assert.strictEqual(matches.status, 200);
+  assert.match(matches.headers.get("cache-control"), /no-store/);
+  assert.strictEqual((await matches.json()).total, 1);
+  const state = await fetch(admin, { headers: akhead }).then(r => r.json());
+  const version = await fetch(admin + "?view=version", { headers: akhead }).then(r => r.json());
+  assert.strictEqual(state.revision, version.v);
+});
+
 test("(x) 公開 entrant 一覧は連絡先PII(contact_*/note/submission_id)を除去する (stripEntrantPII契約)", async () => {
   const t = await adminPost("/api/tournaments", { name: "entrantPII", date: "2027-01-01" });
   await adminPut(`/api/tournaments/${t.id}/entry-settings`, { entries_open: 1, event_config: [{ name: "男子シングルス", type: "singles", fee: 0 }] });

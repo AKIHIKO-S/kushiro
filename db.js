@@ -3909,37 +3909,14 @@ function getLastUpdated() {
   return lrev ? base + "." + lrev : base;
 }
 
-// 進行(matches)の軽量フィンガープリント。呼出/結果/再コールで変化する。
-// クライアントの変化検知用 (重い getOperationState を変化時のみ取得させる)。
-// 進行fingerprint用の集計文は1回だけ用意してキャッシュ (800ms毎のSSEポーリングで再コンパイルしない)
-const _opsFpStmt = sqlite.prepare(
-  `SELECT COUNT(*) AS c,
-          COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0) AS done,
-          COALESCE(SUM(CASE WHEN status='on_table' THEN 1 ELSE 0 END),0) AS live,
-          COALESCE(SUM(table_no),0) AS tsum,
-          COALESCE(SUM(call_count_p1 + call_count_p2),0) AS calls,
-          COALESCE(SUM(CASE WHEN result_source='referee' THEN 1 ELSE 0 END),0) AS unconf,
-          COALESCE(SUM(CASE WHEN pending_result != '' THEN 1 ELSE 0 END),0) AS pend,
-          COALESCE(SUM(winner_sets + loser_sets),0) AS ssum,
-          COALESCE(SUM(LENGTH(tie_results)),0) AS trlen,
-          COALESCE(SUM(CASE WHEN COALESCE(referee_id,'')!='' OR COALESCE(referee_name,'')!='' THEN 1 ELSE 0 END),0) AS refc,
-          COALESCE(SUM(COALESCE(referee_id,0)),0) AS refid,
-          COALESCE(SUM(LENGTH(COALESCE(referee_name,''))),0) AS refnl,
-          COALESCE(SUM(COALESCE(live_score_rev,0)),0) AS lrev,
-          COALESCE(MAX(finished_at),'') AS f
-     FROM matches WHERE tournament_id = ?`
-);
+// 勝者だけの訂正や同秒内の書き込みも、件数・時刻の集計に頼らず検知する。
+const OPS_REVISION_PREFIX = "operation_revision:";
+const _opsFpStmt = sqlite.prepare(`
+  SELECT t.status, COALESCE(k.v, '0') AS v FROM tournaments t
+  LEFT JOIN app_kv k ON k.k = '${OPS_REVISION_PREFIX}' || t.id WHERE t.id = ?
+`);
 function getOpsFingerprint(tournamentId) {
-  const t = stmts.getTournament.get(tournamentId);
-  if (!t) return { v: "0", status: null, error: true };
-  const r = _opsFpStmt.get(tournamentId);
-  // unconf/pend(承認待ち件数)・ssum/trlen(団体リーグのセット/得点訂正=tie_results変化)・審判(refc=件数, refid=選手ID合計,
-  // refnl=DB外名の文字数合計)も含め、審判の割当/解放/差し替え(同数のA→Bも refid/refnl で検知)で viewer/他端末が即時更新されるように。
-  // tu = tournaments.updated_at(数字のみ): コートレイアウト・会場名など大会行の変更でも
-  // 公開/liveキャッシュ・ETag・SSEが更新されるように(試合が動くまで古い表示が固着するバグの修正)。
-  const tu = String(t.updated_at || "").replace(/\D/g, "");
-  // lrev = セットカウント速報の改訂合計(単調増加)。審判の速報更新を SSE/ETag が即時検知する。
-  return { v: `${r.c}.${r.done}.${r.live}.${r.tsum}.${r.calls}.${r.unconf}.${r.pend}.${r.ssum}.${r.trlen}.${r.refc}.${r.refid}.${r.refnl}.${r.lrev}.${r.f}.${tu}`, status: t.status };
+  return _opsFpStmt.get(tournamentId) || { v: "0", status: null, error: true };
 }
 
 // ═══════════════════════════════════════════════════════
@@ -8958,9 +8935,21 @@ function setCompareTournament(tournamentId, compareId) {
   return { ok: true, compare_tournament_id: cid };
 }
 
+function operationWinnerSlot(m) {
+  const uniqueSide = (left, right) => left === right ? 0 : left ? 1 : 2;
+  if (m.winner_entrant_id) return uniqueSide(m.winner_entrant_id === m.player1_entrant_id, m.winner_entrant_id === m.player2_entrant_id);
+  if (m.winner_id) return uniqueSide(m.winner_id === m.player1_id, m.winner_id === m.player2_id);
+  // 旧記録にIDがなければ、記録上の氏名と所属が片側だけに一致する場合に限る。
+  if (!m.winner_name) return 0;
+  const matchesSide = side => m.winner_name === m[`player${side}_name`] &&
+    (!m.winner_team || m.winner_team === m[`player${side}_team`]);
+  return uniqueSide(matchesSide(1), matchesSide(2));
+}
+
 function getOperationState(tournamentId) {
   const tournament = getTournament(tournamentId);
   if (!tournament) return null;
+  const revision = getOpsFingerprint(tournamentId).v;
 
   // entrants から bracket_number / bracket_side を join (LEFT JOIN なので未登録選手も問題なし)
   const allMatches = sqlite.prepare(`
@@ -9010,7 +8999,7 @@ function getOperationState(tournamentId) {
   const recent = finished
     .filter(m => m.finished_at && m.winner_name !== "BYE" && m.loser_name !== "BYE")
     .sort((a, b) => (b.finished_at || "").localeCompare(a.finished_at || ""))
-    .slice(0, 50);
+    .slice(0, 50).map(m => ({ ...m, winner_slot: operationWinnerSlot(m) }));
 
   // callable に拘束情報を付与 (バッチクエリで高速化)
   const enforce = tournament.enforce_referee_rule !== 0;
@@ -9172,6 +9161,7 @@ function getOperationState(tournamentId) {
     tournament: {
       id: tournament.id, name: tournament.name, date: tournament.date,
       venue: tournament.venue, status: tournament.status,
+      public_view_enabled: !!tournament.public_view_enabled,
       court_rows: rows, court_cols: cols, hq_position: tournament.hq_position || "bottom",
       enforce_referee_rule: tournament.enforce_referee_rule,
       referee_input_enabled: !!tournament.referee_input_enabled,
@@ -9184,6 +9174,7 @@ function getOperationState(tournamentId) {
         } catch (_) { return []; }
       })(),
     },
+    revision,
     tables,
     on_table: onTable,
     callable,
@@ -16520,6 +16511,23 @@ for (const table of ["players", "matches", "entrants", "tournaments"]) {
         INSERT INTO app_kv (k,v) VALUES ('${PUBLIC_PLAYER_DATA_REVISION}', lower(hex(randomblob(16))))
         ON CONFLICT(k) DO UPDATE SET v=excluded.v;
       END;`);
+  }
+}
+
+for (const table of ["matches", "entrants", "tournaments"]) {
+  const col = table === "tournaments" ? "id" : "tournament_id";
+  const bump = (row, where = "1") => `
+    INSERT INTO app_kv (k, v)
+      SELECT '${OPS_REVISION_PREFIX}' || ${row}.${col}, lower(hex(randomblob(16)))
+      WHERE ${where}
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v;`;
+  for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+    const body = action === "DELETE" ? (table === "tournaments"
+      ? `DELETE FROM app_kv WHERE k = '${OPS_REVISION_PREFIX}' || OLD.id;` : bump("OLD"))
+      : bump("NEW") + (action === "UPDATE" ? bump("OLD", `OLD.${col} IS NOT NEW.${col}`) : "");
+    sqlite.exec(`CREATE TRIGGER IF NOT EXISTS ops_revision_${table}_${action.toLowerCase()}
+      AFTER ${action} ON ${table}
+      BEGIN ${body} END;`);
   }
 }
 

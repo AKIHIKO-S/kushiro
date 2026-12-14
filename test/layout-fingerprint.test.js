@@ -47,3 +47,33 @@ test("フィンガープリントはETag安全(空白・引用符を含まない
   const fp = db.getOpsFingerprint(t.id).v;
   assert.ok(!/[\s"]/.test(fp), "空白/引用符なし: " + JSON.stringify(fp));
 });
+
+test("同じ完了数・点数・終了時刻の勝者訂正を競技者枠と進行版に反映する", () => {
+  const t = db.createTournament({ name: "同名対戦", date: "2027-01-01" });
+  const other = db.createTournament({ name: "他大会", date: "2027-01-02" });
+  const event = "男子ダブルス";
+  for (const [i, team] of ["東組", "西組"].entries()) {
+    db.createEntrant({ tournament_id: t.id, event, seed: i + 1, name: "同名 選手", partner_name: "同名 相方",
+      team, partner_team: team, is_doubles: true, status: "confirmed" });
+  }
+  db.generateBracket(t.id, event, { regenerate: true });
+  const [match] = db.getMatchesByTournament(t.id);
+  assert.ok(match.player1_entrant_id && match.player2_entrant_id);
+  assert.ok(!match.player1_id && !match.player2_id);
+  assert.ok(!db.finishMatchOp(match.id, { winner_slot: 2, winner_sets: 3, loser_sets: 1 }).error);
+  const before = db.getOperationState(t.id);
+  const otherVersion = db.getOpsFingerprint(other.id).v;
+  assert.strictEqual(before.recent_finished[0].winner_slot, 2);
+  assert.ok(!db.correctResult(match.id, { winner_slot: 1, winner_sets: 3, loser_sets: 1 }).error);
+  const sql = new Database(process.env.DB_PATH);
+  try {
+    sql.prepare("UPDATE matches SET finished_at=? WHERE id=?").run(before.recent_finished[0].finished_at, match.id);
+  } finally { sql.close(); }
+  const after = db.getOperationState(t.id);
+  assert.strictEqual(after.finished_count, before.finished_count);
+  assert.strictEqual(after.recent_finished[0].winner_sets, 3);
+  assert.strictEqual(after.recent_finished[0].winner_slot, 1);
+  assert.notStrictEqual(after.revision, before.revision);
+  assert.strictEqual(after.revision, db.getOpsFingerprint(t.id).v);
+  assert.strictEqual(db.getOpsFingerprint(other.id).v, otherVersion);
+});

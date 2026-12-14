@@ -3661,14 +3661,15 @@ app.get("/api/tournaments/:id/league/previous-candidates", requireAdmin, (req, r
   res.json(list);
 });
 // 団体リーグの順位表+対戦結果(公開・PIIなし)。?event=&block= 。block 省略で全ブロック。
-app.get("/api/public/tournaments/:id/standings", requirePublicTournament, (req, res) => {
+function sendStandings(req, res) {
   const event = req.query.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   const block = req.query.block || undefined;
   res.json({ event, block: block || null,
     standings: db.computeLeagueStandings(req.params.id, event, block),
     matches: db.getLeagueMatchResults(req.params.id, event, block) });
-});
+}
+app.get("/api/public/tournaments/:id/standings", requirePublicTournament, sendStandings);
 app.put("/api/entrants/:id", requireAdmin, (req, res) => {
   const saved = db.withEntryChangeTransaction(() => {
     const cur = db.getEntrant(req.params.id);
@@ -4864,6 +4865,7 @@ function slimPublicState(st) {
     // 1得点変化×200観客の差が大きい。再コール系(call_count*/recall_count/called_at)・elapsed_min/pending は
     // /viewer/live がバッジ/呼出時刻として表示するため liveMatch が保持(/matches とは別射影=盤面と整合)。
     tournament: sanitizeTournamentPublic(st.tournament), tables: st.tables,
+    revision: st.revision,
     on_table: (st.on_table || []).map(liveMatch),
     callable: slimCall, waiting: st.waiting,
     recent_finished: (st.recent_finished || []).slice(0, 12).map(liveMatch),
@@ -4874,16 +4876,8 @@ function slimPublicState(st) {
 }
 // /live は直列化済みJSON文字列をフィンガープリント単位でキャッシュ。
 // 多数同時アクセスでも再シリアライズせず文字列を send → CPU/帯域を大幅節約。
-const _liveCache = new Map(); // tid -> { key, json, fpAt }
-// 突発負荷(SSE一斉切断→全員が同時に /live をポーリング 等)で fingerprint 取得(DB読取)が集中し
-// event-loop を飽和させるのを防ぐため、直近 TTL 内は fingerprint を引かずに前回JSONを返す。
-// SSE が変化を即push する主経路のため、ポーリング側の最大 TTL 遅延は実用上問題なし。
-const LIVE_FP_TTL_MS = parseInt(process.env.LIVE_FP_TTL_MS) || 200;
+const _liveCache = new Map(); // tid -> { key, json }
 function getCachedLiveJSON(tid) {
-  const cached = _liveCache.get(tid);
-  const now = Date.now();
-  // 直近 TTL 内に検証済みなら、DBを引かずそのまま返す (バースト時のDB読取を集約)
-  if (currentAppMode() !== "spectator" && cached && cached.fpAt && (now - cached.fpAt) < LIVE_FP_TTL_MS) return cached;
   const fp = db.getOpsFingerprint(tid);
   if (!fp || fp.error) {
     const st = db.getOperationState(tid);
@@ -4891,10 +4885,10 @@ function getCachedLiveJSON(tid) {
   }
   const key = fp.v + "|" + (fp.status || "");
   const c = _liveCache.get(tid);
-  if (c && c.key === key) { c.fpAt = now; return c; }   // 変化なし → 再シリアライズせず流用
+  if (c && c.key === key) return c;
   const st = db.getOperationState(tid);
   if (!st) return null;
-  const entry = { key, json: JSON.stringify(slimPublicState(st)), fpAt: now };
+  const entry = { key, json: JSON.stringify(slimPublicState(st)) };
   _liveCache.set(tid, entry);
   if (_liveCache.size > 300) {
     const it = _liveCache.keys();
@@ -4904,6 +4898,15 @@ function getCachedLiveJSON(tid) {
 }
 
 app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
+  const id = req.params.id;
+  if (req.query.view === "version" || req.query.view === "matches" || req.query.view === "standings") {
+    res.set("Cache-Control", "private, no-store");
+    const fp = db.getOpsFingerprint(id);
+    if (fp.error) return res.status(404).json({ error: "大会が見つかりません" });
+    if (req.query.view === "version") return res.json(fp);
+    if (req.query.view === "standings") return sendStandings(req, res);
+    return res.json(db.getOpMatchList(id));
+  }
   // 管理(進行管理)は常にフレッシュ取得 (キャッシュ非経由)。
   // 審判の報告→承認待ちが本部に即座に届くように。公開 /live はキャッシュ維持で負荷を抑える。
   const state = db.getOperationState(req.params.id);
@@ -5107,8 +5110,8 @@ app.get("/api/public/tournaments/:id/live", requirePublicTournament, (req, res) 
   const entry = getCachedLiveJSON(req.params.id);
   if (!entry) return res.status(404).json({ error: "大会が見つかりません" });
   // 進行fingerprint(entry.key)を ETag 化。未変化のポーリングは 304(本体なし)で返し帯域/再シリアライズを節約。
-  // 直列化済み文字列をそのまま返す (再シリアライズなし)。短期ブラウザ/CDNキャッシュも許可。
-  if (conditional(req, res, entry.key, currentAppMode() === "spectator" ? "no-store" : "public, max-age=2")) return;
+  // 直列化済み文字列をそのまま返す。SSE通知の直後にもブラウザ/CDNは更新版を再検証する。
+  if (conditional(req, res, entry.key, currentAppMode() === "spectator" ? "no-store" : "public, no-cache")) return;
   return res.type("application/json").send(entry.json);
 });
 

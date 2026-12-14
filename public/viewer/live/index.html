@@ -1169,15 +1169,26 @@ const LV = {
   },
 
   selectTournament(id) {
+    LV._closeOpsStream();
+    LV._selection = Symbol();
+    LV._request = null;
     LV.tournamentId = id;
-    LV._ver = null;
+    LV.state = null;
+    LV._fetchFailed = false;
+    LV.activeTab = "live";
+    LV.searchQuery = "";
+    document.getElementById("lvOverlay").replaceChildren();
+    const main = document.getElementById("lvMain");
+    main.replaceChildren(h("div", { className: "lv-empty", role: "status" },
+      h("h2", {}, id ? "大会の進行状況を読み込んでいます…" : "大会を選択してください"),
+      id ? null : h("div", { className: "list", id: "emptyTList" })));
     LV._tickFails = 0;
     const tsel = document.getElementById("tournSel");
     tsel.value = id || "";
     TT.mountTournamentSelect(tsel, { accent: "#fff", dark: true });
     if (LV.poller) clearInterval(LV.poller);
+    LV.poller = null;
     if (!id) {
-      LV._closeOpsStream();
       LV._updateConnBadge();
       LV.renderEmptyState();
       history.replaceState({}, "", location.pathname);
@@ -1192,14 +1203,18 @@ const LV = {
   },
 
   async tick() {
-    if (!LV.tournamentId) return;
+    if (!LV.tournamentId || LV._request) return;
+    if (LV._fetchFailed || !LV.state) return LV.fetch();
     // SSE が生きている間 (直近メッセージ < 7秒) はポーリングを省略 (SSE が変化を即push)。
     if (LV._sseLastMsg && (Date.now() - LV._sseLastMsg) < 7000) { LV._updateConnBadge(); return; }
+    const selection = LV._selection;
     try {
       const r = await api.get("/api/public/tournaments/" + LV.tournamentId + "/ops-version");
-      if (r && r.v !== undefined && r.v !== LV._ver) { LV._ver = r.v; LV.fetch(); }
+      if (selection !== LV._selection) return;
+      if (!r || r.error || r.v === undefined) throw new Error("大会の更新を確認できませんでした。");
+      if (!LV._request && r.v !== LV.state.revision) LV.fetch();
       LV._tickFails = 0;
-    } catch (e) { LV._tickFails++; }
+    } catch (e) { if (selection !== LV._selection) return; LV._tickFails++; }
     LV._updateConnBadge();
   },
 
@@ -1214,11 +1229,12 @@ const LV = {
       const es = new EventSource("/api/public/tournaments/" + encodeURIComponent(LV.tournamentId) + "/ops-stream");
       LV._es = es;
       es.onmessage = (e) => {
+        if (LV._es !== es) return;
         LV._sseLastMsg = Date.now();   // hello/ping/ops いずれでも健全性を更新
         LV._tickFails = 0;
         let d = null; try { d = JSON.parse(e.data || "{}"); } catch (_) {}
         // 大画面は常に前面表示なので、変化 → 即時 /live 取得 (メインviewerのタブ表示条件は不要)。
-        if (d && d.type === "ops") LV.fetch();
+        if (d && (d.type === "ops" || (d.type === "hello" && (LV.state || !LV._request)))) LV.fetch();
         LV._updateConnBadge();
       };
       es.onerror = () => { LV._updateConnBadge(); /* 自動再接続。復帰までは tick(ポーリング)が代替 */ };
@@ -1237,7 +1253,9 @@ const LV = {
     el.hidden = false;
     const sseAlive = LV._sseLastMsg && (Date.now() - LV._sseLastMsg) < 7000;
     let cls, label;
-    if (sseAlive) { cls = "is-live"; label = "ライブ更新中"; }
+    if (LV._fetchFailed) { cls = "is-down"; label = "更新できません。再試行中"; }
+    else if (!LV.state) { cls = "is-poll"; label = "読み込み中"; }
+    else if (sseAlive) { cls = "is-live"; label = "ライブ更新中"; }
     else if (LV._tickFails >= 2) { cls = "is-down"; label = "再接続中…"; }
     else { cls = "is-poll"; label = "自動更新中"; }
     el.className = "lv-conn " + cls;
@@ -1246,12 +1264,24 @@ const LV = {
 
   async fetch() {
     if (!LV.tournamentId) return;
+    const id = LV.tournamentId;
+    const request = LV._request = Symbol();
     try {
-      const r = await api.get("/api/public/tournaments/" + LV.tournamentId + "/live");
-      if (r.error) return;
+      const r = await api.get("/api/public/tournaments/" + encodeURIComponent(id) + "/live");
+      if (request !== LV._request) return;
+      if (r?.error || r?.tournament?.id !== id) throw new Error("大会の進行状況を取得できませんでした。");
+      LV._fetchFailed = false;
+      LV._tickFails = 0;
       LV.state = r;
       LV.render();
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      if (request !== LV._request) return;
+      LV._fetchFailed = true;
+      if (!LV.state) document.getElementById("lvMain").replaceChildren(
+        h("div", { className: "lv-empty", role: "status" }, h("h2", {}, "大会の進行状況を読み込めませんでした。")));
+    } finally {
+      if (request === LV._request) { LV._request = null; LV._updateConnBadge(); }
+    }
   },
 
   render() {
@@ -1649,15 +1679,21 @@ const LV = {
     );
   },
 
+  resultStatus(m) {
+    if (m.winner_slot !== 1 && m.winner_slot !== 2) return "結果要確認";
+    if (m.is_walkover) return "不戦勝";
+    return m.winner_sets || m.loser_sets ? "" : "ゲーム数なし";
+  },
+
   // 終了試合の左右対比+勝敗強調表示
   renderResult(m) {
-    // winner/loser を slot に変換
-    const p1Won = m.winner_id && m.winner_id === m.player1_id ||
-                  m.winner_name === m.player1_name;
-    const leftSide = p1Won ? "winner" : "loser";
-    const rightSide = p1Won ? "loser" : "winner";
+    const p1Won = m.winner_slot === 1;
+    const p2Won = m.winner_slot === 2;
+    const leftSide = p1Won ? "winner" : p2Won ? "loser" : "";
+    const rightSide = p2Won ? "winner" : p1Won ? "loser" : "";
     const leftSets = p1Won ? (m.winner_sets || 0) : (m.loser_sets || 0);
     const rightSets = p1Won ? (m.loser_sets || 0) : (m.winner_sets || 0);
+    const resultStatus = LV.resultStatus(m);
     const p1Num = m.player1_bracket_number;
     const p2Num = m.player2_bracket_number;
     const nameEl = (name, num) => {
@@ -1675,10 +1711,11 @@ const LV = {
       h("div", { className: "lv-result-score" },
         h("div", { className: "lv-result-event" },
           `${m.event || ""}・${m.round || ""}`),
-        h("div", { className: "lv-result-counts" },
+        resultStatus ? h("div", { className: "lv-result-counts" }, resultStatus)
+          : h("div", { className: "lv-result-counts" },
           h("span", { className: p1Won ? "winner-pt" : "" }, String(leftSets)),
           h("span", { className: "sep" }, "-"),
-          h("span", { className: !p1Won ? "winner-pt" : "" }, String(rightSets)),
+          h("span", { className: p2Won ? "winner-pt" : "" }, String(rightSets)),
         ),
       ),
       h("div", { className: "lv-result-side right " + rightSide },
@@ -1755,10 +1792,11 @@ const LV = {
           (cc1 >= 1 ? (m.player1_name + ": " + cc1 + "回") : "") +
           (cc1 >= 1 && cc2 >= 1 ? " / " : "") +
           (cc2 >= 1 ? (m.player2_name + ": " + cc2 + "回") : ""))) : null,
-      m.winner_name ? h("div", { className: "lv-detail-row" },
-        h("div", { className: "lv-detail-label" }, "勝者"),
+      m.status === "completed" ? h("div", { className: "lv-detail-row" },
+        h("div", { className: "lv-detail-label" }, m.winner_slot ? "勝者" : "結果"),
         h("div", { className: "lv-detail-val", style: { color: "var(--lv-warn)", fontWeight: 700 } },
-          m.winner_name + " (" + (m.winner_sets || 0) + "-" + (m.loser_sets || 0) + ")")) : null,
+          m.winner_slot ? playerVal(m.winner_slot, m[`player${m.winner_slot}_bracket_number`], m[`player${m.winner_slot}_team`]) : null,
+          LV.resultStatus(m) || `${m.winner_sets || 0}-${m.loser_sets || 0}`)) : null,
       setsList ? h("div", { className: "lv-detail-row" },
         h("div", { className: "lv-detail-label" }, "セット"),
         h("div", { className: "lv-detail-val", style: { fontFamily: "var(--font-mono)", fontSize: "12px" } },
@@ -1801,7 +1839,7 @@ const LV = {
           || match(m.player1_team) || match(m.player2_team)) {
         hits.push({
           where: "終了",
-          summary: `${m.event || ""} ${m.round || ""} ${m.winner_name} ${m.winner_sets}-${m.loser_sets} ${m.loser_name}`,
+          summary: `${m.event || ""} ${m.round || ""} ${m.player1_name} ／ ${m.player2_name} ｜ ${LV.resultStatus(m) || `勝者：${m.winner_name} ${m.winner_sets}-${m.loser_sets}`}`,
         });
       }
     });
