@@ -8280,6 +8280,99 @@ Object.assign(A, {
      h("h3", { className: "text-sm", style: { margin: "16px 0 0" } }, "アカウント一覧"), list), null, { trapFocus: true });
    await load();
  },
+ async openOperatorBroadcast() {
+   if (!(await A.ensureOwner())) return;
+   const path = "/api/owner/operator-broadcasts";
+   const audience = h("p", { className: "text-sm", id: "broadcastAudience" }, "送信対象を確認中…");
+   const feedback = h("p", { className: "text-sm", role: "status" });
+   const subject = h("input", { className: "input", id: "broadcastSubject", required: true, maxlength: 120 });
+   const body = h("textarea", { className: "input", id: "broadcastBody", rows: 7, required: true, maxlength: 6000 });
+   const review = h("div", { hidden: true });
+   const history = h("ul", { className: "text-sm", style: { paddingInlineStart: "18px" } });
+   const previewButton = h("button", { className: "btn", type: "submit", "aria-describedby": audience.id }, "送信内容を確認");
+   previewButton.disabled = true;
+   const form = h("form", {},
+     h("div", { className: "operator-auth-field" }, h("label", { for: subject.id, className: "field-label" }, "件名"), subject),
+     h("div", { className: "operator-auth-field" }, h("label", { for: body.id, className: "field-label" }, "本文"), body),
+     previewButton);
+   let enabled = false;
+   let busy = false;
+   function edit() {
+     review.hidden = true;
+     audience.hidden = false;
+     form.hidden = false;
+     subject.focus();
+   }
+   async function load() {
+     try {
+       const r = await A.ownerFetch(path);
+       if (!r.ok) throw new Error(r.json?.error || "送信状況を取得できませんでした。");
+       const { count, enabled: available, recent } = r.json;
+       enabled = available && count > 0;
+       previewButton.disabled = !enabled || busy;
+       audience.textContent = `対象は利用中の運営アカウント ${count}件です。${available ? "" : " 送信設定が無効です。"}`;
+       const states = { pending: "送信待ち", sending: "送信中", accepted: "メールサーバー受付済み", failed: "送信失敗",
+         uncertain: "送信結果不明", skipped: "対象外" };
+       history.replaceChildren(...recent.map(item => h("li", { style: { marginBottom: "8px", overflowWrap: "anywhere" } },
+         h("strong", {}, item.subject), h("div", { className: "text-sub" }, new Date(item.created_at).toLocaleString("ja-JP")),
+         h("div", {}, Object.entries(states).filter(([state]) => item.counts[state])
+           .map(([state, label]) => `${label} ${item.counts[state]}件`).join(" ／ ")))));
+       if (!recent.length) history.append(h("li", {}, "送信履歴はありません。"));
+     } catch (error) {
+       feedback.textContent = error.message || "送信状況を取得できませんでした。";
+     }
+   }
+   form.addEventListener("submit", async event => {
+     event.preventDefault();
+     if (busy || !enabled) return;
+     busy = previewButton.disabled = true;
+     feedback.textContent = "送信対象を確認中…";
+     try {
+       const r = await A.ownerFetch(path + "/preview", { method: "POST", body: { subject: subject.value, text: body.value } });
+       if (!r.ok) throw new Error(r.json?.error || "送信内容を確認できませんでした。");
+       const { subject: checkedSubject, text, token, count } = r.json;
+       const heading = h("h3", { className: "text-sm", tabindex: "-1" }, `利用中の運営アカウント ${count}件に送信`);
+       const back = h("button", { className: "btn btn-ghost", type: "button", onClick: edit }, "編集に戻る");
+       const send = h("button", { className: "btn", type: "button", onClick: async () => {
+         if (busy) return;
+         busy = send.disabled = back.disabled = true;
+         feedback.textContent = "送信を予約中…";
+         try {
+           const result = await A.ownerFetch(path, { method: "POST", body: { subject: checkedSubject, text, token, confirmed: true } });
+           if (result.status === 409) edit();
+           if (!result.ok) throw new Error(result.json?.error || "送信を予約できませんでした。");
+           form.reset();
+           edit();
+           feedback.textContent = `${result.json.count}件の送信を予約しました。送信状況は履歴で確認できます。`;
+           await load();
+         } catch (error) {
+           feedback.textContent = error.message || "通信できませんでした。";
+         } finally {
+           busy = send.disabled = back.disabled = false;
+           previewButton.disabled = !enabled;
+         }
+       } }, "一斉メールを送る");
+       review.replaceChildren(heading, h("p", {}, h("strong", {}, checkedSubject)),
+         h("p", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, text),
+         h("div", { className: "flex flex-wrap gap-2" }, send, back));
+       feedback.textContent = "";
+       form.hidden = true;
+       audience.hidden = true;
+       review.hidden = false;
+       heading.focus();
+     } catch (error) {
+       feedback.textContent = error.message || "通信できませんでした。";
+     } finally {
+       busy = false;
+       previewButton.disabled = !enabled;
+     }
+   });
+   openModal("運営アカウントへの一斉メール", h("div", {}, audience, form, review, feedback,
+     h("section", { className: "mt-3", "aria-labelledby": "broadcastHistoryTitle" },
+       h("h3", { className: "text-sm", id: "broadcastHistoryTitle" }, "送信履歴"), history,
+       h("button", { className: "btn btn-sm btn-ghost", type: "button", onClick: load }, "送信状況を更新"))), null, { trapFocus: true });
+   await load();
+ },
  // 運営プレビューと過去の公開履歴をオーナーに案内する。
  async openPublicPlayersPanel() {
    if (!(await A.ensureOwner())) return;
@@ -8314,7 +8407,10 @@ Object.assign(A, {
      card("運営アカウント", "個別アカウントの招待・パスワード再設定・利用停止", [
        h("button", { className: "btn btn-sm", onClick: () => {
          document.querySelector(".modal-bg")?.remove(); A.openOperatorAccounts();
-       } }, "運営アカウントを管理")]),
+       } }, "運営アカウントを管理"),
+       h("button", { className: "btn btn-sm", onClick: () => {
+         document.querySelector(".modal-bg")?.remove(); A.openOperatorBroadcast();
+       } }, "一斉メール")]),
      card("権限付与設定", "利用中のアカウントの権限を確認・変更します。", [
        h("button", { className: "btn btn-sm", onClick: () => {
          document.querySelector(".modal-bg")?.remove(); A.openOperatorAccounts({ permissions: true });

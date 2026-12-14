@@ -59,6 +59,9 @@ const bulkQuota = createBulkQuota(BULK_DAILY_MAX);
 function configureBulkQuota(store) {
   bulkQuota.configure(store);
 }
+function canSendOperatorBroadcast() {
+  return isEnabled() && BULK_DAILY_MAX > 0;
+}
 function bulkTransporter() {
   const transporter = getTransporter();
   return {
@@ -359,6 +362,17 @@ async function sendEntryChangeNotification(opts) {
   }
 }
 
+async function sendOperatorBroadcast({ to, subject, text, deliveryId }) {
+  try {
+    const info = await bulkTransporter().sendMail({ from: SMTP_FROM, to: { address: to },
+      subject, text, ...deliveryMessageId(deliveryId) });
+    return { ok: info.ok, rejected: !!info.rejected?.length };
+  } catch (error) {
+    const result = mailFailure(error);
+    return result.deferred ? result : { ok: false, rejected: error.command === "RCPT TO" && !!error.rejected?.length };
+  }
+}
+
 async function sendOperatorInvite(to, link) {
   const info = await getTransporter().sendMail({
     from: SMTP_FROM || SMTP_USER, to,
@@ -430,11 +444,13 @@ async function sendApplicantRecovery({ to, tournament, numbers, link }) {
 module.exports = {
   configureBulkQuota,
   isEnabled,
+  canSendOperatorBroadcast,
   validRecipient,
   sendOperatorInvite,
   sendOperatorReset,
   sendOperatorLoginCode,
   sendOperatorRegistrationNotice,
+  sendOperatorBroadcast,
   sendApplicantRecovery,
   sendConfirmationEmail,
   sendAdminNotification,

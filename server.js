@@ -1180,6 +1180,25 @@ app.get("/api/owner/operators", requireOwnerStrict, (req, res) => {
   // can_grant: 画面がオーナー権限の付与ボタンを出すかの判断材料(ページ表示後にキーを入れた場合もここで正しく分かる)
   res.set("Cache-Control", "no-store").json({ accounts: db.operatorAccounts.list(), can_grant: isOwnerKeyHolder(req) });
 });
+const operatorBroadcasts = db.operatorAccounts.broadcasts;
+app.get("/api/owner/operator-broadcasts", requireOwnerStrict, (_req, res) => {
+  res.set("Cache-Control", "no-store").json({ ...operatorBroadcasts.overview(), enabled: mailer.canSendOperatorBroadcast() });
+});
+app.post("/api/owner/operator-broadcasts/preview", requireSameOrigin, requireOwnerStrict, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!mailer.canSendOperatorBroadcast()) return res.status(503).json({ error: "一斉メールの送信設定が有効になっていません。" });
+  const result = operatorBroadcasts.preview(req.body || {}, ownerAuditCode(req));
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  res.json(result);
+});
+app.post("/api/owner/operator-broadcasts", requireSameOrigin, requireOwnerStrict, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!mailer.canSendOperatorBroadcast()) return res.status(503).json({ error: "一斉メールの送信設定が有効になっていません。" });
+  const result = operatorBroadcasts.enqueue(req.body || {}, ownerAuditCode(req));
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  if (!result.repeated) auditOwner(req, `運営アカウントへの一斉メールを予約（${result.count}件、${result.id}）`);
+  res.status(result.repeated ? 200 : 202).json({ id: result.id, count: result.count });
+});
 app.post("/api/owner/operators/invite", requireSameOrigin, requireOwnerStrict, rateLimit({ max: 6 }), async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   const email = normalizeEmail(req.body?.email);
@@ -6569,6 +6588,14 @@ module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEnt
 
 if (require.main === module) {
 setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); scheduleSheetBackups(); }, 15000).unref();
+if (OWNER_KEY && mailer.canSendOperatorBroadcast()) {
+  setInterval(() => {
+    // 申込・変更メールが動いている間は運営への一斉配信を待たせる。
+    if (entryMailRunning || entryChangeMailRunning) return;
+    operatorBroadcasts.deliverNext(mailer.sendOperatorBroadcast)
+      .catch(() => console.error("[operator broadcast] 一斉メールの処理を完了できませんでした"));
+  }, 5000).unref();
+}
 db.pruneEntryReceipts();
 setInterval(() => {
   try { db.pruneEntryReceipts(); } catch (_) { console.error("[entry receipt] 期限切れの確認控えを削除できませんでした"); }
