@@ -36,7 +36,7 @@
     });
   }
 
-  function create({$,key,review,onSaved,correctOpponent,openIdentity,openSaved}) {
+  function create({$,key,review,onSaved,correctOpponent,openIdentity,openSaved,openBracketReview}) {
     const storageKey="ktta.historical.batch:"+key;
     const draft=new Map(), errors=new Map(), imageHints=new Map();
     let ledger, slots=new Map(), round="", pending, sending=false;
@@ -118,15 +118,24 @@
       row.dataset.saved=m.id;
       const incomplete=incompleteMatch(m);
       const needsReview=m.review_state==="recheck";
-      head.append(make("span","",roundLabel(m.round)),make("h3","",needsReview?"訂正後・未登録":m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")));
+      head.append(make("span","",roundLabel(m.round)),make("h3","",m.bracket_outcome==="both_withdrew"?"両者棄権":m.bracket_outcome==="unopposed"?"対戦なしで進出":
+        needsReview ? `試合 ${m.match_no || ""} · 訂正後・未登録` : m.winner_sets>0?`${m.winner_sets}－${m.loser_sets}`:(m.is_walkover?"不戦勝":"ゲーム数なし")));
       if(!needsReview)head.append(incomplete ? tag("登録済み・ID未照合","hold") : tag("登録済み","saved"));
       const canLink=!!(m.identity_editable || m.identity_bulk) && typeof openSaved==="function";
-      for(const side of ["winner","loser"])pair.append(choice({slot:m[side+"_slot"],name:matchNames(m,side),team:m[side+"_display_team"] ?? m[side+"_team"],
-        winner:!needsReview && side==="winner",kind:!needsReview && m.is_walkover?"walkover":"played",disabled:!canLink,identity:canLink,key:m.id+side,
-        click:canLink?()=>openSaved(m,side):undefined}));
+      const bracket=!!(m.bracket_reentry || m.bracket_outcome);
+      for(const side of ["winner","loser"]){
+        const player=side==="winner"?"player1":"player2";
+        pair.append(choice({slot:m[side+"_slot"],name:bracket?m[player+"_name"]:matchNames(m,side),
+          team:bracket?m[player+"_team"]:m[side+"_display_team"] ?? m[side+"_team"],
+          winner:!bracket && !needsReview && side==="winner",kind:!needsReview && m.is_walkover?"walkover":"played",
+          disabled:!canLink,identity:canLink,key:m.id+side,click:canLink?()=>openSaved(m,side):undefined}));
+      }
       row.append(head,pair);
+      if(m.advancing)row.append(make("p","sub",`進出者　${m.advancing}`));
       if(needsReview && !m.result_source && m.review_note) row.append(make("p","sub",m.review_note));
-      if(canLink) {
+      if(m.bracket_reentry) {
+        row.append(button("結果を再入力",()=>openBracketReview(m)));
+      } else if(canLink) {
         const action=make("button","quiet",needsReview?"結果を再入力":incomplete || m.identity_bulk?"選手IDを照合":"結果を訂正");
         action.type="button";action.addEventListener("click",()=>openSaved(m));row.append(action);
         if(!needsReview && (m.identity_editable || m.player1_entrant_id && m.player2_entrant_id)) {
@@ -224,19 +233,20 @@
       const order=roundOrder();
       const focus=document.activeElement?.dataset?.hbFocus;
       const recheck=ledger.recheck || [];
-      const found=[...new Set([...ledger.candidates,...ledger.matches,...recheck].map(m=>m.round))];
+      const saved=[...ledger.matches,...(ledger.bracket_records || [])];
+      const found=[...new Set([...ledger.candidates,...saved,...recheck].map(m=>m.round))];
       found.sort((a,b)=>(order.indexOf(a)<0?order.length:order.indexOf(a))-(order.indexOf(b)<0?order.length:order.indexOf(b)));
       if(!found.includes(round))round=found[0]||"";
       $("batchRounds").replaceChildren(...found.map(r=>{
         const b=button(roundLabel(r)||"回戦なし",()=>{round=r;notice("");render();},"");
         b.dataset.hbFocus="round-"+found.indexOf(r);
         b.setAttribute("aria-current",String(r===round));
-        b.append(make("small","",`${ledger.matches.filter(m=>m.round===r).length} 登録済み`));
+        b.append(make("small","",`${saved.filter(m=>m.round===r).length} 登録済み`));
         return b;
       }));
       const filter=$("batchFilter").value;
       $("batchQuick").parentElement.hidden=!["all","todo"].includes(filter);
-      const candidates=ledger.candidates.filter(current), existing=ledger.matches.filter(current);
+      const candidates=ledger.candidates.filter(current), existing=saved.filter(current);
       const unlinkedMatches=ledger.matches.filter(incompleteMatch);
       $("batchFilter").options[3].textContent=`ID未照合（${unlinkedMatches.length}）`;
       const rows=filter==="unlinked" ? unlinkedMatches.map(renderSaved) :

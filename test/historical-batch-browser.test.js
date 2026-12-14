@@ -83,3 +83,56 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
     await page.close();
   }
 });
+
+test("進行用の再入力を回戦まとめ入力から開き、両者棄権を確認する", {
+  skip: !playwrightPath && "KTTA_PLAYWRIGHT_MODULE を指定すると実行します", timeout:30000,
+}, async t=>{
+  const {chromium}=require(playwrightPath);
+  const browser=await chromium.launch({executablePath:process.env.KTTA_TEST_CHROME});
+  t.after(()=>browser.close());
+  const origin="http://linked-bracket-test.local";
+  const base="/api/admin/historical-ledgers/linked";
+  const tournament={id:"linked",name:"合成大会"},event="男子シングルス";
+  const match={id:"linked-match",round:"1回戦",match_no:58,review_state:"recheck",bracket_reentry:true,
+    player1_name:"見本甲",player2_name:"見本乙",review_note:"原本の棄権記号を確認"};
+  const ledger={tournament,event,has_roster:false,slots:[],candidates:[],pending:[],issues:[],matches:[],recheck:[match],
+    summary:{entrants:0,matches:0,absent:0,identity_slots:0}};
+  for(const width of [375,1440]) {
+    const page=await browser.newPage({viewport:{width,height:800}});
+    page.setDefaultTimeout(4500);
+    const saved=[],errors=[];
+    page.on("pageerror",error=>errors.push(error.message));
+    await page.route(origin+"/**",async route=>{
+      const req=route.request(),url=new URL(req.url()),send=json=>route.fulfill({json});
+      if(url.pathname===base)return send(url.searchParams.has("event")?ledger:{tournament,events:[event]});
+      if(url.pathname===base+"/matches/linked-match/review") {
+        const data=req.postDataJSON();saved.push(data);
+        return send(data.preview ? {token:"confirmed-token",kind:"both_withdrew",advancing:""} :
+          {ledger:{...ledger,recheck:[],bracket_records:[{...match,bracket_reentry:false,bracket_outcome:"both_withdrew"}]}});
+      }
+      const file=path.join(__dirname,"../public",url.pathname);
+      return fs.existsSync(file)&&fs.statSync(file).isFile()?route.fulfill({path:file}):route.fulfill({status:404,body:""});
+    });
+    await page.goto(origin+"/admin/historical-results.html?"+new URLSearchParams({tournament:tournament.id,event}));
+    await page.getByRole("button",{name:"結果を再入力"}).click();
+    const dialog=page.locator("#bracketReview");
+    assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    await dialog.locator("#bracketOutcome").selectOption("both_withdrew");
+    await dialog.getByLabel("原本の確認メモ").fill("合成原本 p.2");
+    await dialog.getByRole("button",{name:"登録内容を確認"}).click();
+    await dialog.getByText("両者棄権で記録").waitFor();
+    if(process.env.KTTA_SCREENSHOT_DIR)await dialog.screenshot({path:path.join(process.env.KTTA_SCREENSHOT_DIR,
+      `20261214_進行用対戦再入力_${width}.png`)});
+    const submit=dialog.getByRole("button",{name:"この内容で保存"});
+    assert.equal(await submit.isEnabled(),false);
+    await dialog.getByLabel("原本の棄権・勝ち上がりを確認した").check();
+    await submit.click();
+    await page.locator("#batchRows").getByText("両者棄権",{exact:true}).waitFor();
+    assert.equal(await page.locator("#singleEntry").isVisible(),false);
+    assert.deepEqual(saved.map(row=>[row.bracket_outcome,row.preview,row.token]),[
+      ["both_withdrew",true,undefined],["both_withdrew",undefined,"confirmed-token"],
+    ]);
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+});

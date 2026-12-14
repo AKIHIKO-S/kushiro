@@ -1190,6 +1190,40 @@ test("大会当日の対戦も種別を保留した場合は過去大会の確�
     [["live-void-check","合成の両者棄権",false]]);
 });
 
+test("進行用の棄権と対戦なし進出を再入力しても確定済みの後続戦を変えない",()=>{
+  const t=db.createTournament({name:"合成の進行用再入力大会"}),event="男子シングルス";
+  const put=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,match_no,status,review_state,
+    player1_name,player2_name,player1_entrant_id,player2_entrant_id,next_match_id,next_slot,winner_name,loser_name,winner_sets,loser_sets)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  put.run("live-reentry-final",t.id,event,"決勝",1,1,"completed","","見本甲","見本丁","a","d",null,null,"見本丁","見本甲",3,1);
+  put.run("live-reentry-semi",t.id,event,"準決勝",2,2,"void","recheck","見本甲","見本乙","a","b","live-reentry-final",1,"見本甲","見本乙",0,0);
+  put.run("live-reentry-opening",t.id,event,"1回戦",3,3,"void","recheck","見本乙","見本丙","b","c","live-reentry-semi",2,"見本乙","見本丙",0,0);
+  const later=()=>sql.prepare("SELECT * FROM matches WHERE id='live-reentry-final'").get();
+  const before=later();
+  const save=(id,data)=>store.saveBracketReentry(t.id,event,"live-reentry-"+id,data,"test");
+  const advance={bracket_outcome:"unopposed",winner_lane:1,evidence:"合成原本で進出確認"};
+  assert.match(save("semi",{...advance,preview:true}).error,/先に/);
+  const absent={bracket_outcome:"both_withdrew",evidence:"合成原本で両者に棄権記号を確認"};
+  const pending=store.getLedger(t.id,event);
+  assert.deepEqual(pending.recheck.map(m=>m.bracket_reentry),[true,true]);
+  const pre=save("opening",{...absent,preview:true});
+  assert.ok(pre.token);
+  assert.ok(save("opening",{...absent,token:"stale",attested:true}).error);
+  assert.equal(save("opening",{...absent,token:pre.token,attested:true}).ledger.bracket_records.length,1);
+  assert.match(save("semi",{...advance,winner_lane:2,preview:true}).error,/一致しません/);
+  const next=save("semi",{...advance,preview:true});
+  const done=save("semi",{...advance,token:next.token,attested:true});
+  assert.deepEqual(done.ledger.recheck,[]);
+  assert.deepEqual(done.ledger.bracket_records.map(m=>[m.bracket_outcome,m.advancing]),[["unopposed","見本甲"],["both_withdrew",""]]);
+  assert.ok(store.overview(t.id).events.includes(event));
+  assert.deepEqual(later(),before);
+  for(const row of sql.prepare("SELECT * FROM matches WHERE tournament_id=? AND status='void'").all(t.id)) {
+    assert.equal(row.winner_name,"");
+    assert.equal(row.loser_name,"");
+    assert.equal(row.winner_rating_delta,0);
+  }
+});
+
 test("勝ち上がり線を原本で確認した試合は、ゲーム数・メモなしで手動登録できる", () => {
   const event="原本線の直接入力", r=linkedRoster(event,6);
   const result=store.seedRoster("test-cup",event,r,[

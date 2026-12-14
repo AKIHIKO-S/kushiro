@@ -79,6 +79,7 @@
     .hb-result-evidence { flex:1 1 100%; }
     .hb-result-fields button, .hb-result-fields select { min-height:44px; }
     .hb-result-error { overflow-wrap:anywhere; }
+    #bracketReview [hidden] { display:none; }
     #cancelCandidate { justify-self:start; }
     .create-player { display:flex; align-items:center; gap:8px; min-height:44px; }
     .create-player input { width:20px; height:20px; min-height:0; flex:none; }
@@ -312,7 +313,25 @@
     </form>
   </dialog>
   <script src="/admin/record-history.js?v=20261213"></script>
-  <script src="/admin/historical-batch.js?v=20261214-inline-results"></script>
+  <dialog class="save-preview" id="bracketReview" aria-labelledby="bracketReviewTitle">
+    <h2 id="bracketReviewTitle">進行用の対戦を再入力</h2>
+    <p id="bracketReviewPair"></p>
+    <form id="bracketReviewForm">
+      <label>結果<select id="bracketOutcome" required>
+        <option value="">選択してください</option><option value="both_withdrew">両者棄権</option>
+        <option value="unopposed">対戦なしで進出</option>
+      </select></label>
+      <label id="bracketLaneLabel" hidden>進出した選手<select id="bracketWinnerLane"></select></label>
+      <label>原本の確認メモ<input id="bracketEvidence" maxlength="240" required></label>
+      <button id="bracketReviewPreview" type="submit" class="quiet">登録内容を確認</button>
+    </form>
+    <p id="bracketReviewStatus" role="status"></p>
+    <label id="bracketAttestLabel" class="create-player" hidden><input type="checkbox" id="bracketAttest">原本の棄権・勝ち上がりを確認した</label>
+    <form method="dialog" class="preview-actions">
+      <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
+    </form>
+  </dialog>
+  <script src="/admin/historical-batch.js?v=20261214-linked-reentry"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -365,12 +384,72 @@
       review: data=>request(`${base}/matches`,"POST",{event,...data}),
       onSaved: out=>{ledger=out.ledger;notifyHistoryChanged();render();},
       openSaved: openSavedReview,
+      openBracketReview,
       correctOpponent: c=>{openIndividual();selectCandidate(c);},
       openIdentity: number=>{
         openIndividual();$("identitySlot").value=String(number);clearIdentityFields();updateIdentityFields();
         $("identitySection").scrollIntoView({block:"start"});$("identitySlot").focus({preventScroll:true});
       },
     });
+    let bracketMatch, bracketTrial;
+    function resetBracketTrial() {
+      bracketTrial=null;
+      $("bracketAttest").checked=false;
+      $("bracketAttestLabel").hidden=true;
+      $("bracketReviewSave").disabled=true;
+      $("bracketReviewStatus").textContent="";
+    }
+    function openBracketReview(m) {
+      bracketMatch=m;
+      $("bracketReviewForm").reset();
+      resetBracketTrial();
+      $("bracketLaneLabel").hidden=true;
+      $("bracketWinnerLane").required=false;
+      $("bracketWinnerLane").replaceChildren(new Option("選択してください",""),new Option(m.player1_name,"1"),new Option(m.player2_name,"2"));
+      $("bracketReviewPair").textContent=`${roundLabel(m.round)} 試合 ${m.match_no}　${m.player1_name} 対 ${m.player2_name}`;
+      $("bracketReview").showModal();
+    }
+    $("bracketReviewForm").oninput=()=>{
+      resetBracketTrial();
+      const advancing=$("bracketOutcome").value==="unopposed";
+      $("bracketLaneLabel").hidden=!advancing;
+      $("bracketWinnerLane").required=advancing;
+    };
+    function sendBracketReview(data) {
+      return request(`${base}/matches/${encodeURIComponent(bracketMatch.id)}/review`,"POST",{event,...data});
+    }
+    $("bracketReviewForm").onsubmit=async e=>{
+      e.preventDefault();
+      const preview=$("bracketReviewPreview");
+      if(preview.disabled)return;
+      resetBracketTrial();
+      const data={bracket_outcome:$("bracketOutcome").value,evidence:$("bracketEvidence").value,
+        winner_lane:Number($("bracketWinnerLane").value)};
+      preview.disabled=true;
+      const form=$("bracketReviewForm");
+      form.inert=true;
+      try {
+        const out=await sendBracketReview({...data,preview:true});
+        bracketTrial={...data,token:out.token};
+        $("bracketReviewStatus").textContent=out.advancing?`対戦なしで ${out.advancing} が進出`:"両者棄権で記録";
+        $("bracketAttestLabel").hidden=false;
+      } catch(err) {$("bracketReviewStatus").textContent=err.message;}
+      finally {preview.disabled=false;form.inert=false;}
+    };
+    $("bracketAttest").onchange=()=>{$("bracketReviewSave").disabled=!bracketTrial || !$("bracketAttest").checked;};
+    $("bracketReviewSave").onclick=async()=>{
+      const button=$("bracketReviewSave");
+      if(button.disabled || !bracketTrial)return;
+      button.disabled=true;
+      try {
+        const out=await sendBracketReview({...bracketTrial,attested:true});
+        ledger=out.ledger;
+        $("bracketReview").close();
+        notifyHistoryChanged();
+        render();
+        $("batchNotice").textContent="原本で確認した結果を記録しました。";
+      } catch(err) {$("bracketReviewStatus").textContent=err.message;}
+    };
     $("showUnlinked").onclick=()=>{
       $("batchMatchesView").click();
       const filter=$("batchFilter");
