@@ -73,11 +73,10 @@
     const current=c=>c.round===round;
     const unlinked=c=>[c.slot_a,c.slot_b].filter(n=>!slots.has(n)||slots.get(n).identity_pending);
     const suggested=c=>{
-      if(c.result_kind_pending) return {text:"原本で通常試合か不戦勝かを確認"};
-      if(c.walkover_note) {
+      if(c.walkover_winner_slot) {
         const slot=c.walkover_winner_slot;
-        if(slot && imageHints.has(c.candidate_no) && imageHints.get(c.candidate_no)!==slot) return {text:"原本で棄権と不戦勝の選手を確認"};
-        return {slot,text:slot?"不戦勝候補":"原本に棄権・取消線の記録あり"};
+        if(imageHints.has(c.candidate_no) && imageHints.get(c.candidate_no)!==slot) return {text:"原本で棄権と不戦勝の選手を確認"};
+        return {slot,text:"不戦勝候補"};
       }
       const fromSource=c.source_winner_slot || (c.advanced_slots.length===1?c.advanced_slots[0]:null);
       const fromImage=imageHints.get(c.candidate_no);
@@ -151,8 +150,12 @@
       const no=c.candidate_no, row=make("li","hb-row"), head=make("div","hb-rowhead"), pair=make("div","hb-choices");
       row.dataset.candidate=String(no);
       const blocked=unlinked(c), value=draft.get(no), hold=holds.has(no), hint=suggested(c);
-      head.append(make("h3","",`対戦 ${no}`),blocked.length ? tag("ID未照合","hold") : hold ? tag("保留","hold") :
-        value ? tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft") : tag(c.result_kind_pending?"種別確認待ち":c.walkover_note?"棄権の記録あり":hint.slot?"勝者候補あり":"未入力","todo"));
+      head.append(make("h3","",`対戦 ${no}`));
+      if(hold) head.append(tag("保留","hold"));
+      else if(value) head.append(tag(value.kind==="walkover"?"不戦勝・下書き":"下書き","draft"));
+      else if(hint.slot) head.append(tag(c.walkover_winner_slot?"棄権の記録あり":"勝者候補あり","todo"));
+      else if(!blocked.length) head.append(tag(c.result_kind_pending?"実施区分を確認":"勝者を確認","hold"));
+      if(blocked.length) head.append(tag("ID未照合","hold"));
       for(const slot of [c.slot_a,c.slot_b]){
         const s=slots.get(slot), chosen=value?.winner_slot===slot;
         pair.append(choice({slot,name:names(s)||`枠${slot}`,team:teams(s),winner:chosen,kind:value?.kind,
@@ -172,6 +175,7 @@
       const foot=make("div","hb-rowfoot");
       const next=value && downstream(c,value.winner_slot);
       const source=make("p","sub",[hint.text && (hint.slot?`${hint.text}：${names(slots.get(hint.slot))}`:hint.text),
+        c.result_kind_pending && hint.slot?"原本で実施区分を確認":"",
         next?`${roundLabel(next.round)}の対戦 ${next.candidate_no}に進出候補`:""].filter(Boolean).join(" / "));
       if(c.source)source.title=c.source;
       foot.append(source);

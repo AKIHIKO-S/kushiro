@@ -1099,15 +1099,22 @@ test("原本の棄権枠を不戦勝として登録し、欠場記録や通常�
 test("旧取込の種別確認案内は通常試合でまとめて登録し、棄権の疑義は保留する",()=>{
   const event="合成原本の種別確認案内";
   const pendingSource="原本p.1 / 赤線の勝者は枠1。通常勝か不戦勝かを確認";
-  store.seedRoster("test-cup",event,linkedRoster(event,8),[
+  const roster=linkedRoster(event,16);
+  roster[11].player_id=null;
+  store.seedRoster("test-cup",event,roster,[
     candidate("1回戦",1,2,pendingSource),
     candidate("1回戦",3,4,"枠3が進出。枠4は棄権ではない。"),
     candidate("1回戦",5,6,"勝者は枠5。不戦勝の可能性。"),
     candidate("1回戦",7,8,"原本p.1。枠8に取り消し線あり。"),
+    candidate("1回戦",9,10,"原本p.1 / 赤線の勝者は枠9。通常勝か不戦勝か、選手IDを要確認。"),
+    candidate("1回戦",11,12,"原本p.1 / 赤線の勝者は枠11。通常勝か不戦勝か、選手IDを要確認。"),
+    candidate("1回戦",13,14,"枠13側の縦線は赤、枠14側の縦線は黒。勝者枠13。通常勝か不戦勝かは要確認。"),
+    candidate("1回戦",15,16,"原本p.1。双方が赤のため勝者を要確認。"),
   ]);
   const ledger=store.getLedger("test-cup",event);
   assert.deepEqual(ledger.candidates.map(c=>[c.result_kind_pending,c.walkover_winner_slot,c.confirmed_winner_slot]),
-    [[false,null,1],[true,null,null],[true,null,null],[false,7,null]]);
+    [[false,null,1],[true,null,null],[true,null,null],[false,7,null],
+     [false,null,9],[false,null,11],[false,null,13],[false,null,null]]);
   assert.equal(ledger.candidates[0].source_winner_slot,1);
   const row={candidate_no:1,winner_slot:1,kind:"played"};
   const refusedWalkover=store.addMatchBatch("test-cup",event,{batch:[{...row,kind:"walkover"}],preview:true},"owner");
@@ -1117,13 +1124,14 @@ test("旧取込の種別確認案内は通常試合でまとめて登録し、�
   const manual={...matchData("1回戦",1,2),candidate_no:1};
   assert.match(store.addMatch("test-cup",event,{...manual,kind:"walkover",evidence:pendingSource},"owner").error,/棄権・不戦勝の記載/);
   assert.ok(store.addMatch("test-cup",event,{...manual,evidence:"",bracket_line:true,preview:true},"owner").advancement_token);
-  const batch=[row,{candidate_no:3,winner_slot:5,kind:"played"}];
+  const batch=[row,...[[3,5],[5,9],[6,11],[7,13]].map(([candidate_no,winner_slot])=>({candidate_no,winner_slot,kind:"played"}))];
   const preview=store.addMatchBatch("test-cup",event,{batch,preview:true},"owner");
-  assert.equal(preview.add.length,1);
-  assert.match(preview.hold[0].reason,/試合の種別/);
+  assert.deepEqual(preview.add.map(m=>m.winner_slot),[1,9,13]);
+  assert.match(preview.hold.find(m=>m.candidate_no===3).reason,/試合の種別/);
+  assert.match(preview.hold.find(m=>m.candidate_no===6).reason,/選手ID/);
   const saved=store.addMatchBatch("test-cup",event,{batch,batch_token:preview.batch_token,source_confirmed:true},"owner");
-  assert.equal(saved.added,1);
-  assert.deepEqual(saved.ledger.matches.map(m=>[m.is_walkover,m.winner_sets,m.loser_sets]),[[0,0,0]]);
+  assert.equal(saved.added,3);
+  assert.deepEqual(saved.ledger.matches.map(m=>[m.is_walkover,m.winner_sets,m.loser_sets]),[[0,0,0],[0,0,0],[0,0,0]]);
 });
 
 test("氏名の横線やキは棄権として扱い、勝ち上がり線だけの試合とは区別する",()=>{

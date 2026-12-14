@@ -29,7 +29,7 @@ const WITHDRAWN_SLOT = new RegExp(/枠\s*(\d+)\s*(?:の選手)?\s*(?:は|が|に
 
 // 旧取込が各対戦に付けた入力案内は、原本に棄権の印があるという記録ではない。
 const resultEvidence = source => source.replace(
-  /(^|[。;\n])\s*通常(?:の)?(?:試合|勝(?:利)?)か不戦勝か(?:を)?確認(?:する)?\s*(?=$|[。;\n])/gu,"$1");
+  /(^|[。;\n])\s*通常(?:の)?(?:試合|勝(?:利)?)か不戦勝か(?:を?確認(?:する)?|は要確認|[、,]\s*選手IDを要確認)\s*(?=$|[。;\n])/gu,"$1");
 
 function withdrawalStatements(source) {
   const clauses = source.normalize("NFKC").split(/[。;\n]/u).map(s=>s.trim()).filter(s=>!UNCERTAIN_RESULT.test(s));
