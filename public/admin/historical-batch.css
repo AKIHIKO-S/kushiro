@@ -1,6 +1,6 @@
 .hb {padding:0;margin:20px 0;border-top:2px solid var(--ink)}
 .hb [hidden],#idQueue[hidden]{display:none!important}
-.hq-tools{display:grid;grid-template-columns:1fr 2fr 3fr;gap:12px}
+.hq-tools{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(14rem,2fr) minmax(0,3fr);gap:12px}
 .hq-guide{background:var(--pale);padding:9px 10px;line-height:1.55;font-size:14px}
 .hq-guide>div{display:grid;grid-template-columns:4em minmax(0,1fr);overflow-wrap:anywhere}
 .hq-guide>div+div{margin-top:4px}
@@ -39,6 +39,9 @@
   #batch .hb-top{flex-wrap:wrap}
   #batch .hb-filters label{width:100%;gap:6px}
   #batch .hb-filters select{flex:1;max-width:calc(100% - 40px);font-size:16px}
+}
+@media(max-width:440px){
+  .hq-tools{grid-template-columns:minmax(0,1fr)}
 }
 #message:empty {display:none}
 #chooser {padding-block:13px}

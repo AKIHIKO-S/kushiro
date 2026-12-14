@@ -83,6 +83,18 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   const go=page.locator('#hqList a[href*="view=slots"]');
   await go.waitFor();
   await page.selectOption("#hqYear","2025");
+  // 画面全体が収まっていても選択中の文字だけが切れることがある。
+  for(const width of [320,375,441,601]){
+    await page.setViewportSize({width,height:812});
+    const clipped=await page.locator(".hq-tools select").evaluateAll(fields=>fields.filter(field=>{
+      const style=getComputedStyle(field),ctx=document.createElement("canvas").getContext("2d");
+      ctx.font=style.font;
+      const available=field.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-20;
+      return Array.from(field.options).some(option=>ctx.measureText(option.text).width>available);
+    }).map(field=>field.id));
+    assert.deepEqual(clipped,[],width+"pxで年度と表示の選択肢が収まる");
+  }
+  await page.setViewportSize({width:375,height:812});
   await page.fill("#hqSearch","照合大会");
   assert.match(await page.innerText("#hqSummary"),/64人.*32試合.*0試合/s);
   await go.waitFor();
