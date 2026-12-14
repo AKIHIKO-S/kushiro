@@ -6257,6 +6257,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
   };
 }
 app.get(["/admin", "/admin/", "/admin/index.html"], _serveVersionedHtml(path.join(publicDir, "admin", "index.html")));
+app.get("/admin/kushiro.html", _serveVersionedHtml(path.join(publicDir, "admin", "kushiro.html"), "private, no-store"));
 app.get("/admin/historical-results.html", _serveVersionedHtml(path.join(publicDir, "admin", "historical-results.html")));
 app.get(["/viewer", "/viewer/", "/viewer/index.html"], _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));
 app.get(["/viewer/live", "/viewer/live/", "/viewer/live/index.html"], _serveVersionedHtml(path.join(publicDir, "viewer", "live", "index.html")));

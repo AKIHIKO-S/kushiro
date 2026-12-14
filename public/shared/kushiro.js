@@ -45,8 +45,17 @@
         if (name) names.set(name,(names.get(name)||0)+1);
       }
     }
+    // 同一名義の末尾の英字だけを団体内の順序の目安とする。
+    const family=t=>key(t.name).match(/^(.+?)[.・-]?([a-z])$/);
     return teams.map(t=>{
       const errors=[], warnings=[];
+      const label=family(t);
+      if(label && t.at){
+        const peers=teams.filter(u=>u!==t && u.at && family(u)?.[1]===label[1]);
+        if(peers.some(u=>u.at===t.at))warnings.push("同団体が同じ部");
+        if(peers.some(u=>(u.at-t.at)*family(u)[2].localeCompare(label[2])<0))warnings.push("団体内の順序を確認");
+      }
+      if(t.reason?.startsWith("変更前："))warnings.push("配置理由を確認");
       if (!t.at || t.at>last) errors.push("未配置");
       if (t.members.length<4 || t.members.length>6) errors.push("登録は4〜6名");
       if (teams.some(u=>u!==t && key(u.name)===key(t.name))) errors.push("同名チーム");

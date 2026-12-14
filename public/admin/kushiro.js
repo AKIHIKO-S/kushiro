@@ -1,5 +1,16 @@
 "use strict";
-window.openKushiro = async function (tid) {
+window.openKushiro = tid => {
+  const query=new URLSearchParams({tournament:tid,from:location.hash});
+  location.assign("/admin/kushiro.html?"+query);
+};
+
+async function leaguePage(root) {
+  const params=new URLSearchParams(location.search);
+  const tid=params.get("tournament");
+  if (!tid) { root.textContent="大会を選んでから編成を開いてください。"; return; }
+  const desk=document.getElementById("desk");
+  const from=params.get("from");
+  desk.href="/admin/"+(from?.startsWith("#")?from:"#desk/"+encodeURIComponent(tid));
   const path = "/api/tournaments/" + encodeURIComponent(tid) + "/kushiro";
   const api = window.TT.api;
   function el(tag, attrs, ...children) {
@@ -20,23 +31,20 @@ window.openKushiro = async function (tid) {
     node.value = value;
     return node;
   }
-  const dialog = el("dialog",{className:"kl"},"読み込み中…");
-  document.body.append(dialog);
-  dialog.showModal();
-  let dirty = false, busy = false;
-  function close() {
-    if (!busy && (!dirty || confirm("未保存の変更を破棄して閉じますか？"))) dialog.close();
-  }
-  dialog.oncancel = e => { e.preventDefault(); close(); };
-  dialog.onclose = () => dialog.remove();
+  let dirty=false, busy=false, filter=0, expanded=false;
+  window.addEventListener("beforeunload",e=>{
+    if (dirty || busy) { e.preventDefault(); e.returnValue=""; }
+  });
+  window.addEventListener("pageshow",e=>{ if(e.persisted&&!dirty) location.reload(); });
   let data;
   try { data = await api.get(path); } catch { data = null; }
   if (!data?.teams) {
-    dialog.replaceChildren(data?.error || "読み込めませんでした",button("閉じる",close));
+    root.replaceChildren(el("p",{},data?.error || "読み込めませんでした。管理画面でログインしてください。"),
+      el("a",{href:desk.href},"管理画面へ"));
     return;
   }
-  let slot = data.locked || Object.keys(data.plans)[0] || "A";
-  let view = data.locked ? 3 : 0, last, teams, current, undo = [], query = "", block = "1部";
+  let slot=data.locked || (data.preview && data.plans.C ? "C" : Object.keys(data.plans)[0]) || "A";
+  let view=0, last, teams, current, undo=[], query="", block="1部";
   const groups = () => Array.from({length:last},(_,i)=>i+1);
   const group = n => teams.filter(t=>t.at===n);
   const title = n => n ? n+"部" : "未配置";
@@ -45,12 +53,12 @@ window.openKushiro = async function (tid) {
     const diff = t.old && t.at ? t.old.division-t.at : 0;
     return diff ? (diff>0?"↑ ":"↓ ")+Math.abs(diff)+"部" : t.at && t.old ? "残留" : "";
   };
-  function loadPlan(plan) {
+  function loadPlan(plan,restore=false) {
     last = plan?.last || data.auto?.last || Math.max(1,Math.ceil(data.teams.length/5));
     teams = window.KushiroRules.suggest(data.teams,data.previous,last);
     for (const t of teams) {
       const row = plan?.rows.find(r=>r.id===t.id);
-      if (row && !data.locked && !data.preview && row.at===row.proposal && !row.reason) continue;
+      if (!restore && row && !data.locked && !data.preview && row.at===row.proposal && !row.reason) continue;
       if (row) Object.assign(t,{at:row.at,reason:row.reason});
     }
     current = teams.find(t=>!t.at) || teams[0];
@@ -64,24 +72,31 @@ window.openKushiro = async function (tid) {
     query = window.KushiroRules.key(e.target.value);
     renderBoard();
   }});
-  dialog.replaceChildren(box(el("b",{},data.title),button("閉じる",close)),note,head,search,main);
+  const controls=el("div",{className:"controls"}), filters=el("div",{className:"filters"});
+  const tools=el("div",{className:"tools"},search,filters);
+  const notice=el("small",{className:"notice"});
+  search.type="search";
+  search.setAttribute("aria-label",search.placeholder);
+  document.title=data.title+"｜リーグ編成";
+  root.replaceChildren(el("div",{className:"heading"},el("h1",{},data.title),controls),notice,note,head,tools,main);
   async function save(payload) {
     if (busy) return;
     busy = true;
-    main.inert = head.inert = true;
+    root.inert = true;
     try {
       const result = await api.post(path,{...payload,revision:data.revision});
       if (!result?.teams) throw Error(result?.error || "保存できませんでした");
       data = result;
-      dirty = false;
+      dirty = false; undo=[];
       if (payload.action==="seed" || payload.action==="final") loadPlan(data.plans[slot]);
       if (data.locked) view = 3;
-      note.textContent = "保存しました";
       render();
+      note.textContent = "保存しました";
     } catch(e) { alert(e.message); }
-    finally { busy = false; main.inert = head.inert = false; }
+    finally { busy = false; root.inert = false; }
   }
   function store(action) {
+    if(action==="draft" && data.preview && data.plans[slot] && !confirm(slot+"案の保存済み配置を上書きしますか？"))return;
     if (action==="final") {
       const problem=window.KushiroRules.inspect(teams,last).find(a=>a.errors.length);
       if(problem){choose(teams.find(t=>t.id===problem.id));return alert(problem.errors.join("・"));}
@@ -95,16 +110,70 @@ window.openKushiro = async function (tid) {
   }
   function choose(t) {
     current=t;
+    expanded=true;
     render();
-    if (innerWidth<=760) panel.scrollIntoView({block:"start"});
+    if(innerWidth<=800) {
+      panel.scrollIntoView({block:"start"});
+      panel.querySelector(".mobile").focus({preventScroll:true});
+    }
+  }
+  function backToList(){
+    expanded=false;
+    panel.classList.remove("expanded");
+    const target=board.querySelector(".selected") || board;
+    target.scrollIntoView({block:"center"});
+    target.focus({preventScroll:true});
+  }
+  function snapshot(){
+    undo.push({last,rows:teams.map(({id,at,reason})=>({id,at,reason})),dirty});
+  }
+  function revert(){
+    const previous=undo.pop();
+    if(!previous)return;
+    const stack=undo;
+    const id=current?.id;
+    loadPlan(previous,true);
+    current=teams.find(t=>t.id===id)||current;
+    undo=stack;
+    dirty=previous.dirty;
+    render();
+    note.textContent=dirty?"一手戻しました。未保存":"一手戻しました";
   }
   function move(to,other) {
-    if (to===current.at) return;
-    undo.push(teams.map(t=>[t.at,t.reason]));
-    if (other) other.at=current.at;
-    current.at=to;
+    if(to===current.at || data.locked || busy)return;
+    snapshot();
+    const was=current.at;
+    const change=(team,destination)=>{
+      if(team.reason && !team.reason.startsWith("変更前：")){
+        team.reason=("変更前："+team.reason).slice(0,160);
+      }
+      team.at=destination;
+    };
+    if(other)change(other,was);
+    change(current,to);
     dirty=true;
     render();
+    note.textContent=current.name+" を"+title(was)+" → "+title(to)+(other?"　"+other.name+" と入替":"")+"　未保存";
+  }
+  const saved=(t,s)=>data.plans[s]?.rows.find(r=>r.id===t.id)?.at;
+  const difference=t=>t.at && saved(t,"B") ? saved(t,"B")-t.at : null;
+  function compare(t) {
+    const d=difference(t);
+    return d==null?"—":!d?"同じ":(d>0?"↑ ":"↓ ")+Math.abs(d)+"部";
+  }
+  const badge=(value,error=false)=>el("em",{className:error?"kl-error":"warn"},"! "+value);
+  function exportTable(){
+    const rows=[["チーム","前回部","前回順位","原則","保存A","保存B","保存C","編集中の案","配置部","Bからの上昇幅","要修正","要確認","理由"],
+      ...teams.map(t=>[t.name,t.old?.division,t.old?.rank,t.proposal||"",saved(t,"A"),saved(t,"B"),saved(t,"C"),slot,t.at||"",difference(t),t.errors.join("・"),t.warnings.join("・"),t.reason])];
+    const cell=v=>{
+      const text=String(v??"");
+      const safe=typeof v==="string" && /^\s*[=+@-]/.test(text)?"'"+text:text;
+      return '"'+safe.replaceAll('"','""')+'"';
+    };
+    const csv=rows.map(r=>r.map(cell).join(",")).join("\r\n");
+    const url=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
+    el("a",{href:url,download:data.title+"_"+slot+"案比較.csv"}).click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function updateAlerts() {
     const report=window.KushiroRules.inspect(teams,last);
@@ -112,6 +181,8 @@ window.openKushiro = async function (tid) {
       t.errors=data.locked?[]:report[i].errors;
       t.warnings=data.locked?[]:report[i].warnings;
       const before=data.plans.B?.rows.find(r=>r.id===t.id);
+      if(data.locked)continue;
+        if(data.preview && t.members.filter(m=>m.id).length<2)t.warnings.push("ID連携少数");
       if(slot!=="B" && t.at && before?.at && Math.abs(before.at-t.at)>=2)t.warnings.push("Bと2部以上の差");
     }
   }
@@ -119,11 +190,16 @@ window.openKushiro = async function (tid) {
     const t=current;
     panel.replaceChildren();
     if (!t) return;
-    panel.append(el("h3",{},t.name+"　"+title(t.at)),small(t.organization),
+    panel.classList.toggle("expanded",expanded);
+    const back=button("一覧へ戻る",backToList);
+    back.className="mobile";
+    panel.append(back,el("h3",{},t.name+"　"+title(t.at)),small(t.organization),
+      data.plans.B?box("保存B "+title(saved(t,"B"))+" → "+slot+"案 "+title(t.at)+"　"+compare(t)):null,
       box(prior(t)+" → 原則 "+title(t.proposal)),box("登録 "+t.members.length+"名",t.issue),
       el("details",{},el("summary",{},"登録選手・過去のシングルス成績"),
         ...t.members.map(m=>box(m.name,small(m.id && m.wins==null ? "ID連携済" : m.id ? m.wins+"勝 "+m.losses+"敗" : "ID未連携"))),
         small("開催日前のシングルス。不戦を除く。")));
+    if(t.reason && !data.locked)panel.append(el("p",{},t.reason));
     if (t.errors.length) panel.append(el("em",{className:"kl-error"},"要修正　"+t.errors.join("・")));
     if (t.warnings.length) panel.append(el("em",{},"要確認　"+t.warnings.join("・")));
     if (t.old?.members.length) panel.append(box("継続ID "+t.linked+"名／氏名一致候補 "+t.similar+"名"),
@@ -145,46 +221,118 @@ window.openKushiro = async function (tid) {
     }
     if (t.reference) panel.append(box("複数の登録選手が前回所属した部　"+title(t.reference)));
     if (t.wish || t.note || t.previous) panel.append(box("申告",t.previous,t.wish?"希望 "+title(t.wish):"",t.note));
-    if (data.locked) { panel.append(t.reason); return; }
-    const options = [0,...groups()].map(n=>[n,n?title(n)+"　"+group(n).length+"/5":"未配置"]);
-    const destination = select(options,t.at,()=>{});
-    const swap = select([[0,"入替相手を選択"],...teams.filter(x=>x.at && x.at!==t.at).sort((a,b)=>a.at-b.at)
-      .map(x=>[x.id,title(x.at)+" "+x.name])],0,()=>{});
-    const reason = el("textarea",{placeholder:"配置の理由・引継ぎ事項",value:t.reason,maxLength:160,oninput:e=>{
+    if (data.locked) return;
+    const options=[0,...groups()].map(n=>[n,n?title(n)+"　"+group(n).length+"チーム":"未配置"]);
+    const swap=select([],"",()=>{});
+    const destination=select(options,t.at,fill);
+    function fill(){
+      swap.replaceChildren(new Option("移動のみ",""));
+      for(const x of group(+destination.value))if(x!==t)swap.add(new Option(x.name,x.id));
+      swap.disabled=+destination.value===t.at || !+destination.value;
+    }
+    fill();
+    const reason=el("textarea",{placeholder:"配置の理由・引継ぎ事項",rows:3,value:t.reason,maxLength:160,oninput:e=>{
       t.reason=e.target.value; dirty=true; note.textContent="未保存";
+      updateAlerts();renderBoard();renderFilters();
     }});
-    panel.append(box(destination,button("移動",()=>move(+destination.value),true)),box(swap,button("入替",()=>{
-      const other=teams.find(x=>x.id===swap.value);
-      if (other) move(other.at,other);
-    })),reason,small("新規配置・原則変更時は確定前に理由を入力"));
+    const undoButton=button("一手戻す",revert);
+    undoButton.disabled=!undo.length;
+    panel.append(el("label",{},"移動先",destination),el("label",{},"入れ替えるチーム",swap),
+      button("移動・入替を適用",()=>{
+        if(+destination.value===t.at){destination.focus();return;}
+        move(+destination.value,teams.find(x=>String(x.id)===swap.value));
+      },true),undoButton,
+      el("label",{},"配置理由",reason),small("新規配置・原則変更時は確定前に理由を入力"));
+  }
+  const checks=[
+    ["全体",()=>true],["要修正",t=>t.errors.length],["要確認",t=>t.warnings.length],
+    ["Bとの差",t=>saved(t,"B")!=null && saved(t,"B")!==t.at],
+    ["2部以上",t=>Math.abs(difference(t))>=2],["A未配置",t=>saved(t,"A")===0],
+    ["未配置",t=>!t.at]
+  ];
+  function renderFilters(){
+    filters.replaceChildren();
+    checks.forEach(([label,test],i)=>{
+      if((i===3||i===4)&&!data.plans.B || i===5&&!data.plans.A)return;
+      const count=teams.filter(test).length;
+      const b=button((i===1||i===2?"! ":"")+label+" "+count,()=>{
+        filter=i;expanded=false;render();
+      },i===filter);
+      if(i===1||i===2)b.classList.add(i===1?"kl-error":"warn");
+      b.setAttribute("aria-pressed",String(i===filter));
+      filters.append(b);
+    });
+  }
+  function drop(node,to,other){
+    if(data.locked)return;
+    node.ondragover=e=>{e.preventDefault();node.classList.add("drop")};
+    node.ondragleave=()=>node.classList.remove("drop");
+    node.ondrop=e=>{
+      e.preventDefault();node.classList.remove("drop");
+      const t=teams.find(x=>String(x.id)===e.dataTransfer.getData("application/x-ktta-team"));
+      if(!t || t.at===to)return;
+      current=t;move(to,other);
+    };
   }
   function renderBoard() {
     board.replaceChildren();
     if (view===3) return scores();
-    const visible = teams.filter(t=>!query || window.KushiroRules.key([t.name,t.organization,...t.members.map(m=>m.name)].join(" ")).includes(query));
-    const pick = t => {
-      const b = button(t.name,()=>choose(t),t===current);
-      b.append(small(prior(t)+" "+delta(t)));
-      if (t.errors.length) b.append(el("em",{className:"kl-error"},"! "+t.errors[0]));
-      else if(t.warnings.length) b.append(el("em",{},"! "+t.warnings[0]));
-      else if (t.issue || t.at!==t.proposal) b.append(el("em",{},t.issue || "裁量変更"));
+    const visible=teams.filter(checks[filter][1]).filter(t=>!query ||
+      window.KushiroRules.key([t.name,t.organization,...t.members.map(m=>m.name)].join(" ")).includes(query));
+    function pick(t,cls=""){
+      const b=button("",()=>choose(t));
+      b.className=cls;
+      b.classList.toggle("selected",t===current);
+      b.setAttribute("aria-pressed",String(t===current));
       return b;
-    };
-    if (view===0) {
-      for (const n of [0,...groups()]) {
-        const list=visible.filter(t=>t.at===n);
-        if (!list.length && (query || !n)) continue;
-        const count=group(n).length;
-        board.append(el("article",{},el("b",{className:count!==5?"warn":""},title(n),small(count+(n?"/5":""))),list.map(pick)));
-      }
-    } else {
-      const rows = visible.filter(t=>view===1 || t.errors.length || t.warnings.length || !t.at || t.issue || t.note || t.at!==t.proposal ||
-        t.members.length<4 || group(t.at).length>5 || (t.wish && t.wish!==t.at))
-        .sort((a,b)=>(a.old?.division||0)-(b.old?.division||0) || (a.old?.rank||0)-(b.old?.rank||0));
-      board.append(small(rows.length+"チーム　前回順位順"));
-      for (const t of rows) board.append(box(pick(t),"原則 "+title(t.proposal)+" → "+title(t.at),
-        small("登録 "+t.members.length+"名・継続ID "+t.linked+"名・氏名候補 "+t.similar+"名"),t.reason));
     }
+    const flag=t=>t.errors.length?badge(t.errors[0],true):t.warnings.length?badge(t.warnings[0]):null;
+    if(view===0){
+      for(const n of [0,...groups()]){
+        const list=visible.filter(t=>t.at===n);
+        if(!list.length && (filter||query||!n))continue;
+        const count=group(n).length;
+        const heading=el("b",{className:!n||count<2||count>6?"kl-error":""},title(n),small(count+"組"));
+        drop(heading,n);
+        const cells=el("div",{className:"cells"});
+        for(const t of list){
+          const b=pick(t);
+          b.append(t.name,small(data.plans.B&&slot!=="B"?"B"+title(saved(t,"B"))+" "+compare(t):prior(t)+" "+delta(t)));
+          const warning=flag(t);
+          if(warning)b.append(warning);
+          if(!data.locked){
+            b.draggable=true;
+            b.ondragstart=e=>e.dataTransfer.setData("application/x-ktta-team",String(t.id));
+            drop(b,n,t);
+          }
+          cells.append(b);
+        }
+        board.append(el("article",{},heading,cells));
+      }
+    }else if(view===1){
+      const cells=(node,cols)=>{
+        cols.forEach(v=>node.append(el("span",{},v)));
+        board.append(node);
+      };
+      cells(el("div",{className:"ledger cap"}),["チーム","原則","保存B",slot+"案","継続","B比"]);
+      for(const t of visible.sort((a,b)=>a.at-b.at)){
+        const name=el("strong",{},t.name);
+        const warning=flag(t);
+        if(warning)name.append(warning);
+        cells(pick(t,"ledger"),[name,title(t.proposal),saved(t,"B")==null?"—":title(saved(t,"B")),title(t.at),
+          t.old?(t.linked+t.similar)+"/"+t.members.length:"—",compare(t)]);
+      }
+    }else{
+      const rows=visible.filter(t=>t.errors.length||t.warnings.length)
+        .sort((a,b)=>b.errors.length-a.errors.length||Math.abs(difference(b))-Math.abs(difference(a)));
+      for(const t of rows){
+        const b=pick(t,"case");
+        b.append(t.name+"　"+title(t.at)+"　",...t.errors.map(v=>badge(v,true)),...t.warnings.map(v=>badge(v)),
+          small(prior(t)+"　原則 "+title(t.proposal)+(data.plans.B?"　B比 "+compare(t):"")),small(t.reason||t.note||""));
+        board.append(b);
+      }
+    }
+    if(!board.querySelector("article,button"))board.append(small("該当するチームがありません"));
   }
   function scores() {
     if (data.archive) {
@@ -197,9 +345,7 @@ window.openKushiro = async function (tid) {
       }
       return;
     }
-    board.append(button("全ての部の順位表をExcel出力",()=>A.downloadAuthedFile(
-      path+"/standings.xlsx",
-      "くしろリーグ順位表.xlsx")));
+    board.append(el("a",{href:path+"/standings.xlsx",download:"くしろリーグ順位表.xlsx"},"全ての部の順位表をExcel出力"));
     const rows=data.standings[block] || [];
     const matches=data.matches.filter(m=>m.block===block);
     const complete=matches.length && matches.every(m=>m.done);
@@ -244,54 +390,56 @@ window.openKushiro = async function (tid) {
           save({action:"seed",rows});
       }));
   }
-  function render() {
+  function switchSlot(s){
+    if(s===slot || (dirty&&!confirm("未保存の変更を破棄して案を切り替えますか？")))return;
+    const copy=data.plans[s] || {last,rows:teams};
+    slot=s;loadPlan(copy);dirty=false;filter=0;expanded=false;render();
+  }
+  function recalculate(count){
+    if(!count.reportValidity() || !count.value || !confirm("前回順位で自動編成します。一手戻すで取り消せます。"))return;
+    snapshot();
+    const stack=undo;
+    loadPlan({last:+count.value,rows:[]});
+    undo=stack;dirty=true;filter=0;query=search.value="";view=0;expanded=false;render();
+    note.textContent="自動配置 "+(teams.length-group(0).length)+"チーム　未配置 "+group(0).length+"チーム　未保存";
+  }
+  function render(){
     updateAlerts();
-    if (dirty) note.textContent="未保存";
-    if (data.preview) note.textContent="大会冊子の名簿で試算中です。Aは原則案、Bは冊子の配置が初期値です。実際の出場確定後は申込名簿に切り替わります。"+(dirty?" 未保存":"");
-    if (!data.preview && !data.locked && !dirty && !note.textContent) note.textContent="出場確定分を前回順位から自動配置。受付確認中 "+data.pending+"チームは対象外です。";
-    if (data.changed) note.textContent="確定後に申込名簿が変更されています。確定時の編成を表示中です。";
-    head.replaceChildren(box(...["全体配置","新旧対照","要検討","結果・順位"].slice(0,data.locked?4:3)
-      .map((v,i)=>button(v,()=>{view=i;render();},view===i))));
-    search.hidden=panel.hidden=view===3;
+    note.textContent=dirty?"未保存":"";
+    notice.textContent=data.changed?"確定後に申込名簿が変更されています。確定時の編成を表示中です。":
+      data.archive?"原本から取り込んだ記録・閲覧専用":data.preview?"冊子名簿で試算中。A 原則・B 掲載部・C 戦力案。出場確定後に申込名簿へ切り替わります。":
+      data.locked?"編成確定済み": "出場確定分を前回順位で自動配置。受付確認中 "+data.pending+"チームは対象外です。";
+    controls.replaceChildren();
+    head.replaceChildren();
+    if(!data.locked){
+      const count=el("input",{type:"number",min:1,max:99,required:true,value:last});
+      count.setAttribute("aria-label","部数");
+      const back=button("一手戻す",revert);
+      back.disabled=!undo.length;
+      controls.append(count,"部",button("前回順位で自動編成",()=>recalculate(count)),back,
+        button("案を保存",()=>store("draft"),true));
+      if(!data.preview)controls.append(button("編成を確定",()=>store("final")));
+      if(!data.previous.length)head.append(importPrevious());
+    }
+    controls.append(button("比較表を保存",exportTable));
+    const nav=el("nav",{},...["全体配置","比較台帳","要検討リスト","結果・順位"].slice(0,data.locked?4:3)
+      .map((v,i)=>button(v,()=>{view=i;filter=0;expanded=false;render()},view===i)));
+    head.append(nav);
+    if(view!==3 && !data.locked){
+      head.append(el("div",{className:"slots"},...["A","B","C"].map(s=>button(s+"案"+(data.plans[s]?" 保存済":""),()=>switchSlot(s),slot===s)),
+        small(data.previous.length?"前回 "+data.priorTitle:"前回確定順位なし")));
+    }
+    tools.hidden=panel.hidden=view===3;
     main.classList.toggle("results",view===3);
-    if (view!==3) {
-      const counts=groups().map(n=>group(n).length);
-      head.append(box(teams.length+"チーム","未配置 "+group(0).length,
-        "空き "+counts.reduce((s,n)=>s+Math.max(0,5-n),0),"超過 "+counts.reduce((s,n)=>s+Math.max(0,n-5),0),
-        data.previous.length?"前回 "+data.priorTitle:"前回確定順位なし"));
-      if (!data.locked) {
-        head.append(box("要修正 "+teams.filter(t=>t.errors.length).length+"チーム","要確認 "+teams.filter(t=>t.warnings.length).length+"チーム"));
-        const others=Object.entries(data.plans).filter(([s])=>s!==slot);
-        if (others.length) {
-          const compare=el("details",{},el("summary",{},"保存案との配置差"));
-          for (const [s,plan] of others) {
-            const changes=teams.filter(t=>plan.rows.find(r=>r.id===t.id)?.at!==t.at);
-            compare.append(box(s+"案との差 "+changes.length+"件"));
-            for (const t of changes) {
-              const before=plan.rows.find(r=>r.id===t.id);
-              compare.append(box(t.name,s+"案 "+(before?title(before.at):"未登録")+" → "+slot+"案 "+title(t.at),t.reason?small(t.reason):null));
-            }
-          }
-          head.append(compare);
-        }
-        if (!data.previous.length) head.append(importPrevious());
-        const count=el("input",{type:"number",min:1,max:99,value:last,style:"width:68px"});
-        head.append(box(...["A","B","C"].map(s=>button(s+"案"+(data.plans[s]?" 保存済":""),()=>{
-          if(s===slot || (dirty && !confirm("現在の未保存の変更を破棄しますか？"))) return;
-          const copy=data.plans[s] || {last,rows:teams};
-          slot=s;loadPlan(copy);dirty=false;note.textContent="";render();
-        },slot===s)),count,"部",button("原則で再計算",()=>{
-          if (!count.checkValidity() || !count.value || !confirm("この案の配置と理由をリセットしますか？")) return;
-          loadPlan({last:+count.value,rows:[]});dirty=true;render();
-        }),button("一手戻す",()=>{
-          const old=undo.pop();
-          if (old) { teams.forEach((t,i)=>{[t.at,t.reason]=old[i];});dirty=true;render(); }
-        }),button("案を保存",()=>store("draft")),data.preview?null:button("編成を確定",()=>store("final"),true)));
-      }
+    if(view!==3){
+      renderFilters();
       details();
+      if(!data.locked)head.append(small("チームを選んで移動・入替。赤は要修正、黄は要確認。PCではドラッグでも入替できます。"));
     }
     renderBoard();
-    if (!teams.length) board.textContent="出場確定した団体の申込がここに表示されます。";
+    if(!teams.length)board.textContent="出場確定した団体の申込がここに表示されます。";
   }
   render();
-};
+}
+const leagueRoot=document.getElementById("league");
+if(leagueRoot)leaguePage(leagueRoot);

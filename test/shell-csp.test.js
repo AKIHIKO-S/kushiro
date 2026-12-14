@@ -34,12 +34,19 @@ function eventAttributes(html) {
 }
 
 test("各画面の実配信バイトと実行許可が一致し、静的配信・別名URLでも同じ制限を受ける", async () => {
-  for (const path of ["/admin", "/admin/index.html", "/admin/desk", "/admin/historical-results.html",
+  for (const path of ["/admin", "/admin/index.html", "/admin/desk", "/admin/historical-results.html", "/admin/kushiro.html",
     "/viewer", "/viewer/index.html", "/viewer/players", "/viewer/live/", "/viewer/live/index.html"]) {
     const { directives: d, html } = await read(path);
     const blocks = scripts(html);
-    assert.equal(blocks.length, 1, path);
-    assert.ok(d["script-src-elem"].includes(hash(blocks[0])), path);
+    if (path === "/admin/kushiro.html") {
+      assert.equal(blocks.length, 0);
+      assert.deepEqual(d["script-src-elem"], ["'self'"]);
+      assert.deepEqual(d["script-src-attr"], ["'none'"]);
+      assert.match(html,/id="league"/);
+    } else {
+      assert.equal(blocks.length, 1, path);
+      assert.ok(d["script-src-elem"].includes(hash(blocks[0])), path);
+    }
     assert.ok(!d["script-src-elem"].includes("'unsafe-inline'"), path);
     assert.ok(d["script-src-elem"].includes("'self'"), path);
     assert.deepEqual(d["object-src"], ["'none'"]);

@@ -122,3 +122,12 @@ test("大会の読込時に出場確定分だけを再計算し手動案を上�
   assert.equal(next.plans.A.rows[0].at,2);
   assert.equal(next.plans.A.rows[0].reason,"入替");
 });
+
+test("団体内の順序逆転と同じ部への移動を警告する",()=>{
+  const list=["合成Ａ","合成 B","別団体C"].map((name,i)=>({name,id:i,members:[],at:i===0?2:1}));
+  assert.ok(rules.inspect(list,2)[0].warnings.includes("団体内の順序を確認"));
+  list[0].at=1;
+  const report=rules.inspect(list,2);
+  assert.ok(report[1].warnings.includes("同団体が同じ部"));
+  assert.ok(!report[2].warnings.includes("同団体が同じ部"));
+});
