@@ -25,16 +25,12 @@
     p { margin:6px 0 0; }
     .sub { color:var(--muted); }
     .top { display:flex; gap:20px; align-items:end; justify-content:space-between; flex-wrap:wrap; margin-bottom:20px; }
-    .summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border:1px solid var(--line); background:var(--paper); margin-bottom:24px; }
+    .summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--line); background:var(--paper); margin-bottom:24px; }
     .summary div { padding:16px 20px; border-right:1px solid var(--line); }
     .summary div:last-child { border:0; }
     .summary strong { display:block; font-size:26px; line-height:1.2; font-variant-numeric:tabular-nums; }
     .summary span { color:var(--muted); font-size:12px; font-weight:700; }
-    .summary .pending { background:var(--warn); }
-    .layout { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr); gap:22px; align-items:start; }
     section { background:var(--paper); border:1px solid var(--line); padding:22px; min-width:0; }
-    .section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
-    .section-head h2 { margin:0; }
     .pending-list { display:grid; gap:1px; background:var(--line); border:1px solid var(--line); }
     .row { display:grid; grid-template-columns:52px minmax(0,1fr) auto; align-items:center; gap:12px; background:var(--paper); padding:10px 12px; }
     .slot { font-weight:800; font-size:17px; font-variant-numeric:tabular-nums; color:var(--blue); }
@@ -78,6 +74,11 @@
     .entry-context dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 10px; margin:4px 0 0; }
     .entry-context dd { margin:0; font-weight:700; }
     #candidateDecision { display:grid; gap:8px; }
+    .hb-result-fields { display:flex; align-items:end; flex-wrap:wrap; gap:8px; margin-top:8px; }
+    .hb-result-fields label, .hb-result-fields input { min-width:0; }
+    .hb-result-evidence { flex:1 1 100%; }
+    .hb-result-fields button, .hb-result-fields select { min-height:44px; }
+    .hb-result-error { overflow-wrap:anywhere; }
     #cancelCandidate { justify-self:start; }
     .create-player { display:flex; align-items:center; gap:8px; min-height:44px; }
     .create-player input { width:20px; height:20px; min-height:0; flex:none; }
@@ -110,7 +111,6 @@
     td button { border:0; background:none; text-decoration:underline; padding:3px; }
     .notice { background:#fff7e2; border:1px solid #e4c46d; padding:12px 15px; margin-bottom:18px; }
     .hidden { display:none!important; }
-    @media (max-width:800px) { .layout { grid-template-columns:1fr; } .summary { grid-template-columns:repeat(2,1fr); } .summary div:nth-child(2) { border-right:0; } .summary div:nth-child(-n+2) { border-bottom:1px solid var(--line); } }
     @media (max-width:480px) { .head { padding:12px 16px; } .brand { font-size:15px; } main { padding:19px 14px 50px; } h1 { font-size:23px; } section { padding:17px 14px; } .summary div { padding:11px 13px; } .summary strong { font-size:22px; } .row { grid-template-columns:37px minmax(0,1fr) auto; gap:7px; padding:9px 7px; } .row button { padding:6px 7px; font-size:12px; } .two { grid-template-columns:1fr; } }
   </style>
   <link rel="stylesheet" href="/admin/record-history.css?v=20261213">
@@ -134,6 +134,7 @@
       </details>
     </section>
     <div id="ledgerContent" class="hidden">
+    <div id="issueNotice" class="notice hidden" role="alert"></div>
     <section id="batch" class="hb" aria-labelledby="batchTitle">
       <header class="hb-top"><div><h2 id="batchTitle">回戦まとめ入力</h2><p id="batchProgress" class="sub"></p></div><button type="button" class="quiet" id="batchIndividual">個別入力・ID照合</button></header>
       <details id="slotNumberDetails">
@@ -172,29 +173,17 @@
         </div>
         <div class="hb-matches" id="batchMatches">
           <nav class="hb-rounds" id="batchRounds" aria-label="入力する回戦"></nav>
-          <div class="hb-bar hb-filters"><label>表示<select id="batchFilter"><option value="all">すべて</option><option value="todo">未登録</option><option value="saved">登録済み</option><option value="unlinked">ID未照合</option><option value="recheck">訂正後の確認待ち</option></select></label><div class="hb-quick"><button type="button" id="batchQuick" class="quiet">原本メモの候補を下書き</button><button type="button" id="batchImageQuick" class="quiet" hidden>画像候補を下書き</button></div></div>
+          <div class="hb-bar hb-filters"><label>表示<select id="batchFilter"><option value="all">すべて</option><option value="todo">未登録</option><option value="saved">登録済み</option><option value="unlinked">ID未照合</option></select></label><div class="hb-quick"><button type="button" id="batchQuick" class="quiet">原本メモの候補を下書き</button><button type="button" id="batchImageQuick" class="quiet" hidden>画像候補を下書き</button></div></div>
           <p id="batchNotice" class="sub" role="status"></p><ol id="batchRows"></ol>
           <div class="hb-actions"><p id="batchCounts"></p><button class="primary" type="button" id="batchPreview">登録前に確認</button></div>
         </div>
       </div>
     </section>
     <div id="singleEntry" class="hidden">
-    <section id="candidateSection" class="hidden" aria-labelledby="candidateTitle">
-      <h2 id="candidateTitle">原本確認待ちの対戦</h2>
-      <h3 id="topCandidatesTitle">決勝・準決勝</h3>
-      <div id="candidateList" class="pending-list"></div>
-      <details id="earlierCandidates" class="hidden">
-        <summary id="earlierSummary">準々決勝以前</summary>
-        <div id="earlierList" class="pending-list"></div>
-      </details>
-    </section>
-    <div id="issueNotice" class="notice hidden" role="alert"></div>
     <div class="summary" aria-label="照合状況">
       <div><strong id="sEntrants">-</strong><span>出場枠</span></div><div><strong id="sMatches">-</strong><span>登録済み試合</span></div>
-      <div class="pending"><strong id="sPending">-</strong><span>確認待ち</span></div><div><strong id="sAbsent">-</strong><span>欠場・取消</span></div>
+      <div><strong id="sAbsent">-</strong><span>欠場・取消</span></div>
     </div>
-    <div class="layout">
-      <section aria-labelledby="pendingTitle"><div class="section-head"><h2 id="pendingTitle">確認待ちの枠</h2><span id="pendingCount" class="sub"></span></div><div id="pendingList" class="pending-list"></div><div id="absenceReview" class="hidden"><h2 style="margin-top:22px">欠場・取消の記録</h2><div id="absenceList" class="pending-list"></div></div></section>
       <section id="entrySection" aria-labelledby="entryTitle">
         <h2 id="entryTitle">結果を登録</h2>
         <div class="mode"><button type="button" id="matchMode" class="active" aria-pressed="true">試合結果</button><button type="button" id="absenceMode" aria-pressed="false">欠場・取消</button></div>
@@ -222,7 +211,7 @@
           <button class="primary" id="saveButton" type="submit">登録内容と下位回戦を確認</button>
         </form>
       </section>
-    </div>
+    <section id="absenceReview" class="hidden" aria-labelledby="absenceTitle"><h2 id="absenceTitle">欠場・取消の記録</h2><div id="absenceList" class="pending-list"></div></section>
     <section id="identitySection" aria-labelledby="identityTitle"><h2 id="identityTitle">選手IDの照合</h2>
       <form id="identityForm">
         <label>原本の出場枠<select id="identitySlot" required></select></label>
@@ -323,7 +312,7 @@
     </form>
   </dialog>
   <script src="/admin/record-history.js?v=20261213"></script>
-  <script src="/admin/historical-batch.js?v=20261214-winner-suggestion"></script>
+  <script src="/admin/historical-batch.js?v=20261214-inline-results"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -376,7 +365,7 @@
       review: data=>request(`${base}/matches`,"POST",{event,...data}),
       onSaved: out=>{ledger=out.ledger;notifyHistoryChanged();render();},
       openSaved: openSavedReview,
-      openCandidate: (c,kind)=>{openIndividual();selectCandidate(c,kind);},
+      correctOpponent: c=>{openIndividual();selectCandidate(c);},
       openIdentity: number=>{
         openIndividual();$("identitySlot").value=String(number);clearIdentityFields();updateIdentityFields();
         $("identitySection").scrollIntoView({block:"start"});$("identitySlot").focus({preventScroll:true});
@@ -407,7 +396,7 @@
         .filter(s=>mode==="absence" || s.slot!==winner);
       select.disabled=!!candidate && !winner;
       fillSelect(select,select.disabled ? [] : options,
-        mode==="absence" ? "確認待ちの枠を選択" : select.disabled ? "先に勝者を選択" : walkover ? "棄権した選手を選択" : "敗者を選択");
+        mode==="absence" ? "出場枠を選択" : select.disabled ? "先に勝者を選択" : walkover ? "棄権した選手を選択" : "敗者を選択");
       if (candidate && winner && resetCandidateLoser) {
         const other=candidate.slot_a===winner?candidate.slot_b:candidate.slot_a;
         select.value=options.some(s=>s.slot===other)?String(other):"";
@@ -453,15 +442,15 @@
       $("evidence").required=!$("bracketLine").checked;
       $("evidenceLabel").textContent=$("bracketLine").checked ? "確認メモ（任意）" : "確認根拠";
     }
-    function selectCandidate(c,kind) {
+    function selectCandidate(c) {
       setMode("match");candidate=c;
       $("candidateDecision").classList.remove("hidden");$("candidateWinner").required=true;
-      $("selectedCandidate").textContent="確認待ちの組み合わせ： "+[c.slot_a,c.slot_b].map(s=>names(slotByNumber(s))).join(" 対 ");
+      $("selectedCandidate").textContent="元の組み合わせ： "+[c.slot_a,c.slot_b].map(s=>names(slotByNumber(s))).join(" 対 ");
       fillSelect($("candidateWinner"),ledger.slots.filter(s=>s.slot===c.slot_a||s.slot===c.slot_b),"勝者を選択");
       const advanced=c.advanced_slots || [];
       const sourceWinner=c.source_winner_slot;
       const conflict=advanced.length===1 && sourceWinner && sourceWinner!==advanced[0];
-      const walkover=kind==="walkover" || !!c.walkover_winner_slot;
+      const walkover=!!c.walkover_winner_slot;
       $("candidateWinner").value=walkover ? String(c.walkover_winner_slot || "") :
         advanced.length===2 || conflict ? "" : String(advanced[0] || sourceWinner || "");
       $("advancedCandidate").classList.toggle("hidden",!advanced.length && !sourceWinner);
@@ -470,7 +459,7 @@
         : conflict ? "資料メモの勝者と後の回戦の記録が一致しません。原本を確認してください。"
         : advanced.length===1 ? `後の回戦に進出：${names(slotByNumber(advanced[0]))}`
         : sourceWinner ? `資料メモの勝者：${names(slotByNumber(sourceWinner))}` : "";
-      $("kind").value=walkover?"walkover":c.result_kind_pending?"":"played";
+      $("kind").value=walkover?"walkover":"played";
       $("bracketLine").checked=false;
       $("scoreFields").open=false;
       $("winnerSets").value=$("loserSets").value="";
@@ -488,54 +477,14 @@
       const rounds=ledger.round_options || roundPriority;
       $("round").replaceChildren(new Option("選択してください",""), ...[...rounds].reverse().map(r=>new Option(roundLabel(r),r)));
       if (rounds.includes(previousRound)) $("round").value=previousRound;
-      for(const id of ["pendingList","entrySection","identitySection","slotNumberDetails"]) $(id).classList.toggle("hidden",!ledger.has_roster);
+      for(const id of ["entrySection","identitySection","slotNumberDetails"]) $(id).classList.toggle("hidden",!ledger.has_roster);
       $("sEntrants").textContent = ledger.summary.entrants;
       $("sMatches").textContent = ledger.summary.matches;
-      $("sPending").textContent = ledger.summary.pending;
       $("sAbsent").textContent = ledger.summary.absent;
       $("identityRequired").hidden=!(ledger.summary.identity_slots || ledger.summary.identity_matches);
       $("showUnlinked").hidden=!ledger.summary.identity_matches;
-      $("candidateSection").classList.toggle("hidden",!ledger.candidates?.length);
-      const ordered=[...(ledger.candidates || [])].sort((a,b)=>rounds.indexOf(b.round)-rounds.indexOf(a.round)||a.candidate_no-b.candidate_no);
-      const top=ordered.filter(c=>["決勝","準決勝"].includes(roundLabel(c.round)));
-      const earlier=ordered.filter(c=>!top.includes(c));
-      function candidateRow(c) {
-        const row=document.createElement("div");row.className="row";
-        const label=document.createElement("span");label.className="slot";label.textContent=c.candidate_no;
-        const pair=document.createElement("span");pair.className="person";
-        pair.textContent=roundLabel(c.round)+" "+[c.slot_a,c.slot_b].map(n=>names(ledger.slots.find(s=>s.slot===n))).join(" 対 ");
-        const source=document.createElement("small");source.textContent=c.source;pair.append(source);
-        const button=document.createElement("button");button.type="button";
-        button.textContent=c.round==="決勝" || c.round==="準決勝" ? "勝ち上がりを確認" : "判定する";
-        button.onclick=()=>selectCandidate(c);row.append(label,pair,button);return row;
-      }
-      $("candidateList").classList.toggle("hidden",!top.length);
-      $("topCandidatesTitle").classList.toggle("hidden",!top.length);
-      $("candidateList").replaceChildren(...top.map(candidateRow));
-      $("earlierCandidates").classList.toggle("hidden",!earlier.length);
-      if (!top.length) $("earlierCandidates").open=true;
-      $("earlierSummary").textContent=`準々決勝以前（${earlier.length}件）`;
-      $("earlierList").replaceChildren(...earlier.map(candidateRow));
-      $("pendingCount").textContent = ledger.summary.complete ? "全枠確認済み" :
-        `結果の確認待ち ${ledger.summary.pending}枠 / ID未照合 ${ledger.summary.identity_slots}枠`;
       $("issueNotice").classList.toggle("hidden", ledger.issues.length === 0);
       $("issueNotice").textContent = ledger.issues.join(" / ");
-      const list = $("pendingList"); list.replaceChildren();
-      if (!ledger.pending.length) { const p=document.createElement("p"); p.textContent="確認待ちの枠はありません"; p.style.padding="12px"; list.append(p); }
-      for (const s of ledger.pending) {
-        const row=document.createElement("div"); row.className="row";
-        const no=document.createElement("span"); no.className="slot"; no.textContent=s.slot;
-        const person=document.createElement("span"); person.className="person"; person.textContent=names(s);
-        const team=document.createElement("small"); team.textContent=[teams(s),`登録済 ${s.wins}勝`].filter(Boolean).join(" / "); person.append(team);
-        const button=document.createElement("button"); button.type="button"; button.textContent="入力";
-        button.setAttribute("aria-label",names(s)+"の対戦を入力");
-        button.addEventListener("click",()=>{
-          $("entryForm").reset();$("scoreFields").open=false;
-          setMode("match");$("loser").value=String(s.slot);refreshEntry();
-          $("entrySection").scrollIntoView({block:"start"});$("round").focus({preventScroll:true});
-        });
-        row.append(no,person,button); list.append(row);
-      }
       const absent = ledger.slots.filter(s=>s.result==="欠場・取消");
       $("absenceReview").classList.toggle("hidden",absent.length===0);
       const absenceList=$("absenceList"); absenceList.replaceChildren();
@@ -548,7 +497,7 @@
         undo.addEventListener("click",async()=>{
           if(!confirm(`${names(s)} の欠場・取消の判定を戻しますか？`))return;
           undo.disabled=true;
-          try {ledger=await request(`${base}/decisions`,"POST",{event,slot:s.slot,disposition:"",evidence:""});render();message("確認待ちの枠に戻しました","ok");}
+          try {ledger=await request(`${base}/decisions`,"POST",{event,slot:s.slot,disposition:"",evidence:""});render();message("欠場・取消の判定を取り消しました","ok");}
           catch(e){message(e.message,"error");undo.disabled=false;}
         });
         row.append(no,person,undo); absenceList.append(row);
@@ -572,9 +521,9 @@
           const b=document.createElement("button");b.type="button";b.className="danger";b.textContent="取り消す";
           b.addEventListener("click",async()=>{
             const linked=ledger.matches.filter(child=>child.historical_advancement_from===m.id).length;
-            if(!confirm(`${matchNames(m,"winner")} 対 ${matchNames(m,"loser")} を取り消しますか？${linked?`\n一緒に登録した前の回戦${linked}試合も確認待ちに戻ります。`:""}`))return;
+            if(!confirm(`${matchNames(m,"winner")} 対 ${matchNames(m,"loser")} を取り消しますか？${linked?`\n一緒に登録した前の回戦${linked}試合も未登録に戻ります。`:""}`))return;
             b.disabled=true;
-            try {ledger=await request(`${base}/matches/${encodeURIComponent(m.id)}/void`,"POST",{event});notifyHistoryChanged();render();$("historySearch").focus();message("結果を確認待ちに戻しました","ok");}
+            try {ledger=await request(`${base}/matches/${encodeURIComponent(m.id)}/void`,"POST",{event});notifyHistoryChanged();render();$("historySearch").focus();message("結果を未登録に戻しました","ok");}
             catch(e){message(e.message,"error");b.disabled=false;}});
           row.lastChild.append(" ",b);
         }
@@ -731,7 +680,7 @@
         $("savedReviewKind").value=info.walkover?"walkover":"played";
         $("savedReviewKind").required=!key.bulkOnly && !key.matchIdentity;
         $("savedReviewKind").disabled=key.bulkOnly;
-        $("savedReviewRound").textContent=`${recheck?"確認待ち":"登録時"}：${roundLabel(info.round) || "回戦未記録"}${recheck?"":` ／ ${savedGameLabel(info.games,info.walkover)}`}`;
+        $("savedReviewRound").textContent=`${recheck?"再入力":"登録時"}：${roundLabel(info.round) || "回戦未記録"}${recheck?"":` ／ ${savedGameLabel(info.games,info.walkover)}`}`;
         $("savedReviewWon").value=info.games?.[0] ?? "";
         $("savedReviewLost").value=info.games?.[1] ?? "";
         const rounds=info.rounds.includes(info.round) ? info.rounds : [info.round,...info.rounds];
@@ -967,7 +916,7 @@
         ].filter(Boolean).join(" ");
         const holds=$("savedReviewHolds");holds.replaceChildren();
         if(result.holds.length) for (const row of result.holds) {
-          const li=document.createElement("li");li.textContent=`確認待ちへ戻す：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
+          const li=document.createElement("li");li.textContent=`再入力が必要：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
         }
         showCurrentAffiliations($("savedReviewAffiliations"),result.affiliation_conflicts);
         $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;
@@ -987,7 +936,7 @@
         $("batchFilter").focus();
         const registered=out.created_players || [];
         message(out.linked_players ? `この試合の${out.linked_players}人の選手IDを保存しました。勝敗・ゲーム数・公開設定は変更していません。` : registered.length ? `新規登録して試合に紐づけました。 ${registered.map(p=>p.name+"（"+p.number+"）").join("、")}` :
-          out.hold_count ? `保存しました。関連する${out.hold_count}試合を確認待ちに戻しました。` : "変更を保存しました。","ok");
+          out.hold_count ? `保存しました。関連する${out.hold_count}試合は再入力が必要です。` : "変更を保存しました。","ok");
       } catch(e) {
         if(e.code==="historical_identity_candidate")savedReviewReset();
         else updateSavedReviewCommit();

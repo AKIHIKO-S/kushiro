@@ -1149,6 +1149,36 @@ test("氏名の横線やキは棄権として扱い、勝ち上がり線だけ�
   assert.equal(store.addMatchBatch("test-cup",event,{batch,preview:true},"owner").add.length,2);
 });
 
+test("種別の確認と原本メモの訂正を回戦まとめ入力だけで登録できる",()=>{
+  const event="合成の回戦まとめ入力";
+  store.seedRoster("test-cup",event,linkedRoster(event,6),[
+    candidate("1回戦",1,2,"原本p.1。勝者は枠1。不戦勝の可能性。"),
+    candidate("1回戦",3,4,"原本p.1。棄権の取り消し線あり。"),
+    candidate("1回戦",5,6,"原本p.1。勝者枠は5。"),
+  ]);
+  const batch=[
+    {candidate_no:1,winner_slot:1,kind:"played",verified_kind:true},
+    {candidate_no:2,winner_slot:3,kind:"walkover",verified_kind:true},
+    {candidate_no:3,winner_slot:6,kind:"played",verified_kind:true},
+  ];
+  const preview=()=>store.addMatchBatch("test-cup",event,{batch,preview:true},"owner");
+  const first=preview();
+  assert.deepEqual(first.add.map(m=>m.winner_slot),[1]);
+  assert.match(first.hold[0].reason,/棄権・不戦勝の記載/);
+  assert.match(first.hold[1].reason,/勝者が原本/);
+  batch[1].evidence="原本p.1。枠3に取り消し線あり。";
+  assert.match(preview().hold[0].reason,/棄権・不戦勝の記載/);
+  batch[1].evidence="原本p.1。枠4に取り消し線あり。";
+  batch[2].evidence="原本p.1。勝者枠は6。";
+  const checked=preview();
+  assert.deepEqual(checked.add.map(m=>[m.winner_slot,m.kind]),[[1,"played"],[3,"walkover"],[6,"played"]]);
+  assert.deepEqual(checked.hold,[]);
+  assert.equal(store.getLedger("test-cup",event).matches.length,0);
+  const saved=store.addMatchBatch("test-cup",event,{batch,batch_token:checked.batch_token,source_confirmed:true},"owner");
+  assert.equal(saved.added,3);
+  assert.deepEqual(saved.ledger.matches.map(m=>[m.winner_slot,m.is_walkover]).sort((a,b)=>a[0]-b[0]),[[1,0],[3,1],[6,0]]);
+});
+
 test("大会当日の対戦も種別を保留した場合は過去大会の確認待ちに表示する",()=>{
   const event="合成の大会当日記録";
   sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,review_state,review_note,winner_name,loser_name)

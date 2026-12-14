@@ -37,7 +37,7 @@ test("保存済みの下書きを開くとスーパーシード戦が次の対�
     if(!nodes.has(id))nodes.set(id,createNode());
     return nodes.get(id);
   };
-  Object.assign($("batchFilter"),{value:"all",options:Array.from({length:5},()=>({}))});
+  Object.assign($("batchFilter"),{value:"all",options:Array.from({length:4},()=>({}))});
   $("batchQuick").parentElement=createNode();
   const browser={
     document:{createElement:createNode},
@@ -54,6 +54,7 @@ test("保存済みの下書きを開くとスーパーシード戦が次の対�
     candidates,matches:[],issues:[],summary:{identity_slots:0},has_roster:true,
   });
   const row=$("batchRows").children[0];
-  assert.equal(row.children[2].children[0].textContent,"スーパーシード戦の対戦 3に進出候補");
+  const footer=row.children.find(node=>node.className==="hb-rowfoot");
+  assert.equal(footer.children[0].textContent,"スーパーシード戦の対戦 3に進出候補");
   assert.deepEqual($("batchRounds").children.map(tab=>tab.textContent),["1回戦","スーパーシード戦","4回戦"]);
 });

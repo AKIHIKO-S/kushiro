@@ -1234,19 +1234,27 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
           continue;
         }
         const hinted=candidates.get(n);
-        if (hinted.result_kind_pending || (kind==="walkover" ? hinted.walkover_winner_slot!==winner.slot : !!hinted.walkover_winner_slot)) {
-          hold("原本で試合の種別を確認し、個別入力してください");continue;
+        const note=typeof input.evidence==="string" ? input.evidence.trim().slice(0,400) : "";
+        const hasEvidence=!!note && !UNCERTAIN_RESULT.test(note);
+        if (kind==="walkover" && hinted.walkover_winner_slot!==winner.slot && !supportsWalkover(note,winner.slot,loser.slot)) {
+          hold("試合の種別を確認し、原本の棄権・不戦勝の記載を入力してください");continue;
         }
-        if (hinted.advanced_slots.length>1 || (hinted.source_winner_slot && hinted.source_winner_slot!==winner.slot)) {
-          hold("勝者が原本メモや後の回戦と一致しません。原本を確認し、個別入力してください");continue;
+        const playedNeedsEvidence=hinted.walkover_winner_slot ||
+          (hinted.result_kind_pending && (hinted.walkover_note || input.verified_kind!==true));
+        if (kind==="played" && playedNeedsEvidence && !hasEvidence) {
+          hold("試合の種別を確認し、通常試合と判断した原本の記載を入力してください");continue;
+        }
+        if ((hinted.advanced_slots.length>1 || (hinted.source_winner_slot && hinted.source_winner_slot!==winner.slot)) && !hasEvidence) {
+          hold("勝者が原本メモや後の回戦と一致しません。確認した原本の記載を入力してください");continue;
         }
         const problem=checkMatch(projected,winner,loser,c.round,kind);
         if(problem) { hold(problem);continue; }
         const scores=kind==="played"?priorResult(resultEvidence(c.source),winner.slot)?.sets:null;
-        const evidence=(`原本を運営が確認し、回戦まとめ入力で${kind==="played"?"勝敗":"不戦勝"}を確定。 `+c.source).slice(0,400);
+        const evidence=(`原本を運営が確認し、回戦まとめ入力で${kind==="played"?"勝敗":"不戦勝"}を確定。 `+
+          [note,c.source].filter(Boolean).join(" ／ ")).slice(0,400);
         const spec={round:c.round,winner,loser,kind,winnerSets:scores?.[0]??null,loserSets:scores?.[1]??null,evidence};
         plan.push(spec);
-        summary.add.push(row);
+        summary.add.push(note ? {...row,evidence:note} : row);
         projected.matches.push(projectedMatch(spec));
       }
       const token=crypto.createHash("sha256").update(JSON.stringify([tid,event,summary,plan.map(anchorSignature)])).digest("hex");
