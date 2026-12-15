@@ -232,6 +232,17 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   assert.equal(download.suggestedFilename(), player.name + " 個人明細.pdf");
   await dlg.locator("[data-close]").click();
   await box.locator('.actions [data-tab="overview"]').click();
+  const changed=db.createTournament({name:"合成の追加大会",date:"2026-06-20",public_view_enabled:false});
+  assert.ok(!db.historicalReviewStore().seedRoster(changed.id,"女子シングルス",[
+    {slot:1,name:player.name,player_id:player.id,team:"反映後の大会クラブ"},
+    {slot:2,name:other.name,player_id:other.id,team:other.team},
+  ]).error);
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("ktta-player-history");
+    channel.postMessage("changed"); channel.close();
+  });
+  await box.locator(".identity .team").getByText("反映後の大会クラブ",{exact:true}).waitFor();
+  assert.match(await box.locator(".stats-team-history").textContent(), /以前の大会クラブ/u);
   await box.locator(".stats-tournament").first().click();
   await row.waitFor();
   await box.locator('.actions [data-tab="edit"]').click();

@@ -976,13 +976,26 @@
       for (const key of st.cache.keys()) if (key !== id) st.cache.delete(key);
       if (!rec) return;
       try {
-        const matches = await api.get("/api/players/" + id + "/match-records");
-        if (!Array.isArray(matches) || request !== historyRequest || st.cache.get(id) !== rec) return;
-        const rows = matches.map((m, i) => toGame(rec.full.id || id, m, i));
-        if (JSON.stringify(rows) === JSON.stringify(rec.games)) return;
+        const next = await api.get("/api/players/" + id + "/match-records?view=ledger");
+        if (next?.player?.id !== id || !Array.isArray(next.matches) || !Array.isArray(next.tournament_affiliations) ||
+            request !== historyRequest || st.cache.get(id) !== rec) return;
+        const rows = next.matches.map((m, i) => toGame(id, m, i));
+        if (JSON.stringify([rows, next.tournament_affiliations]) === JSON.stringify([rec.games, rec.tournamentAffiliations])) return;
         rec.games = rows;
-        if (st.sel === id && st.pane === "detail" && st.tab !== "edit" && !dialog.open) renderDetail();
-      } catch (_) { /* 最後に読めた戦績を残す */ }
+        rec.tournamentAffiliations = next.tournament_affiliations;
+        for (const target of [rec.full,(A.state.players || []).find(p => p.id === id)].filter(Boolean)) {
+          for (const key of ["display_team","latest_tournament_team_date","latest_tournament_team_conflict"]) {
+            if (Object.hasOwn(next.player,key)) target[key] = next.player[key];
+            else delete target[key];
+          }
+        }
+        indexRoster(); renderRoster(); markCurrent(st.sel);
+        if (st.sel === id && st.pane === "detail" && st.tab !== "edit" && !dialog.open) {
+          const historyOpen = detailEl.querySelector(".stats-team-history")?.open;
+          renderDetail();
+          if (historyOpen) detailEl.querySelector(".stats-team-history")?.setAttribute("open","");
+        }
+      } catch (_) { /* 最後に読めた戦績と所属履歴を残す */ }
     });
 
     // ── 操作 ──
