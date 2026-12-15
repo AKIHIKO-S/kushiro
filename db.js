@@ -13974,25 +13974,26 @@ function saveHistoricalIdentity(tid,event,data,actor) {
         if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
         const manual = historicalUnidentifiedName(slot[nameKey]);
         const entered = data[role+"_profile"];
-        if (manual) {
-          if (typeof entered?.name !== "string" ||
-              (entered.team !== undefined && (typeof entered.team !== "string" || entered.team.length > 80))) {
-            return {error:"原本で確認した氏名と当時の所属を入力してください",role};
+        if (manual || entered !== undefined) {
+          if (typeof entered?.name !== "string") {
+            return {error:"原本で確認した氏名を入力してください",role};
           }
+          if (entered.team !== undefined && (!manual || typeof entered.team !== "string" || entered.team.length > 80))
+            return {error:"当時の所属の入力を確認してください",role};
           if (data.preview !== true && data.attested !== true) return {error:"新規登録する氏名を確認してください",role};
-        } else if (entered !== undefined) {
-          return {error:"原本の氏名がある枠では、入力した氏名で新規登録できません",role};
         }
+        if (role === "partner" && !slot.partner_name) return {error:"相方の出場枠を確認してください",role};
         const review = data[role+"_candidate_review"];
-        if (review && !manual) {
+        const useReview = !!review && !manual && entered === undefined;
+        if (useReview) {
           options ??= historicalSlotRegistrationOptions(slot).registration;
           if (review !== options[role].review) return {
             error:"原本の出場枠または選手候補が変わりました。候補をもう一度確認してください",
             code:"historical_identity_candidate",role,
           };
         }
-        const profile=registration.validate(manual ? entered.name : slot[nameKey],
-          manual ? (entered.team ?? slot[teamKey] ?? "").trim() : slot[teamKey],{candidatesReviewed:!!review && !manual});
+        const profile=registration.validate(entered?.name ?? slot[nameKey],
+          manual ? (entered.team ?? slot[teamKey] ?? "").trim() : slot[teamKey],{candidatesReviewed:useReview});
         if (profile.error) return {...profile,role};
         if (names.has(profile.key)) return {error:"同じ氏名を複数の位置に新規登録できません"};
         if (manual && profile.team) verifiedTeams[role]=profile.team;

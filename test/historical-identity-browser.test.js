@@ -84,7 +84,7 @@ test("照合済み枠と登録済み試合のIDを氏名検索で訂正し、確
   }
 });
 
-test("原本の氏名が不明な場合も、各選手の検索結果からIDを選べる", {
+test("原本の氏名が不明な枠も検索でき、原本の誤字を直して新規登録を確認できる", {
   skip: !playwrightPath && "KTTA_PLAYWRIGHT_MODULE に Playwright のパスを指定すると実行します",
   timeout: 30000,
 }, async t=>{
@@ -95,9 +95,12 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
   page.setDefaultTimeout(4500);
   const event="男子ダブルス", tournament={id:"test-cup",name:"合成大会"};
   const slots=[{slot:1,name:"氏名要確認",partner_name:"相方要確認",identity_pending:true},
-    {slot:2,name:"氏名不明",team:"架空北",partner_name:"相方要確認",identity_pending:true}];
-  const roster={tournament,event,has_roster:true,slots,candidates:[],pending:slots,matches:[],issues:[],
-    summary:{entrants:2,matches:0,pending:2,absent:0,identity_slots:2}};
+    {slot:2,name:"氏名不明",team:"架空北",partner_name:"相方要確認",identity_pending:true},
+    {slot:3,name:"合成 甲介",team:"架空南",partner_name:"例示 乙樹",partner_team:"架空西",identity_pending:true}];
+  const match={id:"saved-source",round:"決勝",winner_name:slots[2].name,loser_name:"例示 対戦",
+    winner_sets:3,loser_sets:1,identity_editable:true,identity_pending:true};
+  const roster={tournament,event,has_roster:true,slots,candidates:[],pending:slots,matches:[match],issues:[],
+    summary:{entrants:3,matches:1,pending:3,absent:0,identity_slots:3}};
   const first={number:"012345",name:"森 架空",furigana:"もり かくう",team:"架空北"};
   const second={number:"987654",name:"森 架空",furigana:"もり かくう",team:"架空南"};
   const partner={number:"666666",name:"泉 例示",furigana:"いずみ れいじ",team:"架空東"};
@@ -113,12 +116,26 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
     const send=json=>route.fulfill({json});
     if(url.pathname===base) return send(url.searchParams.has("event")?roster:{tournament,events:[event]});
     if(url.pathname===base+"/identity") {
-      saves.push(req.postDataJSON());
-      return send({first,partner,matches:0});
+      const data=req.postDataJSON();saves.push(data);
+      if(data.first_profile?.name===first.name)return route.fulfill({status:400,json:{
+        error:"既存の選手候補が見つかりました",code:"historical_identity_candidate",role:"first",
+      }});
+      return send(data.slot===3?{first:{name:data.first_profile.name,team:"架空南"},partner:{name:data.partner_profile.name,team:"架空西"},matches:0}
+        :{first,partner,matches:0});
+    }
+    if(url.pathname===base+"/matches/"+match.id+"/review") {
+      const side={name:slots[2].name,team:slots[2].team,number:"",candidates:[],can_create:true};
+      const opponent={...second,candidates:[],can_create:false};
+      if(req.method()==="GET")return send({id:match.id,round:"決勝",rounds:["決勝"],games:[3,1],slots:[],
+        current_slots:{winner:null,loser:null},sides:{winner:[side],loser:[opponent]}});
+      const data=req.postDataJSON();saves.push(data);
+      const record=winner=>({round:"決勝",games:[3,1],winner:{slot:null,players:[winner]},loser:{slot:null,players:[opponent]}});
+      return send({before:record(side),after:record({...side,new_profile:{name:data.sides.winner[0].new_name,team:side.team}}),
+        holds:[],token:"new-player-preview"});
     }
     if(url.pathname===base+"/identity-candidates") {
       if(req.method()==="GET")return send({first:url.searchParams.get("slot")==="1"?[{...first,preferred:true}]:[],partner:[],first_number:"",partner_number:"",
-        registration:{first:{allowed:true,manual_name:true},partner:{allowed:true,manual_name:true}}});
+        registration:{first:{allowed:true,manual_name:url.searchParams.get("slot")!=="3"},partner:{allowed:true,manual_name:url.searchParams.get("slot")!=="3"}}});
       const data=req.postDataJSON();
       lookupCalls.push(data);
       if(data.query==="遅")await slow;
@@ -188,5 +205,42 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
   await slot.selectOption("1");
   assert.equal(await manualName.isVisible(),false);
   assert.equal(await manualName.inputValue(),"");
+
+  await page.selectOption("#batchFilter","slots");
+  await page.locator('#batchRows [data-slot="3"] button').click();
+  await page.getByLabel("選手を新規登録する",{exact:true}).check();
+  await page.getByLabel("相方を新規登録する",{exact:true}).check();
+  const mateName=page.getByLabel("原本で確認した相方の氏名",{exact:true});
+  assert.equal(await manualName.inputValue(),slots[2].name);
+  assert.equal(await mateName.inputValue(),slots[2].partner_name);
+  assert.equal(await page.locator("#firstNewTeam").isVisible(),false);
+  await manualName.fill("合成 甲助");
+  await mateName.fill("例示 乙紀");
+  const confirmation=page.waitForEvent("dialog").then(async d=>{const detail=d.message();await d.dismiss();return detail;});
+  await page.locator("#identitySubmit").click();
+  assert.match(await confirmation,/合成 甲介.*合成 甲助.*例示 乙紀/s);
+  assert.deepEqual([saves[2].first_profile,saves[2].partner_profile],[{name:"合成 甲助"},{name:"例示 乙紀"}]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),375);
+  await manualName.fill(first.name);
+  await page.locator("#identitySubmit").click();
+  await page.locator("#identityMessage").getByText("既存の選手候補が見つかりました").waitFor();
+  assert.equal(await search.inputValue(),first.name);
+  await results.selectOption(first.number);
+  assert.equal(await number.inputValue(),first.number);
+  assert.equal(await mateName.inputValue(),"例示 乙紀");
+
+  await page.selectOption("#batchFilter","linkedSaved");
+  await page.locator('[data-saved="saved-source"]').getByRole("button",{name:"選手IDを照合",exact:true}).click();
+  const dialog=page.locator("#savedReview");
+  await dialog.getByRole("checkbox",{name:"選手を新規登録（非公開）",exact:true}).check();
+  const savedName=dialog.getByRole("textbox",{name:"新規登録する選手の氏名",exact:true});
+  assert.equal(await savedName.inputValue(),slots[2].name);
+  await savedName.fill("合成 甲助");
+  await page.locator("#savedReviewPreview").click();
+  await page.locator("#savedReviewPlan").getByText(/合成 甲助.*非公開で新規登録/).waitFor();
+  assert.equal(saves[4].sides.winner[0].new_name,"合成 甲助");
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await page.setViewportSize({width:1440,height:900});
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   assert.deepEqual(errors,[]);
 });

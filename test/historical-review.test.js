@@ -547,20 +547,27 @@ test("登録済み試合の未照合選手を非公開で新規登録し、同�
   const t=db.createTournament({name:"新規選手の照合検証"});
   const event="男子ダブルス";
   const names=["水原 健介","古沢 啓人","久保田 誠","沢口 理久"];
+  const printedName="水原 健助";
   const [a,b]=names.slice(2).map(name=>db.createPlayer({name,team:"試験所属"}));
   sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
     winner_team,loser_team,historical_winner_partner_name,historical_loser_partner_name,winner_sets,loser_sets)
     VALUES('new-pair',?,?,'決勝',7,'completed','historical_pdf',?,?,'架空西 / 架空東','試験所属',?,?,3,1)`)
-    .run(t.id,event,names[0],names[2],names[1],names[3]);
+    .run(t.id,event,printedName,names[2],names[1],names[3]);
   const save=data=>db.saveHistoricalMatchReview(t.id,event,"new-pair",data,"owner");
-  const data={winner_side:"winner",sides:{winner:[{create:true,new_team:"架空西"},{create:true,new_team:"架空東"}],
+  const data={winner_side:"winner",sides:{winner:[{create:true,new_team:"架空西",new_name:names[0]},{create:true,new_team:"架空東"}],
     loser:[{number:a.player_no},{number:b.player_no}]}};
   assert.match(save({...data,sides:{...data.sides,winner:[{create:true}]},preview:true}).error,/当時の所属/);
   assert.match(save({...data,token:"stale",attested:true}).error,/確認/);
   const preview=save({...data,preview:true});
+  assert.equal(preview.winner_players[0].new_profile.name,names[0]);
   assert.equal(preview.winner_players[0].new_profile.team,"架空西");
   assert.deepEqual(preview.games,[3,1]);
   assert.equal(db.getPlayers({search:names[0]}).length,0);
+  const changeName=(name)=>({...data,sides:{...data.sides,winner:[{...data.sides.winner[0],new_name:name},data.sides.winner[1]]}});
+  assert.match(save({...changeName("水原 健二"),token:preview.token,attested:true}).error,/確認をやり直/);
+  const duplicate=save({...changeName(a.name),preview:true});
+  assert.equal(duplicate.code,"historical_identity_candidate");
+  assert.equal(duplicate.side,"winner");
   const saved=save({...data,token:preview.token,attested:true});
   assert.equal(saved.created_players.length,2);
   assert.equal(saved.ledger.matches.length,1);
@@ -570,6 +577,7 @@ test("登録済み試合の未照合選手を非公開で新規登録し、同�
     if(index<2)assert.equal(p.historical_roster_private,1);
   }
   const match=saved.ledger.matches[0];
+  assert.equal(match.winner_name,printedName);
   assert.equal(match.winner_team,"架空西 / 架空東");
   assert.equal(match.winner_sets,3);
   assert.equal(db.getEntrants(t.id).length,0);
@@ -907,7 +915,7 @@ test("氏名不明の出場枠に氏名を入力し、原本を変えずペア�
   const before=db.getPlayers().length;
   assert.match(save({slot:1,create_first:true,preview:true}).error,/原本で確認した氏名/);
   assert.match(save({...input,first_profile:{name:"氏名要確認"},preview:true}).error,/正式な氏名/);
-  assert.match(save({...input,slot:2,preview:true}).error,/原本の氏名がある枠/);
+  assert.match(save({...input,slot:2,preview:true}).error,/当時の所属の入力/);
   assert.match(save(input).error,/新規登録する氏名を確認/);
   const duplicate=save({...input,first_profile:{name:existing.name},first_candidate_review:"無効",preview:true});
   assert.equal(duplicate.code,"historical_identity_candidate");
@@ -930,6 +938,38 @@ test("氏名不明の出場枠に氏名を入力し、原本を変えずペア�
     assert.deepEqual(db.getTournamentAffiliations(id,player.team).tournament_affiliations.map(a=>[a.date,a.team]),
       [["2025-04-14",profile.team]]);
   }
+});
+
+test("氏名記載のあるダブルスの出場枠も各自の漢字を訂正して新規登録できる", () => {
+  const t=db.createTournament({name:"漢字の訂正検証"}), event="男子ダブルス";
+  const original={name:"例示 霧生",partner_name:"架空 柊紀",team:"試験北",partner_team:"試験南"};
+  const seeded=store.seedRoster(t.id,event,[{slot:1,...original},{slot:2,name:"仮名 東海",team:"",partner_name:"検証 南町"}]);
+  assert.ok(!seeded.error,seeded.error);
+  const data={slot:1,create_first:true,create_partner:true,first_profile:{name:"例示 桐生"},partner_profile:{name:"架空 柊希"}};
+  const save=options=>db.saveHistoricalIdentity(t.id,event,{...data,...options},"owner");
+  const duplicate=db.createPlayer({name:"合成 既登録",team:"試験北"});
+  const before=db.getPlayers().length;
+  assert.equal(save({preview:true,first_profile:{name:duplicate.name},first_candidate_review:"古い候補"}).code,
+    "historical_identity_candidate");
+  assert.match(save({preview:true,first_profile:{name:""}}).error,/正式な氏名/);
+  assert.match(save({}).error,/新規登録する氏名を確認/);
+  const preview=save({preview:true});
+  assert.deepEqual([preview.first,preview.partner],[
+    {name:data.first_profile.name,team:original.team},{name:data.partner_profile.name,team:original.partner_team},
+  ]);
+  assert.equal(db.getPlayers().length,before);
+  const result=save({attested:true});
+  assert.ok(!result.error,result.error);
+  const [slot]=result.slots;
+  for (const field of Object.keys(original))assert.equal(slot[field],original[field]);
+  assert.deepEqual([slot.player_id,slot.partner_player_id].map(id=>{
+    const person=db.getPlayer(id);
+    assert.equal(person.historical_roster_private,1);
+    return person.name;
+  }),[data.first_profile.name,data.partner_profile.name]);
+  assert.match(slot.display_name,/例示 桐生.*架空 柊希/);
+  assert.equal(db.getPlayers().length,before+2);
+  assert.match(save({attested:true}).error,/既存の選手ID/);
 });
 
 test("欠場判断は根拠必須で試合数に含まれず、解除できる", () => {

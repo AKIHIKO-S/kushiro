@@ -911,9 +911,12 @@
               this.review=person.candidate_review || "";
               createField.hidden=key.matchIdentity || !person.can_create;
               createLabel.textContent=this.review
-                ? "候補を確認し、別人として新規登録（非公開）" : "原本の氏名・所属で新規登録（非公開）";
+                ? "候補を確認し、別人として新規登録（非公開）" : "選手を新規登録（非公開）";
             }};
             registration.update(p);
+            const newName=Object.assign(node("input"),{value:p.name,maxLength:24,autocomplete:"off"});
+            const newNameField=field(index?"新規登録する相方の氏名":"新規登録する選手の氏名",newName);
+            const editedName=()=>create.checked && newName.value.trim()!==p.name;
             const registerTeam=node("select"), sourceTeams=[...new Set(p.team.split(" / ").map(v=>v.trim()).filter(Boolean))];
             const teamPick=field("登録する選手の当時の所属",registerTeam);teamPick.hidden=true;
             registerTeam.append(new Option("所属を選ぶ",""));
@@ -958,29 +961,35 @@
               search.disabled=number.readOnly;searchField.hidden=search.disabled;
               if(search.disabled){clearTimeout(searchTimer);searchVersion++;search.value="";searchStatus.textContent="";}
               change.disabled=create.checked;create.disabled=change.checked;
+              newNameField.hidden=!create.checked;newName.required=create.checked;newName.disabled=!create.checked;
               teamPick.hidden=!create.checked || sourceTeams.length<2;registerTeam.required=!teamPick.hidden;
             };
             allow();
             choose.onchange=()=>{clearSuggestion();number.value=choose.value;};
             change.onchange=()=>{if(!change.checked)number.value=p.number;choose.value="";allow();};
-            create.onchange=()=>{if(create.checked){clearSuggestion();number.value="";choose.value="";}allow();};
+            create.onchange=()=>{
+              if(create.checked){clearSuggestion();number.value="";choose.value="";}
+              allow();
+              if(create.checked)newName.focus();
+            };
             for(const el of [choose,create,change])el.addEventListener("change",compare);
             number.addEventListener("input",compare);
             compare();
-            controls.append(name,guide,linkedPerson,changeField,searchField,searchStatus,selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,teamPick,teamField);
+            controls.append(name,guide,linkedPerson,changeField,searchField,searchStatus,selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,newNameField,teamPick,teamField);
             if (p.bulk) {
               const bulk=Object.assign(node("button","大会内の同じ選手に反映"),{type:"button",className:"quiet bulk-action"});
               bulk.setAttribute("aria-label",`${p.name}のIDを大会内の同じ選手に反映`);
               bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
               controls.append(bulk);
             }
-            return {number,originalNumber:p.number,change,team,create,registerTeam,registration,choose,allow};
+            return {number,originalNumber:p.number,change,team,create,newName,editedName,registerTeam,registration,search,lookup,choose,allow};
           });
           slotChoice.onchange=()=>{
             const selected=info.slots.find(s=>String(s.slot)===slotChoice.value);
             controls.hidden=!!selected;
             for(const f of key.fields[side]) {
               f.number.disabled=!!selected;f.registerTeam.disabled=!!selected;
+              f.newName.disabled=!!selected || !f.create.checked;
             }
             const people=(selected?.players || info.sides[side]).map(p=>p.name || "氏名不明").join("・");
             winnerChoice.textContent=`${people}（${selected ? "枠 "+selected.slot : label}）`;
@@ -1003,7 +1012,7 @@
       const list=document.createElement("dl");
       const person=p=>{
         const name=p.name || "氏名不明";
-        if(p.new_profile) return `${name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）`;
+        if(p.new_profile) return `${p.new_profile.name}（${p.new_profile.team || "所属なし"}・非公開で新規登録）`;
         const registered=[p.matched_name && p.matched_name!==name ? `登録名 ${p.matched_name}` : "",
           p.registered_team && p.registered_team!==p.team ? `登録所属 ${p.registered_team}` : ""].filter(Boolean).map(s=>"・"+s).join("");
         return `${name}（${p.team || "所属なし"}・${p.number ? "ID "+p.number : "ID未照合"}${registered}）`;
@@ -1023,10 +1032,17 @@
     async function showSavedReviewError(review,err) {
       if(savedReviewRequest!==review || !$("savedReview").open)return;
       if(err.code==="historical_identity_candidate") {
+        const f=review.fields[err.side]?.[err.index];
+        if(f?.editedName()) {
+          f.create.checked=false;f.allow();
+          f.search.value=f.newName.value.trim();f.lookup();f.search.focus();
+          $("savedReviewStatus").textContent=err.message;
+          return;
+        }
         try {
           const info=await request(review.url+"?"+new URLSearchParams({event}));
           if(savedReviewRequest!==review || !$("savedReview").open)return;
-          const f=review.fields[err.side]?.[err.index], person=info.sides[err.side]?.[err.index];
+          const person=info.sides[err.side]?.[err.index];
           if(f && person) {
             f.create.checked=false;f.registration.update(person);
             fillIdentityChoices(f.choose,person.candidates,"候補から選ぶ");f.allow();
@@ -1086,7 +1102,7 @@
         else data.sides[side]=review.fields[side].map(f=>({
           number:f.change.checked || f.number.value!==f.originalNumber ? f.number.value.trim() : "",
           replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value,
-          candidate_review:f.create.checked ? f.registration.review : ""
+          ...(f.editedName() ? {new_name:f.newName.value.trim()} : {candidate_review:f.create.checked ? f.registration.review : ""})
         }));
       }
       const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;
@@ -1271,10 +1287,13 @@
       $("partnerNumber").disabled=!pair || $("createPartner").checked;
       for(const role of ["first","partner"]) {
         const number=$(role+"Number");
-        const manual=!!slotRegistration[role]?.manual_name && $(role==="first"?"createFirst":"createPartner").checked;
-        $(role+"NewProfile").hidden=!manual;
-        $(role+"NewName").required=manual;
-        $(role+"NewName").disabled=$(role+"NewTeam").disabled=!manual;
+        const creating=$(role==="first"?"createFirst":"createPartner").checked;
+        const manual=creating && !!slotRegistration[role]?.manual_name;
+        $(role+"NewProfile").hidden=!creating;
+        $(role+"NewName").required=creating;
+        $(role+"NewName").disabled=!creating;
+        $(role+"NewTeam").parentElement.classList.toggle("hidden",!manual);
+        $(role+"NewTeam").disabled=!manual;
         const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
         number.readOnly=!!slot?.[role==="first"?"player_id":"partner_player_id"] && !$("replaceIdentity").checked;
         const disable=!$("identitySlot").value || number.disabled || number.readOnly;
@@ -1352,10 +1371,11 @@
         slotRegistration=out.registration;
         for(const [role,create,person] of [["first","createFirst","選手"],["partner","createPartner","相方"]]) {
           const option=slotRegistration[role];
+          if(!keepDraft && !retryRole)$(role+"NewName").value=option.manual_name ? "" : String(role==="first"?slot.name:slot.partner_name || "");
           $(create+"Field").classList.toggle("hidden",!option.allowed);
           $(create+"Label").textContent=option.review
             ? "候補を確認し、別人として"+person+"を新規登録する"
-            : option.manual_name ? person+"の氏名を入力して新規登録する" : "原本の氏名・所属で"+person+"を新規登録する";
+            : option.manual_name ? person+"の氏名を入力して新規登録する" : person+"を新規登録する";
           if(!option.allowed)$(create).checked=false;
         }
         syncIdentityNumbers();
@@ -1433,16 +1453,20 @@
       if(btn.disabled || !slotSelect.value)return;
       btn.disabled=slotSelect.disabled=true;
       const revision=identityRevision;
+      let data;
       try {
-        const data={event,slot:Number(slotSelect.value),number:$("firstNumber").disabled?"":$("firstNumber").value,
+        data={event,slot:Number(slotSelect.value),number:$("firstNumber").disabled?"":$("firstNumber").value,
           partner_number:$("partnerNumber").disabled?"":$("partnerNumber").value,
           create_first:$("createFirst").checked,create_partner:$("createPartner").checked,
           replace_identity:$("replaceIdentity").checked};
+        const slot=ledger.slots.find(s=>s.slot===data.slot);
         for(const role of ["first","partner"]) {
-          if(data["create_"+role] && slotRegistration[role]?.review) data[role+"_candidate_review"]=slotRegistration[role].review;
-          if(data["create_"+role] && slotRegistration[role]?.manual_name) {
-            data[role+"_profile"]={name:$(role+"NewName").value.trim(),team:$(role+"NewTeam").value.trim()};
-          }
+          if(!data["create_"+role])continue;
+          const option=slotRegistration[role];
+          const name=$(role+"NewName").value.trim(), source=role==="first"?slot.name:slot.partner_name;
+          if(option.manual_name || name!==source) data[role+"_profile"]={name,
+            ...(option.manual_name ? {team:$(role+"NewTeam").value.trim()} : {})};
+          else if(option.review)data[role+"_candidate_review"]=option.review;
         }
         const found=identityAffiliationTrial || await request(base+"/identity","POST",{...data,preview:true});
         if(revision!==identityRevision)return;
@@ -1457,7 +1481,6 @@
           data.affiliation_token=found.affiliation_token;
           data.affiliation_choices=currentAffiliationChoices($("identityAffiliations"));
         }
-        const slot=ledger.slots.find(s=>s.slot===data.slot);
         const detail=[found.first,found.partner].map((p,i)=>p&&`${p.name}（${p.team || "所属未登録"}）${(i===0?data.create_first:data.create_partner)?"［新規登録］":""}`).filter(Boolean).join("\n");
         const affiliationUpdates=(found.affiliation_conflicts || [])
           .filter(p=>data.affiliation_choices?.[p.number]==="source")
@@ -1486,7 +1509,7 @@
         }
       } catch(err){
         resetIdentityAffiliations();
-        if(err.code==="historical_identity_candidate" && slotRegistration[err.role]?.manual_name) {
+        if(err.code==="historical_identity_candidate" && data?.[err.role+"_profile"]) {
           const role=err.role;
           $(role==="first"?"createFirst":"createPartner").checked=false;
           syncIdentityNumbers();
