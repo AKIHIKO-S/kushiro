@@ -125,7 +125,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     const folder = process.env.KTTA_SCREENSHOT_DIR;
     if (!folder) return;
     const engine = useWebKit ? "WebKit" : "Chrome";
-    await page.screenshot({ path: path.join(folder, "20261215_"+label+"_"+engine+"_375px.png"), animations: "disabled" });
+    await page.screenshot({ path: path.join(folder, "20261215_"+label+"_"+engine+"_"+page.viewportSize().width+"px.png"), animations: "disabled" });
   }
 
   async function openPage(contextTest) {
@@ -156,7 +156,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     return response.json();
   }
 
-  await t.test("片方の相方を照合して同じ対戦へ戻り、通常試合の3対2を登録する", async subtest => {
+  await t.test("相方を照合し、左0・右3の入力から右側の選手の勝利を登録する", async subtest => {
     const page = await openPage(subtest);
     const [a, b] = pairs;
     const row = page.locator(`#batchRows > li[data-candidate="${candidateNo}"]`);
@@ -204,10 +204,43 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     assert.ok(winnerLabel.includes(b.first.name) && winnerLabel.includes(b.partner.name), winnerLabel);
     await winner.click();
     assert.equal(await winner.getAttribute("aria-pressed"), "true");
-    await row.getByLabel("勝者のゲーム数", { exact: true }).fill("3");
-    await row.getByLabel("敗者のゲーム数", { exact: true }).fill("2");
+    const leftGames = row.getByLabel("枠1（敗者）のゲーム数", { exact: true });
+    const rightGames = row.getByLabel("枠2（勝者）のゲーム数", { exact: true });
+    assert.deepEqual(await row.locator(".hb-game-counts label").allTextContents(),
+      ["枠1（敗者）のゲーム数", "枠2（勝者）のゲーム数"]);
     const checkResult = row.getByRole("button", { name: "登録内容を確認", exact: true });
     const review = page.locator("#batchReview[open]");
+    // 旧画面で勝者0・敗者3と入れた下書きを開き直し、再入力せず訂正できる。
+    await leftGames.fill("3");
+    await rightGames.fill("0");
+    await page.reload();
+    await candidateQueue.click();
+    assert.equal(await leftGames.inputValue(), "3");
+    assert.equal(await rightGames.inputValue(), "0");
+    await checkResult.click();
+    assert.equal(await review.count(), 0);
+    assert.match(await row.locator(".hb-score-warning").innerText(), /勝者に選んだ枠2/u);
+    assert.equal(await rightGames.getAttribute("aria-invalid"), "true");
+    await row.getByRole("button", { name: "左右のゲーム数を入れ替える", exact: true }).click();
+    assert.equal(await leftGames.inputValue(), "0");
+    assert.equal(await rightGames.inputValue(), "3");
+    assert.equal(await winner.getAttribute("aria-pressed"), "true");
+    assert.equal(await rightGames.getAttribute("aria-invalid"), "false");
+    const omitGames = row.getByLabel("原本にゲーム数の記載なし", { exact: true });
+    await omitGames.check();
+    assert.equal(await leftGames.isEnabled(), false);
+    await omitGames.uncheck();
+    await assertMobileWidth(page, "左右のゲーム数入力");
+    await capture(page, "修正後のゲーム数0対3");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const [index, input] of [leftGames, rightGames].entries()) {
+      const lane = await row.locator(".hb-lane").nth(index).boundingBox();
+      const field = await input.boundingBox();
+      assert.ok(lane && field && field.x >= lane.x && field.x + field.width <= lane.x + lane.width);
+    }
+    await capture(page, "修正後のゲーム数0対3");
+    await page.setViewportSize(viewport);
+
     const changeSource = sql.prepare("UPDATE historical_review_slots SET team=? WHERE tournament_id=? AND event=? AND slot=?");
     // 別の画面で出場枠を直した場合は、古い対戦者のまま確認を通さない。
     changeSource.run("合成 変更後の所属", cup.id, event, b.slot);
@@ -222,7 +255,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     const preview = await review.locator("#batchReviewItems").innerText();
     assert.ok(preview.includes(`勝 ${b.first.name}・${b.partner.name}（枠2）`), preview);
     assert.ok(preview.includes(`敗 ${a.first.name}・${a.partner.name}（枠1）`), preview);
-    assert.match(preview, /ゲーム数\s*3\s*[－−–-]\s*2/u);
+    assert.match(preview, /ゲーム数\s*3\s*[－−–-]\s*0/u);
     const commit = review.locator("#batchCommit");
     assert.equal(await commit.isEnabled(), false);
     assert.equal((await readLedger(page)).matches.length, 1);
@@ -236,7 +269,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     const recorded = ledger.matches.find(match => match.winner_slot === b.slot && match.loser_slot === a.slot);
     assert.ok(recorded, "指定した枠の試合が台帳に登録される");
     assert.deepEqual([recorded.winner_id, recorded.loser_id], [b.first.id, a.first.id]);
-    assert.deepEqual([recorded.winner_sets, recorded.loser_sets], [3, 2]);
+    assert.deepEqual([recorded.winner_sets, recorded.loser_sets], [3, 0]);
     assert.equal(Boolean(recorded.is_walkover), false);
     assert.equal(ledger.matches.length, 2);
     assert.equal(ledger.candidates.some(candidate => candidate.candidate_no === candidateNo), false);

@@ -169,11 +169,12 @@
 .hb-match-result .hb-result-error {margin:8px 0}
 .hb-saved-score {font-variant-numeric:tabular-nums;color:#155139}
 .hb-rowfoot .quiet,.hb-match-result .quiet,.hb-match-result .primary {min-height:44px}
-.hb-game-fields {grid-column:1/-1;min-width:0}
+.hb-game-fields {flex-basis:100%;min-width:0}
 .hb-game-counts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .hb-game-counts input {min-height:44px;min-width:0}
 .hb-game-fields .hb-no-games {display:flex;align-items:center;gap:7px;min-height:44px;font-weight:650}
 .hb-game-fields .hb-no-games input {width:18px;height:18px;margin:0}
+.hb-score-warning {flex-basis:100%;margin:0}
 .hb-score-warning:empty {display:none}
 .hb-match-result .hb-match-preview {margin-top:2px;justify-self:start}
 #batchQueue {border:1px solid var(--line);border-top:3px solid var(--ink)}
