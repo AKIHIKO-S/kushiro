@@ -11,6 +11,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
+const { spawn, spawnSync } = require("node:child_process");
 const M = require("../app-mode");
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
@@ -110,23 +111,59 @@ test("公開閲覧の大会申込は受付番号付きフォームだけへ進�
   assert.doesNotMatch(viewer, /EN\.openForm|api\.post\(`\/api\/public\/tournaments\/\$\{t\.id\}\/entry`/);
 });
 
-test("server.js の全 API を分類: 申込集計モードで通る入口は承認済みの一覧と一致する", () => {
-  const src = read("server.js");
+test("Express が登録した API を分類: 申込集計モードで通る入口は承認済みの一覧と一致する", () => {
+  // サーバーには接続せず、空のインメモリDBで登録された経路だけを調べる。
+  const inventory = spawnSync(process.execPath, ["-e", String.raw`
+    const { app } = require("./server");
+    const routes = app._router.stack.map(layer => {
+      if (layer.handle.stack) throw new Error("子ルーターの登録経路も検査対象に加えてください");
+      if (!layer.route) return null;
+      return {
+        paths: [].concat(layer.route.path).map(routePath => ({
+          path: String(routePath), pattern: routePath instanceof RegExp,
+        })),
+        methods: Object.keys(layer.route.methods).filter(method => layer.route.methods[method]),
+      };
+    }).filter(Boolean);
+    require("node:fs").writeFileSync(3, JSON.stringify(routes));
+  `], {
+    cwd: path.join(__dirname, ".."),
+    env: { ...process.env, DB_PATH: ":memory:", KTTA_APP_MODE: "entry" },
+    encoding: "utf8",
+    stdio: ["ignore", "ignore", "pipe", "pipe"],
+    timeout: 30000,
+  });
+  assert.ifError(inventory.error);
+  assert.strictEqual(inventory.status, 0, inventory.stderr);
+
   const found = new Set();
-  const re = /app\.(get|post|put|delete|all)\(\s*"(\/api\/[^"]+)"/g;
-  let m;
-  while ((m = re.exec(src))) {
-    const concrete = m[2].replace(/:[a-zA-Z]+/g, "x1");
-    const method = m[1] === "all" ? "GET" : m[1].toUpperCase();
-    if (M.isApiAllowedInEntryMode(method, concrete)) found.add(m[1].toUpperCase() + " " + m[2]);
+  for (const { paths, methods } of JSON.parse(inventory.output[3])) {
+    for (const { path: routePath, pattern } of paths) {
+      // 既存の .env 拒否経路は API ではない。新しい正規表現の経路は見落とさず個別に確認する。
+      if (pattern) {
+        assert.strictEqual(routePath, String.raw`/^\/(?:\.env(?:\..*)?|[^/]+\.env)$/i`,
+          "正規表現の経路を検査対象に加えるか確認してください");
+        continue;
+      }
+      if (!/^\/api(?:\/|$)/i.test(routePath)) continue;
+      assert.match(routePath, /^\/api(?:\/(?:[a-z0-9._-]+|:[a-z0-9_]+))*$/i,
+        "新しい経路パターンに対応する検査用URLを指定してください");
+      const concrete = routePath.replace(/:[a-z0-9_]+/gi, "x1");
+      for (const registered of methods) {
+        const method = registered.toUpperCase();
+        if (M.isApiAllowedInEntryMode(method, concrete)) found.add(method + " " + routePath);
+      }
+    }
   }
-  const approved = JSON.parse(read("test/fixtures/app-mode-entry-routes.json"));
-  assert.deepStrictEqual([...found].sort(), approved.slice().sort(),
+  const approved = new Set(JSON.parse(read("test/fixtures/app-mode-entry-routes.json")));
+  assert.deepStrictEqual({
+    added: [...found].filter(route => !approved.has(route)).sort(),
+    removed: [...approved].filter(route => !found.has(route)).sort(),
+  }, { added: [], removed: [] },
     "申込集計モードで通る API が変わりました。意図した変更なら test/fixtures/app-mode-entry-routes.json を更新してください");
 });
 
 // ── 実サーバで通す(環境変数を外し、既定と管理画面の切替を確かめる) ──
-const { spawn } = require("child_process");
 const os = require("os");
 test("実サーバ: 既定は申込集計モード。閉じた入口は案内され、申込→修正が通り、オーナーが元に戻せる", async (t) => {
   const PORT = 3977, BASE = `http://127.0.0.1:${PORT}`, ADMIN = "am-admin-test-key", OWNER = "am-owner-test-key";
