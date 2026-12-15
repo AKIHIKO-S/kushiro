@@ -6273,13 +6273,20 @@ app.get("/sw.js", (req, res) => {
 
 for (const dir of ["shared", "admin", "viewer", "ref"]) app.use("/" + dir, publicAssets(dir));
 
-// 運用マニュアル (Markdown)
-for (const docName of ["OPERATIONS.md", "UPDATE_WORKFLOW.md",
-                       "ORACLE_CLOUD_DEPLOY.md", "ORACLE_BEGINNER.md", "CLOUDFLARE_SETUP.md"]) {
+// 閲覧と保存で同じ原本と保存名を使い、閲覧用URLはそのまま残す。
+for (const [docName, title] of Object.entries({
+  "OPERATIONS.md": "運用マニュアル",
+  "UPDATE_WORKFLOW.md": "更新手順",
+  "ORACLE_CLOUD_DEPLOY.md": "Oracle Cloud配備手順",
+  "ORACLE_BEGINNER.md": "Oracle Cloud初心者向け手順",
+  "CLOUDFLARE_SETUP.md": "Cloudflare設定手順",
+})) {
   app.get("/" + docName, (req, res) => {
     const f = path.join(__dirname, docName);
     if (!fs.existsSync(f)) return res.status(404).send("Not Found");
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    const mode = req.query.download === "1" ? "attachment" : "inline";
+    res.setHeader("Content-Disposition", files.disposition(mode, files.file("KTTA Platform_", { name: title }, "md"), docName));
     res.sendFile(f);
   });
 }

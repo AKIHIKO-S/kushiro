@@ -63,9 +63,12 @@
     const mode = { auto: "自動", manual: "手動", prerestore: "復元前" }[m[1]];
     return file("DBバックアップ", { date: jst(time).slice(0, 10) }, "db", stamp(time).slice(9), mode + (m[4] || ""));
   }
-  function attachment(name, ascii) {
+  function disposition(mode, name, ascii) {
     const encoded = encodeURIComponent(name).replace(/[!'()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
-    return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+    return `${mode}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+  }
+  function attachment(name, ascii) {
+    return disposition("attachment", name, ascii);
   }
   function fromResponse(res, fallback) {
     // Blob URL を作るとブラウザに元の Content-Disposition が渡らない。
@@ -79,7 +82,7 @@
     } catch { /* 古い応答の不正なエンコードは、画面の保存名で代替する。 */ }
     return clean(fallback);
   }
-  const names = { title, file, stamp, exportName, snapshot, attachment, fromResponse };
+  const names = { title, file, stamp, exportName, snapshot, disposition, attachment, fromResponse };
   if (typeof module !== "undefined" && module.exports) module.exports = names;
   else root.KTTAFiles = names;
 })(globalThis);

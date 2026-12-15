@@ -363,6 +363,8 @@ Object.assign(A, {
  h("a", { className: "btn btn-sm btn-ghost",
  href: "/OPERATIONS.md", target: "_blank" }, "運用マニュアル"),
  h("a", { className: "btn btn-sm btn-ghost",
+ href: "/OPERATIONS.md?download=1" }, "運用マニュアルを保存（Markdown）"),
+ h("a", { className: "btn btn-sm btn-ghost",
  href: "https://github.com/AKIHIKO-S/kushiro", target: "_blank" }, "GitHub"),
  ),
  ),
