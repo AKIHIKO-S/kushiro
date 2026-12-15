@@ -984,6 +984,36 @@ test("欠場判断は根拠必須で試合数に含まれず、解除できる",
 });
 
 const candidate = (round,slot_a,slot_b,source="原本p.1。原本セット数 3-1。") => ({round,slot_a,slot_b,source});
+
+test("出場枠の選手が変わったら古い画面の勝者や初回ID照合を保存しない",()=>{
+  const event="入替の合成シングルス";
+  const roster=linkedRoster(event,4);
+  const unlinked=roster[2].player_id;
+  roster[2].player_id=null;
+  const view=store.seedRoster("test-cup",event,roster,[candidate("1回戦",1,2)]);
+  const oldBatch=[{candidate_no:1,winner_slot:1,kind:"played",winner_sets:3,loser_sets:1,
+    expected_match:["1回戦",view.slots[0].identity_revision,view.slots[1].identity_revision]}];
+  const identity={slot:3,number:db.getPlayer(unlinked).player_no,expected_slot:view.slots[2].identity_revision};
+  const preview=store.setIdentity("test-cup",event,{...identity,preview:true},"owner");
+  assert.ok(preview.identity_token);
+  const saveIdentity=opts=>store.setIdentity("test-cup",event,
+    {...identity,attested:true,identity_token:preview.identity_token,...opts},"owner");
+  const replace=sql.prepare("UPDATE historical_review_slots SET name=?,team=?,player_id=? WHERE tournament_id='test-cup' AND event=? AND slot=?");
+  sql.transaction(()=>{
+    for(const [index,slot] of [2,1,4,3].entries()) {
+      const person=roster[index];
+      replace.run(person.name,person.team,person.player_id,event,slot);
+    }
+  })();
+  const batch=store.addMatchBatch("test-cup",event,{batch:oldBatch,preview:true},"owner");
+  assert.deepEqual(batch.add,[]);
+  assert.match(batch.hold[0].reason,/対戦者または回戦が変わりました/);
+  assert.equal(store.getLedger("test-cup",event).matches.length,0);
+  assert.match(saveIdentity({}).error,/出場枠の選手が変わりました/);
+  // 旧画面も確認時に発行されたトークンと現在の枠を照合する。
+  assert.match(saveIdentity({slot:4,expected_slot:undefined}).error,/もう一度/);
+  assert.equal(store.getIdentitySlot("test-cup",event,4).player_id,null);
+});
 const matchData = (round,winner_slot,loser_slot,kind="played") => ({round,winner_slot,loser_slot,kind,evidence:"原本p.2を確認"});
 function linkedRoster(event, size, pair=false) {
   return Array.from({length:size},(_,i)=>{
@@ -1148,6 +1178,100 @@ test("回戦まとめ入力は矛盾と未照合を保留し、安全な4人の�
   assert.equal(replay.added,0);
   assert.equal(replay.existing.length,3);
   assert.equal(store.getLedger("test-cup",event).summary.matches,3);
+});
+
+test("回戦まとめ入力で明示したゲーム数と記載なしを保存し、保存済みの値と照合する",()=>{
+  const event="合成の回戦別ゲーム数";
+  store.seedRoster("test-cup",event,linkedRoster(event,8),[1,3,5,7].map(slot=>
+    candidate("1回戦",slot,slot+1,`合成原本。勝者枠は${slot}。原本ゲーム数 3-1。`)));
+  const legacy={candidate_no:1,winner_slot:1,kind:"played"};
+  const batch=[
+    {...legacy,winner_sets:9,loser_sets:0,evidence:"原本の再確認で9対0"},
+    {candidate_no:2,winner_slot:3,kind:"played",winner_sets:null,loser_sets:null,evidence:"原本の再確認でゲーム数の記載なし"},
+    {candidate_no:3,winner_slot:5,kind:"played"},
+  ];
+  const run=(batch,opts)=>store.addMatchBatch("test-cup",event,{batch,...opts},"owner");
+  const preview=batch=>run(batch,{preview:true});
+  const save=(batch,batch_token)=>run(batch,{batch_token,source_confirmed:true});
+  const scores=rows=>rows.map(m=>[m.winner_slot,m.winner_sets,m.loser_sets]);
+  const unchecked=preview([{...batch[0],evidence:""}]);
+  assert.match(unchecked.hold[0].reason,/原本メモのゲーム数/);
+  const planned=preview(batch);
+  assert.deepEqual(scores(planned.add),[[1,9,0],[3,null,null],[5,3,1]]);
+  for (const altered of [[{...batch[0],winner_sets:8},batch[1],batch[2]],
+    [batch[0],{candidate_no:2,winner_slot:3,kind:"played"},batch[2]]]) {
+    assert.match(save(altered,planned.batch_token).error,/確認後/);
+  }
+  assert.equal(store.getLedger("test-cup",event).matches.length,0);
+  const saved=save(batch,planned.batch_token);
+  assert.equal(saved.added,3);
+  assert.deepEqual(scores(saved.ledger.matches),[[1,9,0],[3,0,0],[5,3,1]]);
+  const replay=save(batch,planned.batch_token);
+  assert.equal(replay.added,0);
+  assert.deepEqual(scores(replay.existing),scores(planned.add));
+
+  const different=[{...batch[0],winner_sets:8},{...batch[1],winner_sets:3,loser_sets:1},
+    {...batch[2],winner_sets:null,loser_sets:null}];
+  const conflicts=preview(different);
+  assert.deepEqual(conflicts.existing,[]);
+  assert.equal(conflicts.hold.length,3);
+  assert.ok(conflicts.hold.every(row=>/登録済みのゲーム数/.test(row.reason)));
+  assert.match(save(different,planned.batch_token).error,/確認後/);
+
+  const pending={candidate_no:4,winner_slot:7,kind:"played"};
+  const withLegacy=[legacy,pending];
+  const checked=preview(withLegacy);
+  assert.deepEqual(scores(checked.existing),[[1,9,0]]);
+  sql.prepare("UPDATE matches SET loser_sets=1 WHERE id=?").run(saved.ledger.matches[0].id);
+  assert.match(save(withLegacy,checked.batch_token).error,/確認後/);
+  const mixed=[batch[0],pending];
+  const current=preview(mixed);
+  assert.match(current.hold[0].reason,/登録済みのゲーム数/);
+  const result=save(mixed,current.batch_token);
+  assert.equal(result.added,1);
+  assert.deepEqual(scores(result.ledger.matches),[[1,9,1],[3,0,0],[5,3,1],[7,3,1]]);
+});
+
+test("不正なゲーム数の行だけを保留し、通常試合と記載なしの不戦勝を保存する",()=>{
+  const event="合成のゲーム数検証";
+  const batch=[
+    {winner_sets:3,loser_sets:0},
+    {kind:"walkover",winner_sets:null,loser_sets:null},
+    {winner_sets:3}, {loser_sets:null}, {winner_sets:3,loser_sets:null},
+    {winner_sets:"3",loser_sets:0}, {winner_sets:3,loser_sets:1.5},
+    {winner_sets:10,loser_sets:0}, {winner_sets:3,loser_sets:-1}, {winner_sets:2,loser_sets:2}, {winner_sets:2,loser_sets:3},
+    {kind:"walkover",winner_sets:3,loser_sets:0},
+  ].map((row,i)=>({candidate_no:i+1,winner_slot:i*2+1,kind:"played",...row}));
+  store.seedRoster("test-cup",event,linkedRoster(event,batch.length*2),batch.map(({winner_slot:w,kind})=>
+    candidate("1回戦",w,w+1,kind==="walkover" ? `合成原本。枠${w+1}に取り消し線あり。` : "合成原本。")));
+  const run=options=>store.addMatchBatch("test-cup",event,{batch,...options},"owner");
+  const preview=run({preview:true});
+  assert.deepEqual(preview.add.map(m=>[m.candidate_no,m.winner_sets,m.loser_sets]),[[1,3,0],[2,null,null]]);
+  assert.deepEqual(preview.hold.map(m=>m.candidate_no),batch.slice(2).map(m=>m.candidate_no));
+  assert.match(preview.hold.at(-1).reason,/不戦勝/);
+  const saved=run({source_confirmed:true,batch_token:preview.batch_token});
+  assert.equal(saved.added,2);
+  assert.deepEqual(saved.ledger.matches.map(m=>[m.is_walkover,m.winner_sets,m.loser_sets]),[[0,3,0],[1,0,0]]);
+});
+
+test("台帳の原本ゲーム数は勝者枠とゲーム数の両方が確かな候補だけに付ける",()=>{
+  const event="合成の原本ゲーム数候補";
+  const cases=[
+    ["勝者枠は2。原本ゲーム数 3-0。",[3,0],2],
+    ["原本セット数 3-1。",null,null],
+    ["勝者枠は5。原本セット数 3-1。原本ゲーム数 2-0。",null,null],
+    ["勝者枠は7。原本ゲーム数 3-0。読み違いの可能性あり。",null,null],
+    ["枠10に取り消し線あり。原本ゲーム数 3-0。",null,null],
+    ["勝者枠は11。原本ゲーム数 10-9。",null,null],
+    ["勝者枠は13。ゲーム数の記載なし。",null,null],
+    ["原本ゲーム数 3-2。",[3,2],16],
+    ["勝者枠は18。勝ち上がり線は枠17。原本ゲーム数 3-1。",null,null],
+  ];
+  store.seedRoster("test-cup",event,linkedRoster(event,cases.length*2),cases.map(([source],i)=>
+    candidate("1回戦",i*2+1,i*2+2,`合成原本。${source}`)));
+  assert.ok(store.addMatch("test-cup",event,matchData("2回戦",16,18),"owner").id);
+  const {candidates}=store.getLedger("test-cup",event);
+  assert.deepEqual(candidates.map(c=>[c.source_games,c.source_games_winner_slot]),cases.map(([,games,slot])=>[games,slot]));
 });
 
 test("原本の棄権枠を不戦勝として登録し、欠場記録や通常試合と区別する",()=>{

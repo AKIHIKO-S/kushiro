@@ -117,3 +117,98 @@
   .hb-choice {gap:4px;padding-inline:5px}
   .hb-choice small {font-size:11px}
 }
+
+/* 試合ごとの入力では、出場枠・照合欄・結果を同じ作業欄に並べる。 */
+.hb-workflow {display:flex;border-bottom:1px solid var(--line);background:var(--paper)}
+.hb-workflow button {min-height:44px;padding:7px 16px;border:0;border-bottom:3px solid transparent;background:var(--paper);font-weight:750;color:var(--muted)}
+.hb-workflow button[aria-pressed=true] {border-bottom-color:var(--ink);color:var(--ink)}
+.hb-progress {display:grid;grid-template-columns:minmax(0,1.32fr) repeat(2,minmax(0,1fr));border-bottom:1px solid var(--line);background:var(--paper)}
+.hb-progress-item {display:grid;align-content:start;gap:2px;padding:10px 16px 12px;min-width:0}
+.hb-progress-item + .hb-progress-item {border-left:1px solid var(--line)}
+.hb-progress-item small {font-size:12px;font-weight:700}
+.hb-progress-item[data-type=saved] strong {color:#155139}
+.hb-progress-item[data-type=hold] strong {color:#684600}
+.hb-progress-item[data-type=ready] strong {color:var(--blue)}
+.hb-progress-value {display:flex;gap:4px;align-items:baseline;flex-wrap:wrap;line-height:1.15}
+.hb-progress-value strong {font:850 clamp(24px,3vw,35px)/1 "DIN Alternate","Arial Narrow",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.hb-progress-value span {font-size:13px}
+.hb-meter {display:block;width:min(100%,260px);height:5px;margin-top:3px;accent-color:#17634d}
+.hb[data-workflow=focus] .hb-grid {display:block}
+.hb[data-workflow=focus] .hb-views {display:flex}
+.hb[data-workflow=focus] .hb-source {position:static;border-right:0}
+.hb[data-workflow=focus] .hb-grid[data-view=matches] .hb-source,
+.hb[data-workflow=focus] .hb-grid[data-view=source] .hb-matches {display:none}
+#batch[data-workflow=focus] #identityRequired {display:none}
+.hb-focus-grid {min-width:0}
+.hb[data-workflow=focus] .hb-focus-grid:has(#batchQueue:not([hidden])) {display:grid;grid-template-columns:minmax(0,2.05fr) minmax(214px,1fr);gap:16px;padding:13px 14px 16px;align-items:start}
+.hb-work {min-width:0}
+.hb-focused-row {border:1px solid var(--line);border-top:3px solid var(--ink);padding:0;background:var(--paper)}
+.hb-match-head {display:flex;align-items:center;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line)}
+.hb-match-heading,.hb-match-status {display:flex;align-items:baseline;gap:5px 7px;flex-wrap:wrap}
+.hb-match-heading h3 {font-family:"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;font-size:19px;line-height:1.3;margin:0;font-weight:850}
+.hb-match-heading .sub {font-size:13px;font-weight:680}
+.hb-scoreboard {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.hb-lane {min-width:0;padding:11px 12px 13px;overflow-wrap:anywhere}
+.hb-lane + .hb-lane {border-left:1px solid var(--line)}
+.hb-lane[data-chosen=true] {background:#edf4ef}
+.hb-lane-head {display:flex;gap:4px 6px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:4px;font-size:13px}
+.hb-lane-name {font-family:"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;font-size:clamp(17px,2vw,23px);line-height:1.3;font-weight:800}
+.hb-lane-name span {display:block}
+.hb-lane-team {font-size:13px;color:var(--muted);margin:3px 0}
+.hb-lane-id {display:flex;gap:5px;align-items:flex-start;flex-wrap:wrap;margin-top:7px;line-height:1.35}
+.hb-lane-id button {min-height:44px;border-color:#9e7330;background:var(--warn);color:#684600;padding-inline:9px}
+.hb-lane-win {margin-top:7px;min-height:44px;padding-inline:9px}
+.hb-lane-win[aria-pressed=true] {color:#155139;background:#e6f2eb;border-color:#17634d}
+.hb-tag[data-state=hint] {background:var(--pale);color:#194e74}
+.hb-source-memo {background:var(--base);border-top:1px solid var(--line)}
+.hb-source-memo summary {padding:10px 12px;min-height:44px;font-weight:730;cursor:pointer}
+.hb-source-memo p {margin:0;padding:0 12px 12px;overflow-wrap:anywhere}
+.hb-match-result {border-top:1px solid var(--line);padding:10px 12px 12px}
+.hb-match-result h4 {margin:0 0 5px;font-size:16px}
+.hb-match-result .hb-lock-note {margin:0;background:var(--warn);color:#684600;padding:7px 8px}
+.hb-match-result .hb-result-error {margin:8px 0}
+.hb-saved-score {font-variant-numeric:tabular-nums;color:#155139}
+.hb-rowfoot .quiet,.hb-match-result .quiet,.hb-match-result .primary {min-height:44px}
+.hb-game-fields {grid-column:1/-1;min-width:0}
+.hb-game-counts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.hb-game-counts input {min-height:44px;min-width:0}
+.hb-game-fields .hb-no-games {display:flex;align-items:center;gap:7px;min-height:44px;font-weight:650}
+.hb-game-fields .hb-no-games input {width:18px;height:18px;margin:0}
+.hb-score-warning:empty {display:none}
+.hb-match-result .hb-match-preview {margin-top:2px;justify-self:start}
+#batchQueue {border:1px solid var(--line);border-top:3px solid var(--ink)}
+.hb-queue-head {display:flex;justify-content:space-between;align-items:baseline;gap:6px;padding:9px 10px;border-bottom:1px solid var(--line)}
+.hb-queue-head h3 {margin:0;font-size:16px}
+.hb-queue-head span {color:var(--muted);font-size:12px}
+#batchQueueList {list-style:none;padding:0;margin:0;max-height:47dvh;overflow:auto}
+#batchQueueList li + li {border-top:1px solid var(--line)}
+.hb-queue-item {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:5px 8px;min-height:49px;padding:7px 8px;width:100%;text-align:left;border:0;border-radius:0;background:var(--paper);color:var(--ink)}
+.hb-queue-item:hover,.hb-queue-item[aria-current=true] {background:var(--pale)}
+.hb-queue-item[aria-current=true] {box-shadow:inset 0 -2px var(--blue)}
+.hb-queue-no {font:800 20px/1 "DIN Alternate","Arial Narrow",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.hb-queue-detail {display:grid;gap:2px;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+.hb-queue-detail small {color:var(--muted);font-size:11px}
+#batchInlineEditor {min-width:0;margin-top:10px;border:1px solid var(--line);border-top:3px solid var(--ink);background:var(--paper)}
+#batchInlineEditor #identitySection, #batchInlineEditor #savedReview {border:0;position:static;inset:auto;box-shadow:none;width:auto;max-width:none;max-height:none;margin:0;padding:12px;overflow:visible;background:var(--paper)}
+#batchInlineEditor #identitySlotField {display:none}
+#batchInlineEditor .hb-linked-slot-person > :not(.hb-linked-slot) {display:none}
+#singleEntry .hb-linked-slot {display:none}
+#batchInlineEditor #savedReviewPeople {gap:10px}
+#batchInlineEditor #savedReviewPeople fieldset {min-width:0}
+#batchInlineEditor .preview-actions {position:static}
+.hb-linked-role,.hb-linked-slot {color:#155139;font-weight:700}
+.hb-reviewed-match {white-space:pre-line}
+@media(max-width:840px){
+  .hb[data-workflow=focus] .hb-focus-grid:has(#batchQueue:not([hidden])) {grid-template-columns:minmax(0,1fr)}
+  #batchQueueList {max-height:39dvh}
+}
+@media(max-width:480px){
+  .hb-progress-item {padding:9px 6px}
+  .hb-progress-item small,.hb-progress-value span {font-size:11px}
+  .hb[data-workflow=focus] .hb-focus-grid:has(#batchQueue:not([hidden])) {gap:10px;padding:8px}
+  .hb-match-head,.hb-lane,.hb-match-result {padding-inline:9px}
+  .hb-match-heading h3 {font-size:17px}
+  .hb-lane-head strong {white-space:nowrap}
+  .hb-lane-id .hb-tag {font-size:11px}
+  .hb-game-counts input {font-size:16px}
+}

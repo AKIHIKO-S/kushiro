@@ -229,6 +229,7 @@ test("原本の氏名が不明な枠も検索でき、原本の誤字を直し�
   assert.equal(await number.inputValue(),first.number);
   assert.equal(await mateName.inputValue(),"例示 乙紀");
 
+  await page.locator("#batchRoundMode").click();
   await page.selectOption("#batchFilter","linkedSaved");
   await page.locator('[data-saved="saved-source"]').getByRole("button",{name:"選手IDを照合",exact:true}).click();
   const dialog=page.locator("#savedReview");

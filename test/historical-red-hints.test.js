@@ -30,7 +30,7 @@ test("保存済みの下書きを開くとスーパーシード戦が次の対�
     dataset:{}, style:{}, children:[], classList:{toggle(){}},
     append(...children){this.children.push(...children);},
     replaceChildren(...children){this.children=children;},
-    setAttribute(){}, addEventListener(){}, add(){},
+    setAttribute(){}, addEventListener(){}, add(){}, querySelector(){return null;},
   });
   const nodes=new Map();
   const $=id=>{
@@ -40,12 +40,13 @@ test("保存済みの下書きを開くとスーパーシード戦が次の対�
   Object.assign($("batchFilter"),{value:"all",options:Array.from({length:4},()=>({}))});
   $("batchQuick").parentElement=createNode();
   const browser={
-    document:{createElement:createNode},
+    document:{createElement:createNode,createTextNode:textContent=>({textContent})},
     sessionStorage:{getItem:()=>JSON.stringify({draft:[[1,{winner_slot:1,kind:"played"}]]})},
     Option:function(){},
   };
   vm.runInNewContext(fs.readFileSync(require.resolve("../public/admin/historical-batch"),"utf8"),browser);
   const batch=browser.HistoricalBatch.create({$,key:"test"});
+  $("batchRoundMode").onclick();
   const candidates=[["1回戦",1,2],["4回戦",1,3],["スーパーシード戦",1,4]]
     .map(([round,slot_a,slot_b],i)=>({round,slot_a,slot_b,candidate_no:i+1,advanced_slots:[]}));
   batch.setLedger({

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>過去結果の確認・入力 | KTTA</title>
-  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261215r">
+  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261215a-focus">
   <style>
     :root { --ink:#17253a; --muted:#5c6572; --line:#d9e0e6; --blue:#1f5d91; --pale:#ecf3f8; --warn:#fff1ca; --red:#a63e36; --paper:#fff; --base:#f4f6f7; }
     * { box-sizing:border-box; }
@@ -152,8 +152,13 @@
     </section>
     <div id="ledgerContent" class="hidden">
     <div id="issueNotice" class="notice hidden" role="alert"></div>
-    <section id="batch" class="hb" aria-labelledby="batchTitle">
-      <header class="hb-top"><div><h2 id="batchTitle">回戦まとめ入力</h2><p id="batchProgress" class="sub"></p></div><button type="button" class="quiet" id="batchIndividual">個別入力・ID照合</button></header>
+    <section id="batch" class="hb" data-workflow="focus" aria-labelledby="batchTitle">
+      <header class="hb-top"><h2 id="batchTitle">試合の照合と結果入力</h2><button type="button" class="quiet" id="batchIndividual">その他の入力・整備</button></header>
+      <div class="hb-workflow" role="group" aria-label="入力の進め方">
+        <button type="button" aria-pressed="true" id="batchFocusMode">試合ごと</button>
+        <button type="button" aria-pressed="false" id="batchRoundMode">回戦まとめ</button>
+      </div>
+      <div id="batchProgress" class="hb-progress" aria-label="この種目の進み具合"></div>
       <details id="slotNumberDetails">
         <summary>出場枠番号を訂正</summary>
         <form id="slotNumberForm">
@@ -173,8 +178,8 @@
         <button type="button" class="quiet" id="showUnlinked">未照合の試合</button>
         <button type="button" class="quiet" id="showSlots">未照合の出場枠</button>
       </div>
-      <div class="hb-views" role="group" aria-label="回戦まとめ入力の表示">
-        <button type="button" aria-pressed="true" id="batchMatchesView">対戦一覧</button><button type="button" aria-pressed="false" id="batchSourceView">原本</button>
+      <div class="hb-views" role="group" aria-label="対戦と原本の切り替え">
+        <button type="button" aria-pressed="true" id="batchMatchesView">対戦一覧</button><button type="button" aria-pressed="false" id="batchSourceView">原本画像</button>
       </div>
       <div class="hb-grid" id="batchGrid" data-view="matches">
         <div class="hb-source" id="batchSource">
@@ -190,15 +195,25 @@
         </div>
         <div class="hb-matches" id="batchMatches">
           <nav class="hb-rounds" id="batchRounds" aria-label="入力する回戦"></nav>
-          <div class="hb-bar hb-filters"><label>表示<select id="batchFilter">
+          <div class="hb-bar hb-filters"><label><span id="batchFilterLabel">表示</span><select id="batchFilter" aria-labelledby="batchFilterLabel">
             <option value="all">すべて</option><option value="todo">未登録</option><option value="saved">登録済み</option>
             <option value="unlinked">ID未照合</option><option value="blocked">未登録でID不足</option>
             <option value="linkedSaved">登録済みでID不足</option><option value="ready">未登録でID照合済み</option>
             <option value="slots">未照合の出場枠</option>
           </select></label><div class="hb-quick"><button type="button" id="batchQuick" class="quiet">原本メモの候補を下書き</button><button type="button" id="batchImageQuick" class="quiet" hidden>画像候補を下書き</button></div></div>
           <label id="slotFind" hidden>未照合の選手を探す<input type="search" id="slotSearch" placeholder="氏名・所属・枠番号" autocomplete="off"></label>
-          <p id="batchNotice" class="sub" role="status"></p><ol id="batchRows"></ol>
-          <div class="hb-actions"><p id="batchCounts"></p><button class="primary" type="button" id="batchPreview">登録前に確認</button></div>
+          <p id="batchNotice" class="sub" role="status"></p>
+          <div class="hb-focus-grid">
+            <div class="hb-work">
+              <ol id="batchRows"></ol>
+              <div id="batchInlineEditor" hidden></div>
+            </div>
+            <aside id="batchQueue" aria-labelledby="batchQueueTitle" hidden>
+              <div class="hb-queue-head"><h3 id="batchQueueTitle">試合一覧</h3><span id="batchQueueCount"></span></div>
+              <ol id="batchQueueList"></ol>
+            </aside>
+          </div>
+          <div class="hb-actions" id="batchActions"><p id="batchCounts"></p><button class="primary" type="button" id="batchPreview">登録前に確認</button></div>
         </div>
       </div>
     </section>
@@ -238,10 +253,11 @@
     <section id="identitySection" aria-labelledby="identityTitle">
       <div class="identity-heading"><h2 id="identityTitle">選手IDの照合</h2><button type="button" class="quiet" id="backToBatch" hidden>一覧に戻る</button></div>
       <form id="identityForm">
-        <label>原本の出場枠<select id="identitySlot" required></select></label>
+        <label id="identitySlotField">原本の出場枠<select id="identitySlot" required></select></label>
         <label class="create-player" id="replaceIdentityField" hidden><input id="replaceIdentity" type="checkbox">照合済みのIDを訂正</label>
         <div class="two">
           <div class="identity-person">
+            <p id="firstLinkedCaption" class="hb-linked-slot" hidden></p>
             <div id="firstGuide" class="hq-guide" hidden></div>
             <label id="firstSearchField" class="hidden">選手を氏名・ふりがなで検索<input id="firstSearch" type="search" maxlength="60" autocomplete="off"></label>
             <label id="firstResultsField" class="hidden">選手の検索結果<select id="firstResults"></select></label>
@@ -250,6 +266,7 @@
             <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
           </div>
           <div id="partnerField" class="identity-person hidden">
+            <p id="partnerLinkedCaption" class="hb-linked-slot" hidden></p>
             <div id="partnerGuide" class="hq-guide" hidden></div>
             <label id="partnerSearchField" class="hidden">相方を氏名・ふりがなで検索<input id="partnerSearch" type="search" maxlength="60" autocomplete="off"></label>
             <label id="partnerResultsField" class="hidden">相方の検索結果<select id="partnerResults"></select></label>
@@ -324,14 +341,14 @@
     <ul id="bulkIdentityEvents" aria-label="種目ごとの反映対象"></ul>
     <p id="bulkIdentityHold" class="sub" hidden>所属や登録先が異なる枠、対戦者を区別できない試合は変更しません。</p>
     <form method="dialog" class="preview-actions">
-      <button class="quiet" autofocus>戻る</button>
+      <button class="quiet" id="bulkIdentityBack" autofocus>戻る</button>
       <button class="primary" type="button" id="bulkIdentityCommit" disabled>まとめて照合する</button>
     </form>
   </dialog>
   <dialog class="save-preview" id="batchReview" aria-labelledby="batchReviewTitle">
     <h2 id="batchReviewTitle">登録内容の確認</h2>
     <div id="batchReviewItems"></div>
-    <label id="batchAttestField" class="create-player"><input type="checkbox" id="batchAttest">原本で、保存する試合の実施区分・勝者・対戦相手を確認した</label>
+    <label id="batchAttestField" class="create-player"><input type="checkbox" id="batchAttest">原本で対戦相手・勝敗・試合の種別・ゲーム数を確認した</label>
     <p id="batchWalkoverHint" class="sub" hidden>原本の取り消し線と、不戦勝・棄権の選手を確認してください。</p>
     <p id="batchSaveMessage" role="alert"></p>
     <form method="dialog" class="preview-actions"><button class="quiet" autofocus>入力に戻る</button><button class="primary" type="button" id="batchCommit">この内容で保存</button></form>
@@ -366,7 +383,7 @@
       <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261215q"></script>
+  <script src="/admin/historical-batch.js?v=20261215a-focus"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -408,12 +425,46 @@
     $("batchIndividual").setAttribute("aria-controls","singleEntry");
     $("batchIndividual").setAttribute("aria-expanded","false");
     $("batchIndividual").onclick=()=>{
+      if(!leaveForNavigation())return;
       openIndividual();
       const heading=ledger.has_roster ? $("entryTitle") : $("historyTitle");
       heading.tabIndex=-1;
       heading.focus();
     };
     let returnRow;
+    const inlineHome=new Map();
+    for(const id of ["identitySection","savedReview"]) {
+      const placeholder=document.createComment("過去結果の編集欄の元の位置");
+      $(id).before(placeholder);inlineHome.set(id,placeholder);
+    }
+    let inlineEditor="", savedIdentitySaving=false, bulkIdentitySaving=false;
+    const identityBusy=()=>$("identitySlot").disabled || savedIdentitySaving || bulkIdentitySaving;
+    function leaveInline() {
+      if(!inlineEditor)return false;
+      const id=inlineEditor, editor=$(id);
+      inlineEditor="";
+      if(id==="savedReview" && editor.open)editor.close();
+      if(id==="identitySection") {
+        lookupVersion++;
+        resetIdentityAffiliations();
+        $("identityTitle").textContent="選手IDの照合";
+        $("backToBatch").textContent="一覧に戻る";
+        $("backToBatch").hidden=true;
+      }
+      inlineHome.get(id).after(editor);
+      $("batchInlineEditor").hidden=true;
+      return true;
+    }
+    function leaveForNavigation() {
+      if(identityBusy())return false;
+      leaveInline();
+      return true;
+    }
+    function placeInline(id) {
+      inlineEditor=id;
+      $("batchInlineEditor").append($(id));
+      $("batchInlineEditor").hidden=false;
+    }
     function rememberRow(trigger) {
       const row=trigger?.closest("#batchRows > li");
       if(!row)return null;
@@ -436,6 +487,12 @@
       return true;
     }
     $("backToBatch").onclick=()=>{
+      if(inlineEditor==="identitySection") {
+        if(!leaveForNavigation())return;
+        const focus=returnRow?.key;
+        returnRow=null;batchView.focusActive(focus);
+        return;
+      }
       restoreRow(returnRow);
       returnRow=null;
       $("backToBatch").hidden=true;
@@ -445,14 +502,28 @@
       key:JSON.stringify([tid,event]),
       review: data=>request(`${base}/matches`,"POST",{event,...data}),
       onSaved: out=>{ledger=out.ledger;notifyHistoryChanged();render();},
+      beforeNavigation:leaveForNavigation,
       openSaved: openSavedReview,
       openBracketReview,
       correctOpponent: c=>{openIndividual();selectCandidate(c);},
       openIdentity: (number,trigger)=>{
+        if(!leaveForNavigation())return;
         returnToEntry=false;
         returnRow=rememberRow(trigger);
         $("backToBatch").hidden=!returnRow;
-        openIndividual();$("identitySlot").value=String(number);clearIdentityFields();updateIdentityFields();
+        $("identitySlot").value=String(number);clearIdentityFields();
+        if(batchView.focusMode() && returnRow) {
+          placeInline("identitySection");
+          $("identityTitle").textContent="枠"+number+"の選手ID照合";
+          $("backToBatch").textContent="照合欄を閉じる";
+          $("replaceIdentity").checked=false;
+          updateIdentityFields();
+          $("identityTitle").tabIndex=-1;
+          $("identityTitle").focus({preventScroll:true});
+          $("identityTitle").scrollIntoView({block:"nearest"});
+          return;
+        }
+        openIndividual();updateIdentityFields();
         $("identitySection").scrollIntoView({block:"start"});$("identitySlot").focus({preventScroll:true});
       },
     });
@@ -691,6 +762,7 @@
     const savedSide = ["winner","loser"];
     let bulkPreview=null, bulkVersion=0;
     async function openBulkIdentity(url,data,input,trigger,replaceOrCreate=false) {
+      if(identityBusy())return;
       const number=input.value.trim();
       if (!/^[0-9]{6}$/.test(number) || replaceOrCreate) {
         if (trigger.closest("#savedReview")) $("savedReviewStatus").textContent="一括照合する選手の6桁のIDを指定してください。訂正・新規登録は先に個別に保存してください。";
@@ -728,16 +800,21 @@
     }
     $("bulkIdentityCommit").onclick=async()=>{
       const preview=bulkPreview;
-      if(!preview)return;
+      if(!preview || identityBusy())return;
       const dialog=$("bulkIdentityDialog"), button=$("bulkIdentityCommit");
-      button.disabled=true;
+      button.disabled=$("bulkIdentityBack").disabled=true;
+      bulkIdentitySaving=true;
       $("bulkIdentityStatus").textContent="照合結果を保存しています。";
       try {
         const result=await request(preview.url,"POST",{...preview.data,token:preview.result.token,attested:true});
         ledger=result.ledger;notifyHistoryChanged();
         if(dialog.open)dialog.close();
+        const returnedInline=leaveInline();
         if($("savedReview").open)$("savedReview").close();
         const feedback=`${result.person.name}のIDを試合 ${result.matches}件・出場枠 ${result.slots}件に反映しました。`;
+        if(returnedInline) {
+          returnRow=null;render();batchView.notice(feedback);batchView.focusActive();return;
+        }
         if(returnRow) {
           render();
           const restored=restoreRow(returnRow,feedback);
@@ -758,8 +835,9 @@
         window.scrollTo({left:x,top:anchor ? window.scrollY+anchor.getBoundingClientRect().top-top : y,behavior:"instant"});
       } catch(err){
         if(dialog.open && bulkPreview===preview)$("bulkIdentityStatus").textContent=err.message;
-      }
+      } finally {bulkIdentitySaving=false;$("bulkIdentityBack").disabled=false;}
     };
+    $("bulkIdentityDialog").addEventListener("cancel",e=>{if(bulkIdentitySaving)e.preventDefault();});
     function fillIdentityChoices(select,rows,caption) {
       select.people=rows;
       select.replaceChildren(new Option(caption,""));
@@ -818,11 +896,15 @@
       $("savedReviewAttest").checked=false;$("savedReviewStatus").textContent="";
     }
     async function openSavedReview(m, targetSide, identityOnly=false,trigger) {
+      if(!leaveForNavigation())return;
       returnRow=rememberRow(trigger);
       const dialog=$("savedReview");
+      const inline=batchView.focusMode() && !!returnRow;
       const url=`${base}/matches/${encodeURIComponent(m.id)}/review`;
-      const key=savedReviewRequest={url,fields:{},slots:{},revision:0};
+      const key=savedReviewRequest={url,fields:{},slots:{},revision:0,
+        idOnly:inline && identityOnly,fillMissing:inline && identityOnly && m.identity_pending===true};
       savedReviewReset();
+      $("savedReviewTitle").textContent=key.idOnly?"登録済み試合の選手ID照合":"登録済み試合の照合・訂正";
       $("savedReviewRound").textContent=roundLabel(m.round);
       const history=window.KTTARecordHistory?.create("match",m.id);
       $("savedReviewHistory").replaceChildren(...(history ? [history] : []));
@@ -836,7 +918,10 @@
         $(id).value="";$(id).disabled=true;
       }
       $("savedReviewPreview").disabled=true;
-      if (!dialog.open) dialog.showModal();
+      if(inline) {
+        placeInline("savedReview");
+        dialog.show();
+      } else if(!dialog.open)dialog.showModal();
       $("savedReviewStatus").textContent="読み込んでいます。";
       const node=(tag,label)=>Object.assign(document.createElement(tag),{textContent:label || ""});
       const field=(label,input)=>{const wrap=node("label",label);wrap.append(input);return wrap;};
@@ -844,6 +929,7 @@
         const info=await request(url+"?"+new URLSearchParams({event}));
         if (key!==savedReviewRequest || !dialog.open) return;
         key.matchIdentity=!!info.match_identity || identityOnly;
+        key.matchRevision=info.match_revision;
         key.peopleCount=info.sides.winner.length+info.sides.loser.length;
         key.bulkOnly=!!info.bulk_only;
         for(const id of ["savedReviewRoundField","savedReviewWinnerField","savedReviewKindField"]) $(id).hidden=key.bulkOnly || key.matchIdentity;
@@ -864,6 +950,7 @@
           $("savedReviewRoundChoice").add(new Option(label || "回戦未記録",round));
         }
         $("savedReviewRoundChoice").value=info.round;
+        const assigned=Object.values(info.sides).flatMap(people=>people.map(p=>p.number).filter(Boolean));
         for (const side of savedSide) {
           const label=side==="winner"?"登録時の勝者側":"登録時の敗者側";
           const set=node("fieldset");set.append(node("legend",label));
@@ -890,7 +977,13 @@
             const choose=node("select");
             const guide=node("div");
             guide.className="hq-guide";
-            const compare=()=>showEvidence(guide,p,p.guidance,choose.people || [],number.value);
+            const repeated=key.fillMissing && !!p.number && assigned.filter(n=>n===p.number).length>1;
+            const compact=key.fillMissing && !!p.number && !repeated;
+            if(repeated)linkedPerson.textContent+=" ／ 複数の位置に同じIDがあります";
+            const compare=()=>{
+              if(compact){guide.hidden=true;return;}
+              showEvidence(guide,p,p.guidance,choose.people || [],number.value);
+            };
             choose.setAttribute("aria-label",index?"相方の選手IDの候補":"選手IDの候補");
             fillIdentityChoices(choose,p.candidates,"候補から選ぶ");
             const preferred=p.candidates.find(c=>c.preferred);
@@ -925,7 +1018,7 @@
             const teamField=field("当時の所属",team);teamField.hidden=true;
             const changeField=node("label","");changeField.className="create-player";
             changeField.append(change,key.matchIdentity?"照合済みのIDを訂正する":"選手ID・所属を個別に訂正する");
-            changeField.hidden=!!info.bulk_only && !key.matchIdentity;
+            changeField.hidden=(!!info.bulk_only && !key.matchIdentity) || compact;
             const selectField=field("選手IDの候補",choose);
             const search=Object.assign(node("input"),{type:"search",maxLength:60,autocomplete:"off"});
             const searchField=field(index?"相方を氏名・ふりがなで検索":"選手を氏名・ふりがなで検索",search);
@@ -975,8 +1068,15 @@
             for(const el of [choose,create,change])el.addEventListener("change",compare);
             number.addEventListener("input",compare);
             compare();
-            controls.append(name,guide,linkedPerson,changeField,searchField,searchStatus,selectField,field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number),createField,newNameField,teamPick,teamField);
-            if (p.bulk) {
+            if(compact) {
+              name.hidden=true;
+              linkedPerson.classList.add("hb-linked-role");
+              linkedPerson.textContent="照合済み "+(p.matched_name || p.name)+"（ID "+p.number+"）";
+            }
+            const numberField=field(index?"相方の選手ID（6桁）":"選手ID（6桁）",number);
+            numberField.hidden=compact;
+            controls.append(name,guide,linkedPerson,changeField,searchField,searchStatus,selectField,numberField,createField,newNameField,teamPick,teamField);
+            if(p.bulk && !(key.fillMissing && p.number)) {
               const bulk=Object.assign(node("button","大会内の同じ選手に反映"),{type:"button",className:"quiet bulk-action"});
               bulk.setAttribute("aria-label",`${p.name}のIDを大会内の同じ選手に反映`);
               bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
@@ -1000,7 +1100,7 @@
         refreshSavedReviewKind();
         $("savedReviewPreview").disabled=false;$("savedReviewStatus").textContent="";
         const targetFields=key.fields[targetSide] || Object.values(key.fields).flat();
-        const firstPending=targetFields.find(f=>!f.number.value);
+        const firstPending=targetFields.find(f=>!f.number.readOnly);
         const focusField=firstPending || (targetSide && targetFields[0]);
         (focusField ? !focusField.number.readOnly && focusField.choose.options.length>1 ? focusField.choose : focusField.number : $($("savedReviewPreview").hidden?"savedReviewClose":"savedReviewPreview")).focus();
       } catch(e) { if(key===savedReviewRequest)$("savedReviewStatus").textContent=e.message; }
@@ -1052,7 +1152,19 @@
       }
       if(savedReviewRequest===review)$("savedReviewStatus").textContent=err.message;
     }
-    $("savedReviewClose").onclick=()=>$("savedReview").close();
+    $("savedReviewClose").onclick=()=>{
+      if(identityBusy())return;
+      if(inlineEditor==="savedReview") {
+        const focus=returnRow?.key;
+        leaveInline();returnRow=null;batchView.focusActive(focus);
+      } else $("savedReview").close();
+    };
+    $("savedReview").addEventListener("keydown",e=>{
+      if(e.key==="Escape" && inlineEditor==="savedReview") {
+        e.preventDefault();$("savedReviewClose").click();
+      }
+    });
+    $("savedReview").addEventListener("cancel",e=>{if(identityBusy())e.preventDefault();});
     function refreshSavedReviewKind() {
       const review=savedReviewRequest;
       const walkover=$("savedReviewKind").value==="walkover";
@@ -1079,20 +1191,22 @@
       if(enabled) $("savedReviewWon").focus();
     };
     $("savedReviewForm").addEventListener("input",e=>{
-      if(e.target!==$("savedReviewAttest") && !$("savedReviewAffiliations").contains(e.target)) savedReviewReset();
+      if(!identityBusy() && e.target!==$("savedReviewAttest") && !$("savedReviewAffiliations").contains(e.target)) savedReviewReset();
     });
     function updateSavedReviewCommit() {
-      $("savedReviewCommit").disabled=!$("savedReviewAttest").checked ||
+      $("savedReviewCommit").disabled=!savedReviewTrial || identityBusy() || !$("savedReviewAttest").checked ||
         Object.values(currentAffiliationChoices($("savedReviewAffiliations"))).some(value=>!value);
     }
     $("savedReviewAttest").onchange=updateSavedReviewCommit;
     $("savedReviewAffiliations").onchange=updateSavedReviewCommit;
     $("savedReviewForm").onsubmit=async e=>{
-      e.preventDefault();savedReviewReset();
-      if($("savedReviewPreview").hidden || $("savedReviewPreview").disabled)return;
+      e.preventDefault();
+      if(identityBusy() || $("savedReviewPreview").hidden || $("savedReviewPreview").disabled)return;
+      savedReviewReset();
       const review=savedReviewRequest;
       const revision=review.revision;
-      const data=review.matchIdentity ? {event,replace_identity:Object.values(review.fields).flat().some(f=>f.change.checked),match_identity:Object.fromEntries(savedSide.map(side=>
+      const data=review.matchIdentity ? {event,expected_match:review.matchRevision,
+        replace_identity:Object.values(review.fields).flat().some(f=>f.change.checked),match_identity:Object.fromEntries(savedSide.map(side=>
         [side,review.fields[side].map(f=>f.number.value.trim())]))} : {event,winner_side:$("savedReviewWinner").value,
         round:$("savedReviewRoundChoice").value,kind:$("savedReviewKind").value,sides:{},slots:{}};
       if (!review.matchIdentity && data.kind==="walkover") data.evidence=$("savedReviewEvidence").value.trim();
@@ -1126,7 +1240,7 @@
         if(result.holds.length) for (const row of result.holds) {
           const li=document.createElement("li");li.textContent=`再入力が必要：${roundLabel(row.round)} ${row.winner} 対 ${row.loser}`;holds.append(li);
         }
-        showCurrentAffiliations($("savedReviewAffiliations"),result.affiliation_conflicts);
+        showCurrentAffiliations($("savedReviewAffiliations"),review.idOnly?[]:result.affiliation_conflicts);
         $("savedReviewPlan").hidden=false;$("savedReviewCommit").hidden=false;
         ($("savedReviewAffiliations").querySelector("select") || $("savedReviewAttest")).focus();
       } catch(e) { if(review.revision===revision) await showSavedReviewError(review,e); }
@@ -1134,13 +1248,25 @@
     };
     $("savedReviewCommit").onclick=async()=>{
       const trial=savedReviewTrial;
-      if(!trial || $("savedReviewCommit").disabled || !$("savedReviewAttest").checked)return;
+      if(identityBusy() || !trial || $("savedReviewCommit").disabled || !$("savedReviewAttest").checked)return;
       const review=savedReviewRequest;
       $("savedReviewCommit").disabled=true;
+      savedIdentitySaving=true;
+      $("savedReviewForm").inert=true;
       try {
-        const out=await request(review.url,"POST",{...trial.data,token:trial.result.token,attested:true,
-          accept_holds:trial.result.holds.length>0,affiliation_choices:currentAffiliationChoices($("savedReviewAffiliations"))});
-        ledger=out.ledger;notifyHistoryChanged();$("savedReview").close();render();
+        const data={...trial.data,token:trial.result.token,attested:true,accept_holds:trial.result.holds.length>0};
+        if(!review.idOnly)data.affiliation_choices=currentAffiliationChoices($("savedReviewAffiliations"));
+        const out=await request(review.url,"POST",data);
+        ledger=out.ledger;notifyHistoryChanged();
+        const returnedInline=leaveInline();
+        if($("savedReview").open)$("savedReview").close();
+        render();
+        if(returnedInline) {
+          returnRow=null;
+          batchView.notice(out.linked_players?"選手IDを保存しました。登録済みの勝敗・ゲーム数を確認できます。":"変更を保存しました。");
+          batchView.focusActive();
+          return;
+        }
         if(!restoreRow(returnRow,"変更を保存しました。"))$("batchFilter").focus();
         returnRow=null;
         const registered=out.created_players || [];
@@ -1148,8 +1274,11 @@
           out.hold_count ? `保存しました。関連する${out.hold_count}試合は再入力が必要です。` : "変更を保存しました。","ok");
       } catch(e) {
         if(e.code==="historical_identity_candidate")savedReviewReset();
-        else updateSavedReviewCommit();
+        $("savedReviewForm").inert=false;
         await showSavedReviewError(review,e);
+      } finally {
+        savedIdentitySaving=false;$("savedReviewForm").inert=false;
+        if(savedReviewRequest===review)updateSavedReviewCommit();
       }
     };
     function openEvent(value) {
@@ -1178,7 +1307,10 @@
       }
       catch(e){message(e.message,"error");}
     }
-    $("eventChoice").onchange=e=>openEvent(e.currentTarget.value);
+    $("eventChoice").onchange=e=>{
+      if(identityBusy())e.currentTarget.value=event;
+      else openEvent(e.currentTarget.value);
+    };
     $("rosterForm").onsubmit=async e=>{
       e.preventDefault();
       const btn=e.submitter; btn.disabled=true;
@@ -1281,6 +1413,7 @@
     }
     function syncIdentityNumbers() {
       const pair = !$("partnerField").classList.contains("hidden");
+      const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       $("firstNumber").required=!$("createFirst").checked;
       $("firstNumber").disabled=$("createFirst").checked;
       $("partnerNumber").required=pair && !$("createPartner").checked;
@@ -1294,8 +1427,14 @@
         $(role+"NewName").disabled=!creating;
         $(role+"NewTeam").parentElement.classList.toggle("hidden",!manual);
         $(role+"NewTeam").disabled=!manual;
-        const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
         number.readOnly=!!slot?.[role==="first"?"player_id":"partner_player_id"] && !$("replaceIdentity").checked;
+        const existing=role==="first"?slot?.number:slot?.partner_number;
+        const caption=$(role+"LinkedCaption");
+        const compact=inlineEditor==="identitySection" && !!existing && number.readOnly;
+        caption.hidden=!compact;
+        const name=role==="first"?slot?.display_main_name || slot?.name:slot?.display_partner_name || slot?.partner_name;
+        caption.textContent=compact?"照合済み "+name+"（ID "+existing+"）":"";
+        caption.parentElement.classList.toggle("hb-linked-slot-person",compact);
         const disable=!$("identitySlot").value || number.disabled || number.readOnly;
         $(role+"Search").disabled=disable;
         $(role+"SearchField").classList.toggle("hidden",disable);
@@ -1312,7 +1451,10 @@
       if(!feedback)$("identitySection").style.removeProperty("min-height");
       const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
       if(!retryRole)$("replaceIdentity").checked=false;
-      $("replaceIdentityField").hidden=!(slot?.player_id || slot?.partner_player_id);
+      const unresolvedReference=slot?.identity_merged || slot?.player_id && !slot.number ||
+        slot?.partner_player_id && !slot.partner_number;
+      $("replaceIdentityField").hidden=!(slot?.player_id || slot?.partner_player_id) ||
+        inlineEditor==="identitySection" && !unresolvedReference;
       const pair=!!slot?.partner_name;
       const keepDraft=!!feedback && !!slot;
       $("partnerField").classList.toggle("hidden",!pair);
@@ -1450,8 +1592,9 @@
     $("identityForm").onsubmit=async e=>{
       e.preventDefault();
       const btn=$("identitySubmit"), slotSelect=$("identitySlot");
-      if(btn.disabled || !slotSelect.value)return;
+      if(identityBusy() || btn.disabled || !slotSelect.value)return;
       btn.disabled=slotSelect.disabled=true;
+      $("identityForm").inert=true;
       const revision=identityRevision;
       let data;
       try {
@@ -1460,6 +1603,7 @@
           create_first:$("createFirst").checked,create_partner:$("createPartner").checked,
           replace_identity:$("replaceIdentity").checked};
         const slot=ledger.slots.find(s=>s.slot===data.slot);
+        data.expected_slot=slot.identity_revision;
         for(const role of ["first","partner"]) {
           if(!data["create_"+role])continue;
           const option=slotRegistration[role];
@@ -1470,7 +1614,7 @@
         }
         const found=identityAffiliationTrial || await request(base+"/identity","POST",{...data,preview:true});
         if(revision!==identityRevision)return;
-        if(!identityAffiliationTrial && found.affiliation_conflicts?.length) {
+        if(inlineEditor!=="identitySection" && !identityAffiliationTrial && found.affiliation_conflicts?.length) {
           identityAffiliationTrial=found;
           showCurrentAffiliations($("identityAffiliations"),found.affiliation_conflicts);
           btn.textContent="選手IDと現在の所属を保存";
@@ -1498,6 +1642,11 @@
           : "選手IDを紐づけました";
         $("identityForm").reset();
         resetIdentityAffiliations();
+        if(inlineEditor==="identitySection") {
+          leaveInline();returnRow=null;render();
+          batchView.notice(feedback+"。この試合の入力を確認できます。");
+          batchView.focusActive();return;
+        }
         render(returnToEntry ? "" : feedback);
         if(!returnToEntry && !$("backToBatch").hidden) {
           restoreRow(returnRow,feedback);
@@ -1508,6 +1657,7 @@
           $("entrySection").scrollIntoView({block:"start"});$("saveButton").focus({preventScroll:true});
         }
       } catch(err){
+        $("identityForm").inert=false;
         resetIdentityAffiliations();
         if(err.code==="historical_identity_candidate" && data?.[err.role+"_profile"]) {
           const role=err.role;
@@ -1520,7 +1670,7 @@
         } else if(err.code==="historical_identity_candidate")await updateIdentityFields(err.role);
         else message(err.message,"error","identityMessage");
       }
-      finally{slotSelect.disabled=false;btn.disabled=!slotSelect.value;}
+      finally{$("identityForm").inert=false;slotSelect.disabled=false;btn.disabled=!slotSelect.value;}
     };
     let slotNumberTrial=null;
     function clearSlotNumberTrial() {

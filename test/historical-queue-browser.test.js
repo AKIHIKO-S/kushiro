@@ -102,6 +102,7 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   await go.click();
   await page.locator("#batchRows [data-slot]").first().waitFor();
   assert.equal(await page.locator("#batchRows [data-slot]").count(),64);
+  await page.locator("#batchRoundMode").click();
   await page.selectOption("#batchFilter","unlinked");
   assert.equal(await page.locator("#batchRows [data-candidate]").count(),32);
   await page.selectOption("#batchFilter","slots");

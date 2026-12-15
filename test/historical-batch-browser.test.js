@@ -49,6 +49,7 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
       return route.fulfill({status:404,body:""});
     });
     await page.goto(origin+"/admin/historical-results.html?"+new URLSearchParams({tournament:tournament.id,event}));
+    await page.locator("#batchRoundMode").click();
     await page.locator("#batchFilter").selectOption("todo");
     assert.equal(await page.locator("#batchRows [data-saved=old]").getByRole("button",{name:"結果を再入力"}).isVisible(),true);
     assert.equal(await page.getByText("確認待ちの枠",{exact:true}).count(),0);
