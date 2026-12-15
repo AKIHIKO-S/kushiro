@@ -51,6 +51,11 @@ function seed(db, sql) {
     { round, slot_a: 1, slot_b: 2, source: "合成原本 2ページ" },
   ]);
   assert.equal(seeded.error, undefined);
+  const latest=db.createTournament({name:"合成の最新大会",date:"2025-07-01"});
+  assert.equal(store.seedRoster(latest.id,"男子シングルス",[
+    {slot:1,name:pairs[0].partner.name,team:"最新大会の卓球部",player_id:pairs[0].partner.id},
+    {slot:2,name:pairs[1].partner.name,team:pairs[1].team,player_id:pairs[1].partner.id},
+  ]).error,undefined);
 
   const [, , , , loser, winner] = pairs;
   // 旧結果の勝者は対戦表の右側。相方IDだけ空欄で、各ゲームの得点は対戦表順で記録済み。
@@ -190,6 +195,8 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     assert.equal(readSlot().partner_player_id, null);
     const cancelled = await confirmSlotIdentity(page, submit, false);
     assert.ok(cancelled.includes(a.partner.player_no), cancelled);
+    assert.ok(cancelled.includes("最新大会の卓球部"),cancelled);
+    assert.equal(await identity.getByText("現在の所属を選ぶ",{exact:true}).count(),0);
     assert.equal(readSlot().partner_player_id, null);
     await confirmSlotIdentity(page, submit, true);
     await identity.waitFor({ state: "hidden" });

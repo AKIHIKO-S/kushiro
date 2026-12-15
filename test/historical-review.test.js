@@ -270,7 +270,7 @@ test("原本出場枠のある登録済みダブルスを4人同時に照合し�
   assert.match(run({...fields,winner:[lp.player_no,wp.player_no]},{preview:true}).error,/照合済み/);
   assert.match(run({...fields,loser:[l.player_no,wp.player_no]},{preview:true}).error,/同じ選手ID/);
   const preview=run(fields,{preview:true});
-  assert.equal(preview.after.loser.players[1].registered_team,"現所属");
+  assert.equal(preview.after.loser.players[1].current_team,"現所属");
   assert.equal(preview.after.winner.slot,32);
   assert.deepEqual(row(),original);
   assert.match(run(fields,{token:preview.token,attested:false}).error,/確認/);
@@ -1133,7 +1133,7 @@ test("氏名要確認の不戦勝を照合すると、個人明細・帳票検�
   assert.equal(describePlayerMatch(winner.id,getRecords()[0]).opponent,unknown);
   const input={slot:94,number:opponent.player_no};
   const preview=db.saveHistoricalIdentity(tid,event,{...input,preview:true},"owner");
-  assert.deepEqual(preview.affiliation_conflicts,[]);
+  assert.equal(Object.hasOwn(preview,"affiliation_conflicts"),false);
   const linked=db.saveHistoricalIdentity(tid,event,input,"owner");
   assert.equal(linked.error,undefined);
   const [match]=getRecords();
@@ -1658,10 +1658,10 @@ test("過去のダブルスの個別照合では両選手の当時所属を記�
   const request={winner_side:"winner",sides:{winner:[{number:a.player_no},{number:b.player_no}]}};
   const save=data=>db.saveHistoricalMatchReview(t.id,event,matchId,{...request,...data},"owner");
   const first=save({preview:true});
-  assert.deepEqual(first.affiliation_conflicts,[]);
+  assert.equal(Object.hasOwn(first,"affiliation_conflicts"),false);
   assert.equal(db.getPlayer(a.id).team,"登録第一クラブ");
   assert.deepEqual(db.getTournamentAffiliations(a.id,a.team).tournament_affiliations,[]);
-  assert.equal(save({token:first.token,attested:true}).error,undefined);
+  assert.equal(save({token:first.token,attested:true,affiliation_choices:{[a.player_no]:"source"}}).error,undefined);
   assert.equal(db.getPlayer(a.id).team,"登録第一クラブ");
   assert.equal(db.getPlayer(b.id).team,"登録第二クラブ");
   assert.deepEqual(db.currentAffiliations(a.id).map(x=>x.team),["登録第一クラブ","兼所属卓球部"]);
@@ -1682,9 +1682,10 @@ test("古い出場枠の照合では開始・終了日を推定せず、より�
   const save=data=>db.saveHistoricalIdentity(t.id,event,{slot:1,number:a.player_no,...data},"owner");
   store.seedRoster(newer.id,event,[{slot:1,name:a.name,team:"最新大会クラブ",player_id:a.id},
     {slot:2,name:"架空 改二",team:"検証卓球部"}]);
-  assert.equal(save({preview:true}).first.name,a.name);
+  const preview=save({preview:true});
+  assert.deepEqual(preview.first,{name:a.name,team:"最新大会クラブ"});
   assert.equal(store.getIdentitySlot(t.id,event,1).player_id,null);
-  const result=save({});
+  const result=save({identity_token:preview.identity_token,attested:true,affiliation_choices:{[a.player_no]:"source"}});
   assert.equal(result.slots[0].player_id,a.id);
   assert.equal(result.slots[0].team,"大会卓球部");
   assert.equal(db.getPlayer(a.id).team,"登録卓球部");
@@ -1693,6 +1694,14 @@ test("古い出場枠の照合では開始・終了日を推定せず、より�
   assert.deepEqual(timeline.tournament_affiliations.map(a=>[a.date,a.team]),
     [["2025-07-01","最新大会クラブ"],["2024-07-01","大会卓球部"]]);
   assert.equal(db.getPlayers({showTournamentTeam:true,search:"最新大会クラブ"})[0].id,a.id);
+  assert.deepEqual(db.getPlayers({showTournamentTeam:true,team:"最新大会クラブ"}).map(p=>p.id),[a.id]);
+  assert.deepEqual(db.getPlayers({team:"登録卓球部"}).map(p=>p.id),[a.id]);
+  assert.equal(db.getPlayers({showTournamentTeam:true,team:"登録卓球部"}).some(p=>p.id===a.id),false);
+  const candidate=db.historicalIdentityCandidates({tournament_id:t.id,event,name:a.name,team:"大会卓球部"}).first.find(p=>p.number===a.player_no);
+  assert.equal(candidate.team,"最新大会クラブ");
+  const suggestions=db.suggestPlayers(a.player_no,"大会卓球部",5,{requireNumber:true,historical:{tid:t.id,event}});
+  assert.equal(suggestions[0].team,"最新大会クラブ");
+  assert.equal(db.suggestPlayers(a.player_no,"登録卓球部",5,{requireNumber:true})[0].team,"登録卓球部");
   const fixed=db.createPlayer({name:"修正確認 耀",team:"別登録クラブ"});
   const replace=store.setIdentity(t.id,event,{slot:1,number:fixed.player_no,replace_identity:true,preview:true},"owner");
   const correction=store.setIdentity(t.id,event,{slot:1,number:fixed.player_no,replace_identity:true,attested:true,

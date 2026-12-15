@@ -28,6 +28,12 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
         { slot: 2, name: other.name, player_id: other.id, team: other.team },
       ]).error);
     }
+    if (date === "2024-05-01") {
+      assert.ok(!db.historicalReviewStore().seedRoster(cup.id, "女子シングルス", [
+        { slot: 1, name: player.name, player_id: player.id, team: "以前の大会クラブ" },
+        { slot: 2, name: other.name, player_id: other.id, team: other.team },
+      ]).error);
+    }
     for (const event of events.slice().reverse()) {
       for (const [i, round] of ["準決勝", "決勝"].entries()) {
         db.createMatch({ tournament_id: cup.id, event: i && finalEvent[event] || event, round, round_order: i + 1,
@@ -101,9 +107,11 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await dlg.waitFor({ state: "hidden" });
   await row.waitFor();
   await box.locator('.actions [data-tab="overview"]').click();
+  assert.match(await box.locator(".stats-teams").innerText(), /最新大会\s*最新大会クラブ/u);
   const history = box.locator(".stats-teams details");
   await history.locator("summary").click();
   assert.match(await history.innerText(), /2026\/05\/01.*最新大会クラブ/s);
+  assert.match(await history.innerText(), /2024\/05\/01.*以前の大会クラブ/s);
   const historyRow = history.getByRole("listitem").first();
   assert.equal(await historyRow.locator(".stats-team-event").textContent(), longTournament);
   for (const width of [375, 1024, 1366, 1600]) {

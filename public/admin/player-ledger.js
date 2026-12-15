@@ -695,9 +695,15 @@
       };
       const aff = rec.affiliations;
       const affNode = aff.length
-        ? h("dl", {}, aff.map(a => h("div", {}, h("dt", {}, a.end_date ? "過去" : "現在"),
+        ? h("dl", {}, aff.map(a => h("div", {}, h("dt", {}, a.end_date ? "過去" : "登録"),
           h("dd", {}, a.team, h("small", {}, " " + ((a.start_date || "").slice(0, 7) ? (a.start_date || "").slice(0, 7) + "から" : "") + (a.end_date ? a.end_date.slice(0, 7) + "まで" : ""))))))
-        : h("dl", {}, h("div", {}, h("dt", {}, "現在"), h("dd", {}, rec.full.team || "所属未登録")));
+        : h("dl", {}, h("div", {}, h("dt", {}, "登録"), h("dd", {}, rec.full.team || "所属未登録")));
+      const latestTeam = rec.full.display_team
+        ? h("dl", {}, h("div", {}, h("dt", {}, "最新大会"), h("dd", {}, rec.full.display_team,
+          h("small", {}, " " + slash(rec.full.latest_tournament_team_date)))))
+        : rec.full.latest_tournament_team_conflict
+          ? h("p", { className: "stats-note" }, "最新日の出場所属が複数あるため、登録所属を表示しています。")
+          : null;
       const j = rec.jtta;
       return h("div", { className: "stats-pane" }, h("div", { className: "stats-grid" },
         h("section", { className: "stats-annual" }, h("h2", {}, "年度別の勝敗"),
@@ -710,7 +716,7 @@
             h("tbody", {}, kinds.map(catRow))) : h("p", { className: "stats-empty" }, "この期間の試合記録はありません。")),
         h("section", { className: "stats-recent" }, h("h2", {}, "直近の大会", h("small", {}, periodLabel())),
           latest.length ? latest.map(tRow) : h("p", { className: "stats-empty" }, "この期間の出場記録はありません。")),
-        h("section", { className: "stats-teams" }, h("h2", {}, "所属履歴"), affNode,
+        h("section", { className: "stats-teams" }, h("h2", {}, "所属履歴"), latestTeam, affNode,
           rec.tournamentAffiliations.length ? h("details", { className: "stats-team-history" },
             h("summary", {}, "大会当時の所属（" + rec.tournamentAffiliations.length + "件）"),
             h("ul", { "aria-label": "出場大会と当時の所属" }, rec.tournamentAffiliations.map(a => h("li", {},
@@ -758,7 +764,7 @@
       form.addEventListener("input", sync);
       form.append(
         h("h2", {}, "登録情報の編集"),
-        h("div", { className: "edit-grid" }, inp("name", "氏名", { required: "" }), inp("furigana", "ふりがな"), inp("team", "所属"), effectiveRow, inp("branch", "支部"),
+        h("div", { className: "edit-grid" }, inp("name", "氏名", { required: "" }), inp("furigana", "ふりがな"), inp("team", "登録所属"), effectiveRow, inp("branch", "支部"),
           h("label", {}, "性別", h("select", { name: "gender" }, GENDERS.map(([v, l]) => h("option", { value: v, selected: f.gender === v ? "" : null }, l)))),
           h("label", {}, "区分", h("select", { name: "category" },
             CATEGORIES.concat(CATEGORIES.some(x => x[0] === f.category) ? [] : [[f.category, f.category]]).map(([v, l]) => h("option", { value: v, selected: f.category === v ? "" : null }, l))))),
@@ -843,7 +849,7 @@
       const limited = !!(st.mq.trim() || st.event || st.outcome);
       const scope = periodLabel() + (limited ? "・絞り込み: " + [st.mq.trim() && "「" + st.mq.trim() + "」", st.event, st.outcome && RESULT[st.outcome]].filter(Boolean).join("・") : "");
       const blocks = {
-        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, p.name), h("p", {}, [p.furigana, p.team, p.branch].filter(Boolean).join("　") + "　選手ID " + playerNumber(p)))],
+        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, p.name), h("p", {}, [p.furigana, displayedTeam(p), p.branch].filter(Boolean).join("　") + "　選手ID " + playerNumber(p)))],
         jtta: ["JTTA固有ID", () => h("section", {}, h("p", {}, "JTTA会員ID　" + ((j && j.jtta_id) || "未登録") + "(" + (j && j.verified ? "確認済" : "未確認") + ")"))],
         stats: ["スタッツ", () => h("section", {}, h("h3", {}, periodLabel() + "のスタッツ"),
           h("p", {}, t.appearances + "大会出場　" + t.wins + "勝 " + t.losses + "敗　勝率 " + (t.games ? t.rate + "%" : "—") + "(" + t.games + "試合中)　不戦 " + t.walkovers + "件　要確認 " + t.unresolved + "件"))],
