@@ -259,7 +259,17 @@
           </div>
         </div>
         <label id="createFirstField" class="create-player hidden"><input id="createFirst" type="checkbox"><span id="createFirstLabel">選手を新規登録する</span></label>
+        <fieldset id="firstNewProfile" class="current-affiliations" hidden>
+          <legend>選手の新規登録（非公開）</legend>
+          <label>原本で確認した氏名<input id="firstNewName" maxlength="24" autocomplete="off" disabled></label>
+          <label>当時の所属（分かる場合）<input id="firstNewTeam" maxlength="80" autocomplete="off" disabled></label>
+        </fieldset>
         <label id="createPartnerField" class="create-player hidden"><input id="createPartner" type="checkbox"><span id="createPartnerLabel">相方を新規登録する</span></label>
+        <fieldset id="partnerNewProfile" class="current-affiliations" hidden>
+          <legend>相方の新規登録（非公開）</legend>
+          <label>原本で確認した相方の氏名<input id="partnerNewName" maxlength="24" autocomplete="off" disabled></label>
+          <label>相方の当時の所属（分かる場合）<input id="partnerNewTeam" maxlength="80" autocomplete="off" disabled></label>
+        </fieldset>
         <div class="identity-links hidden" id="bulkSlotActions">
           <button class="quiet bulk-action" type="button" id="bulkFirst">選手を大会内で一括照合</button>
           <button class="quiet bulk-action" type="button" id="bulkPartner">相方を大会内で一括照合</button>
@@ -1261,6 +1271,10 @@
       $("partnerNumber").disabled=!pair || $("createPartner").checked;
       for(const role of ["first","partner"]) {
         const number=$(role+"Number");
+        const manual=!!slotRegistration[role]?.manual_name && $(role==="first"?"createFirst":"createPartner").checked;
+        $(role+"NewProfile").hidden=!manual;
+        $(role+"NewName").required=manual;
+        $(role+"NewName").disabled=$(role+"NewTeam").disabled=!manual;
         const slot=ledger?.slots.find(s=>String(s.slot)===$("identitySlot").value);
         number.readOnly=!!slot?.[role==="first"?"player_id":"partner_player_id"] && !$("replaceIdentity").checked;
         const disable=!$("identitySlot").value || number.disabled || number.readOnly;
@@ -1268,6 +1282,9 @@
         $(role+"SearchField").classList.toggle("hidden",disable);
         if(disable)resetIdentitySearch(role,true);
       }
+      labelIdentitySubmit();
+    }
+    function labelIdentitySubmit() {
       $("identitySubmit").textContent=$("createFirst").checked || $("createPartner").checked
         ? "新規登録して紐づける" : $("replaceIdentity").checked ? "訂正内容を確認" : "選手を確認して紐づける";
     }
@@ -1287,6 +1304,10 @@
         if(!keepDraft && !retryRole)$(id+"Field").classList.add("hidden");
       }
       if(!keepDraft && !retryRole)for(const role of ["first","partner"])resetIdentitySearch(role,true);
+      if(!keepDraft && !retryRole)for(const role of ["first","partner"]){
+        $(role+"NewName").value="";
+        $(role+"NewTeam").value=(role==="first" ? slot?.team : slot?.partner_team) || "";
+      }
       if(!keepDraft && !retryRole)for(const id of ["firstChoices","partnerChoices"]) $(id+"Field").classList.add("hidden");
       const turn=++lookupVersion;
       slotRegistration={};
@@ -1333,7 +1354,8 @@
           const option=slotRegistration[role];
           $(create+"Field").classList.toggle("hidden",!option.allowed);
           $(create+"Label").textContent=option.review
-            ? "候補を確認し、別人として"+person+"を新規登録する" : "原本の氏名・所属で"+person+"を新規登録する";
+            ? "候補を確認し、別人として"+person+"を新規登録する"
+            : option.manual_name ? person+"の氏名を入力して新規登録する" : "原本の氏名・所属で"+person+"を新規登録する";
           if(!option.allowed)$(create).checked=false;
         }
         syncIdentityNumbers();
@@ -1349,7 +1371,7 @@
       identityRevision++;
       identityAffiliationTrial=null;
       showCurrentAffiliations($("identityAffiliations"));
-      $("identitySubmit").textContent=$("replaceIdentity").checked?"訂正内容を確認":"選手を確認して紐づける";
+      labelIdentitySubmit();
     }
     $("identityForm").addEventListener("input",e=>{
       if(!$("identityAffiliations").contains(e.target))resetIdentityAffiliations();
@@ -1391,6 +1413,7 @@
           $(role+"Number").value="";
         }
         syncIdentityNumbers();
+        if(!$(role+"NewProfile").hidden)$(role+"NewName").focus();
       };
       $(role+"Choices").onchange=e=>{
         $(role+"Number").value=e.target.value;
@@ -1417,6 +1440,9 @@
           replace_identity:$("replaceIdentity").checked};
         for(const role of ["first","partner"]) {
           if(data["create_"+role] && slotRegistration[role]?.review) data[role+"_candidate_review"]=slotRegistration[role].review;
+          if(data["create_"+role] && slotRegistration[role]?.manual_name) {
+            data[role+"_profile"]={name:$(role+"NewName").value.trim(),team:$(role+"NewTeam").value.trim()};
+          }
         }
         const found=identityAffiliationTrial || await request(base+"/identity","POST",{...data,preview:true});
         if(revision!==identityRevision)return;
@@ -1460,7 +1486,15 @@
         }
       } catch(err){
         resetIdentityAffiliations();
-        if(err.code==="historical_identity_candidate")await updateIdentityFields(err.role);
+        if(err.code==="historical_identity_candidate" && slotRegistration[err.role]?.manual_name) {
+          const role=err.role;
+          $(role==="first"?"createFirst":"createPartner").checked=false;
+          syncIdentityNumbers();
+          $(role+"Search").value=$(role+"NewName").value.trim();
+          queueIdentitySearch(role);
+          message(err.message,"error","identityMessage");
+          $(role+"Search").focus();
+        } else if(err.code==="historical_identity_candidate")await updateIdentityFields(err.role);
         else message(err.message,"error","identityMessage");
       }
       finally{slotSelect.disabled=false;btn.disabled=!slotSelect.value;}

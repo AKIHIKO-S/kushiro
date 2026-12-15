@@ -887,6 +887,49 @@ test("ダブルスの一方だけ新規登録でき、相方のIDが無効なら
   assert.equal(db.getPlayers().length,before+1);
 });
 
+test("氏名不明の出場枠に氏名を入力し、原本を変えずペア両選手を非公開で登録できる", () => {
+  const t=db.createTournament({name:"手入力の合成大会"});
+  const event="男子ダブルス";
+  const original="氏名要確認（枠1）";
+  const existing=db.createPlayer({name:"合成 候補桐"});
+  const seeded=store.seedRoster(t.id,event,[
+    {slot:1,name:original,team:"合成北卓球部",partner_name:"相方要確認"},
+    {slot:2,name:"合成 原本記載",team:""},
+  ]);
+  assert.ok(!seeded.error,seeded.error);
+  const slot=store.getIdentitySlot(t.id,event,1);
+  const opts=db.historicalSlotRegistrationOptions(slot).registration;
+  assert.equal(opts.first.manual_name,true);
+  assert.equal(opts.partner.manual_name,true);
+  const input={slot:1,create_first:true,create_partner:true,first_profile:{name:"合成 試験楓",team:"合成北卓球部"},
+    partner_profile:{name:"例示 連携葵",team:"合成南卓球部"}};
+  const save=(data)=>db.saveHistoricalIdentity(t.id,event,data,"owner");
+  const before=db.getPlayers().length;
+  assert.match(save({slot:1,create_first:true,preview:true}).error,/原本で確認した氏名/);
+  assert.match(save({...input,first_profile:{name:"氏名要確認"},preview:true}).error,/正式な氏名/);
+  assert.match(save({...input,slot:2,preview:true}).error,/原本の氏名がある枠/);
+  assert.match(save(input).error,/新規登録する氏名を確認/);
+  const duplicate=save({...input,first_profile:{name:existing.name},first_candidate_review:"無効",preview:true});
+  assert.equal(duplicate.code,"historical_identity_candidate");
+  assert.equal(duplicate.role,"first");
+  assert.equal(save({...input,preview:true}).partner.name,input.partner_profile.name);
+  assert.equal(db.getPlayers().length,before);
+  const result=save({...input,attested:true});
+  assert.ok(!result.error,result.error);
+  assert.equal(db.getPlayers().length,before+2);
+  const updated=result.slots[0];
+  assert.equal(updated.name,original);
+  assert.equal(updated.partner_name,"相方要確認");
+  assert.equal(updated.identity_pending,false);
+  assert.match(updated.display_name,/合成 試験楓.*例示 連携葵/);
+  for (const [id, profile] of [[updated.player_id,input.first_profile],[updated.partner_player_id,input.partner_profile]]) {
+    const player=db.getPlayer(id);
+    assert.equal(player.name,profile.name);
+    assert.equal(player.team,profile.team);
+    assert.equal(player.historical_roster_private,1);
+  }
+});
+
 test("欠場判断は根拠必須で試合数に含まれず、解除できる", () => {
   assert.match(store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:""},"owner").error,/根拠/);
   const absent=store.setDisposition("test-cup","女子シングルス",4,{disposition:"absent",evidence:"大会本部確認"},"owner");

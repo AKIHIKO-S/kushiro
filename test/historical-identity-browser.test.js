@@ -95,7 +95,7 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
   page.setDefaultTimeout(4500);
   const event="男子ダブルス", tournament={id:"test-cup",name:"合成大会"};
   const slots=[{slot:1,name:"氏名要確認",partner_name:"相方要確認",identity_pending:true},
-    {slot:2,name:"別の確認枠",partner_name:"相方要確認",identity_pending:true}];
+    {slot:2,name:"氏名不明",team:"架空北",partner_name:"相方要確認",identity_pending:true}];
   const roster={tournament,event,has_roster:true,slots,candidates:[],pending:slots,matches:[],issues:[],
     summary:{entrants:2,matches:0,pending:2,absent:0,identity_slots:2}};
   const first={number:"012345",name:"森 架空",furigana:"もり かくう",team:"架空北"};
@@ -118,7 +118,7 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
     }
     if(url.pathname===base+"/identity-candidates") {
       if(req.method()==="GET")return send({first:url.searchParams.get("slot")==="1"?[{...first,preferred:true}]:[],partner:[],first_number:"",partner_number:"",
-        registration:{first:{allowed:false},partner:{allowed:false}}});
+        registration:{first:{allowed:true,manual_name:true},partner:{allowed:true,manual_name:true}}});
       const data=req.postDataJSON();
       lookupCalls.push(data);
       if(data.query==="遅")await slow;
@@ -170,5 +170,23 @@ test("原本の氏名が不明な場合も、各選手の検索結果からIDを
   await page.waitForFunction(()=>!document.querySelector("#identitySubmit").disabled);
   assert.equal(saves.length,1);
   assert.deepEqual([saves[0].slot,saves[0].number,saves[0].partner_number,saves[0].preview],[2,second.number,partner.number,true]);
+  await page.setViewportSize({width:375,height:812});
+  await page.getByLabel("選手の氏名を入力して新規登録する",{exact:true}).check();
+  const manualName=page.getByLabel("原本で確認した氏名",{exact:true});
+  await manualName.fill("例示 試験子");
+  assert.equal(await page.getByLabel("当時の所属（分かる場合）",{exact:true}).inputValue(),"架空北");
+  assert.equal(await number.isDisabled(),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),375);
+  page.once("dialog",dialog=>dialog.dismiss());
+  await page.getByRole("button",{name:"新規登録して紐づける"}).click();
+  await page.waitForFunction(()=>!document.querySelector("#identitySubmit").disabled);
+  assert.equal(saves.length,2);
+  assert.deepEqual(saves[1].first_profile,{name:"例示 試験子",team:"架空北"});
+  assert.equal(saves[1].create_first,true);
+  assert.equal(saves[1].partner_number,partner.number);
+  assert.equal(saves[1].preview,true);
+  await slot.selectOption("1");
+  assert.equal(await manualName.isVisible(),false);
+  assert.equal(await manualName.inputValue(),"");
   assert.deepEqual(errors,[]);
 });
