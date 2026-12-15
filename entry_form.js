@@ -9,6 +9,7 @@ const { eventName: _eventName } = require("./lib/events");
 const { isMiddleSchoolEntry } = require("./lib/entry-player-link");
 const siteTone = require("./lib/site-tone");
 const { releaseVersionLabel } = require("./lib/release-version");
+const associationLink = '<a style="display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin-left:auto;flex:none;padding:0 9px;border:1px solid #a8b3c0;border-radius:4px;background:white;color:#14294a;font-size:13px;font-weight:700;text-decoration:none;white-space:nowrap" href="https://www.kushirotta.jp/" target="_blank" rel="noopener noreferrer" aria-label="協会サイト（新しいタブで開く）">協会サイト</a>';
 
 const participantFeeStyles = `
   .participant-fees { margin-top: 16px; text-align: left; }
@@ -1568,7 +1569,7 @@ ${turnstileSitekey ? '<script' + scriptAttr + ' src="https://challenges.cloudfla
 </head>
 <body>
 <div class="form-header">
-  <div class="st-brand"><img src="${assetOrigin}/shared/assets/ktta-logo-256.png" alt="" width="64" height="64"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small><small class="ktta-release">${releaseVersionLabel()}</small></span></div>
+  <div class="st-brand" style="flex-wrap:wrap"><img src="${assetOrigin}/shared/assets/ktta-logo-256.png" alt="" width="64" height="64"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small><small class="ktta-release">${releaseVersionLabel()}</small></span>${associationLink}</div>
   <h1><span class="seal">大会申込</span>${titleParts}</h1>
   <div class="meta">
     <span>開催日 ${tournDate || "日程未定"}</span>
@@ -4343,7 +4344,7 @@ function buildEntryUnavailableHTML(tournamentId, nonce) {
   #check { min-height: 44px; padding: .5rem 1rem; font: inherit; border: 1px solid var(--st-navy); border-radius: 4px; color: var(--st-navy); background: var(--st-white); }
   #receipt { color: var(--st-navy); font-size: 1.4rem; font-weight: 700; overflow-wrap: anywhere; }
 </style></head><body><main>
-<small class="ktta-release">${releaseVersionLabel()}</small>
+<small class="ktta-release">${releaseVersionLabel()}</small> ${associationLink}
 <h1>大会申込の確認</h1>
 <p id="unavailable">公開されている申込フォームが見つかりません。</p>
 <p id="outcome" role="status"></p><p id="receipt" aria-live="polite" hidden></p>
@@ -4480,7 +4481,7 @@ function buildEntryLandingHTML(tournaments) {
 </head>
 <body>
 <main class="wrap">
-  <div class="st-brand"><img src="/shared/assets/ktta-logo-256.png" alt="" width="34" height="34"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small><small class="ktta-release">${releaseVersionLabel()}</small></span></div>
+  <div class="st-brand" style="flex-wrap:wrap"><img src="/shared/assets/ktta-logo-256.png" alt="" width="34" height="34"><span>釧路卓球協会<small>KUSHIRO TABLE TENNIS ASSOCIATION</small><small class="ktta-release">${releaseVersionLabel()}</small></span>${associationLink}</div>
   <h1>大会の申込</h1>
   <p class="note">現在、このページでは大会の申込のみご案内しています。組合せや試合結果の掲載は休止しています。</p>
   ${rows ? `<ul>${rows}</ul>` : `<div class="empty">現在受付中の大会はありません。</div>`}
@@ -4588,7 +4589,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
     --ok:var(--st-ok);--ok-bg:var(--st-ok-bg);--warn:var(--st-warn);--warn-bg:var(--st-warn-bg);--err:var(--st-red);--err-bg:var(--st-red-bg);}
   body{font-weight:500;}
   .head{text-align:left;padding-bottom:12px;border-bottom:var(--st-rule);}
-  .kicker{display:flex;align-items:center;gap:10px;color:var(--st-navy);font-size:15px;letter-spacing:.02em;text-transform:none;}
+  .kicker{display:flex;align-items:center;flex-wrap:wrap;gap:10px;color:var(--st-navy);font-size:15px;letter-spacing:.02em;text-transform:none;}
   .kicker img{width:34px;height:34px;display:block;}
   h1{font-weight:800;margin-top:14px;}
   .card{border:0;border-bottom:var(--st-hair);border-radius:0;box-shadow:none;padding:20px 2px;background:transparent;}
@@ -4671,7 +4672,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
 <body>
 <div class="wrap">
   <div class="head">
-    <div class="kicker"><img src="/shared/assets/ktta-logo-256.png" alt="" width="34" height="34">釧路卓球協会 <small class="ktta-release" style="letter-spacing:0">${releaseVersionLabel()}</small></div>
+    <div class="kicker"><img src="/shared/assets/ktta-logo-256.png" alt="" width="34" height="34">釧路卓球協会 <small class="ktta-release" style="letter-spacing:0">${releaseVersionLabel()}</small>${associationLink}</div>
     <h1>申込内容の確認</h1>
     <div class="sub">申込番号を入力すると、前回の申込を確認し、出場種目の追加や内容の修正ができます。</div>
   </div>

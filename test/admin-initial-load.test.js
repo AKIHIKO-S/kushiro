@@ -26,7 +26,7 @@ function makeLogin() {
     document: {
       documentElement: { dataset: {} },
       querySelector: () => null, getElementById: () => null,
-      createElement: () => ({}),
+      createElement: () => ({ remove() { this.removed = true; } }),
       head: { appendChild(script) { scripts.push(script); } },
     },
     location: { hash: "#statistics" },
@@ -85,8 +85,8 @@ test("運営の配布HTMLと版付きJSは、既存のCSPとキャッシュ設�
   const elem = r.headers.get("content-security-policy").split("; ").find(text => text.startsWith("script-src-elem"));
   assert.match(elem, /'self'/);
   assert.ok(elem.includes("'sha256-" + createHash("sha256").update(inline).digest("base64") + "'"));
-  for (const name of ["admin-login.js", "admin-app.js"]) {
-    const versioned = html.match(/\/admin\/admin-(?:login|app)\.js\?v=[\w.-]+/g).find(src => src.includes(name));
+  for (const name of ["admin-login.js", "admin-core.js", "admin-app.js"]) {
+    const versioned = html.match(/\/admin\/admin-(?:login|core|app)\.js\?v=[\w.-]+/g).find(src => src.includes(name));
     const asset = await fetch(base + versioned);
     assert.equal(asset.status, 200);
     assert.match(asset.headers.get("content-type"), /javascript/);
@@ -171,6 +171,7 @@ test("受付の画面別にスクリプトを取得し、二重読込を防ぎ�
   const first=f.admin.loadPage("#players"),second=f.admin.loadPage("#players/example");
   assert.equal(f.scripts.length,4);
   f.scripts.at(-1).onerror();
+  assert.ok(f.scripts.at(-1).removed);
   await Promise.all([assert.rejects(first),assert.rejects(second)]);
   const retry=f.admin.loadPage("#players");
   assert.equal(f.scripts.length,5);
@@ -179,4 +180,87 @@ test("受付の画面別にスクリプトを取得し、二重読込を防ぎ�
   await retry;
   await f.admin.loadPage("#list");
   assert.equal(f.scripts.length,5);
+});
+
+test("起動に必要な複数の通信が止まった時だけタブごとに一度復旧し、招待・入力開始後は再読込しない", () => {
+  const html = readFileSync(require.resolve("../public/admin/index.html"), "utf8");
+  assert.ok(html.indexOf("<script>") < html.indexOf('rel="stylesheet"'));
+  const inline = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  function run({ hash = "#list", storage = new Map(), search = "", hidden = false, offline = false,
+    ready = false, loadedStyles = 0, started = false } = {}) {
+    let timer, loaded, reloads = 0;
+    const note = { hidden: true, querySelector: () => ({}) };
+    vm.runInNewContext(inline, {
+      document: { hidden, getElementById: () => note,
+        querySelectorAll: () => Array.from({ length: 4 }, (_, i) => ({ sheet: i < loadedStyles, addEventListener() {} })) },
+      location: { hash, search, reload: () => reloads++ }, navigator: { onLine: !offline },
+      sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, val) => storage.set(key, val) },
+      window: { TT: started, addEventListener: (name, fn) => { if (name === "DOMContentLoaded") loaded = fn; } },
+      A: { init() {} }, setTimeout: fn => { timer = fn; }, clearTimeout: () => { timer = null; },
+    });
+    if (ready) loaded();
+    timer?.();
+    return { reloads, notice: !note.hidden };
+  }
+  const storage = new Map();
+  assert.deepEqual(run({ loadedStyles: 1 }), { reloads: 1, notice: false });
+  assert.deepEqual(run({ storage }), { reloads: 1, notice: false });
+  assert.deepEqual(run({ storage }), { reloads: 0, notice: true });
+  for (const opts of [{ hash: "#operator-invite=test" }, { hash: "#operator-reset=test" }, { hash: "#players" },
+    { search: "?from=test" }, { hidden: true }, { offline: true }, { started: true }, { loadedStyles: 3 }, { loadedStyles: 4 }]) {
+    assert.deepEqual(run(opts), { reloads: 0, notice: true });
+  }
+  assert.deepEqual(run({ ready: true }), { reloads: 0, notice: false });
+});
+
+test("通信が復旧しない時は手動の再読み込みを表示し、復旧後は大会作成を開ける", {
+  skip: !process.env.KTTA_PLAYWRIGHT_MODULE, timeout: 30000,
+}, async t => {
+  Object.assign(process.env, { DB_PATH: ":memory:", ADMIN_KEY: adminKey, KTTA_APP_MODE: "entry" });
+  const { chromium } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
+  const { app } = require("../server");
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch({ executablePath: process.env.KTTA_TEST_CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, serviceWorkers: "block" });
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const session = await page.context().request.post(base + "/api/auth/admin/session", {
+    data: { key: adminKey, operator: "合成運営" },
+  });
+  assert.equal(session.status(), 200);
+  const gate = Promise.withResolvers();
+  let navigations = 0;
+  page.on("request", r => { if (r.isNavigationRequest()) navigations++; });
+  // テストではタイマーの待ち時間だけを短縮する。
+  await page.addInitScript(() => {
+    const start = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => start(fn, ms === 8000 ? 500 : ms, ...args);
+  });
+  await page.route(/\.(css|js)\?v=/, async route => {
+    if (navigations <= 2 && !route.request().url().includes("/shared/site-tokens.css")) {
+      await gate.promise;
+      return route.abort().catch(() => {});
+    }
+    return route.continue();
+  });
+  await page.goto(base + "/admin/#list", { waitUntil: "commit" });
+  const retry = page.locator("#bootDelay button");
+  await retry.waitFor();
+  assert.equal(navigations, 2);
+  await retry.click({ noWaitAfter: true });
+  gate.resolve();
+  const create = page.getByRole("button", { name: "大会をつくる" });
+  await create.waitFor();
+  assert.equal(navigations, 3);
+  assert.equal(await page.locator("script[src*='admin-app']").count(), 0);
+  await create.click();
+  await page.locator("#tTpl").waitFor();
+  assert.equal(await page.locator("script[src*='admin-app']").count(), 1);
+  assert.ok(await page.locator("#tTpl option").count() > 1);
+  assert.deepEqual(errors, []);
 });

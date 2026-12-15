@@ -17,6 +17,15 @@ html.desk-on #entryDesk { display: block; }
 #entryDesk :focus-visible { outline: 3px solid var(--st-blue); outline-offset: 2px; }
 #entryDesk .ed-num { font-family: var(--st-num); font-variant-numeric: tabular-nums; font-feature-settings: normal; }
 
+.ed-association {
+  display:inline-flex; align-items:center; justify-content:center; flex:none; min-height:44px;
+  padding:0 10px; background:#fff; color:#14294a; border:1px solid #a8b3c0; border-radius:4px;
+  line-height:1.3; font-size:13px; font-weight:700; white-space:nowrap; text-decoration:none;
+}
+.ed-association:hover,.ed-association:focus-visible { text-decoration:underline; border-color:currentColor; }
+.modal-head .ed-association { margin:0 8px 0 auto; }
+html.auth-gate:has(.modal-head .ed-association) #associationSite { visibility:hidden; }
+@media print { .ed-association { display:none!important; } }
 /* 頭: 白地に細い罫。左にロゴと協会名、右に画面の切替 */
 .ed-top { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 12px; height: var(--hd);
   padding: 0 max(0px, calc(var(--gut) - 11px)) 0 var(--gut); background: #fdfcf9; border-bottom: 1px solid var(--st-line); box-shadow: 0 1px 0 rgba(20,41,74,.06); }
@@ -54,7 +63,7 @@ html.desk-on #entryDesk { display: block; }
   .ed-top__platform-compact { display: flex; }
 }
 .ed-top__sub { font-size: 13px; font-weight: 700; color: var(--st-mute); white-space: nowrap; padding-left: 12px; border-left: 1px solid var(--st-line); }
-@media (min-width: 1200px) and (max-width: 1399px) { .ed-top__sub { display: none; } }
+@media (min-width: 1200px) and (max-width: 1499px) { .ed-top__sub { display: none; } }
 /* 申込集計 / 大会運営(ベータ版) の切替(大会運営モードへ戻る入口)。受付画面ではヘッダーが隠れるので、ここに置く */
 .ed-top .admin-bell { margin-left: auto; }
 .ed-top .admin-bell + .admin-mode { margin-left: 0; }
@@ -201,9 +210,14 @@ html.desk-on .ed-backbar { display: none; }
 @media (max-width: 680px) {
   .ed-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; height: auto; padding: 0; }
   .ed-top > * { grid-column: 1 / -1; }
-  .ed-top > .ed-top__brand { grid-column: 1; grid-row: 1; }
-  .ed-top > .admin-bell { grid-column: 2; grid-row: 1; align-self: center; margin: 0 8px 0 0; }
-  .ed-top > .ed-top__who { grid-column: 3; grid-row: 1; align-self: center; padding-right: 8px; }
+  .ed-top > .ed-top__brand { grid-column:1; grid-row:1; }
+  .ed-top > .admin-bell { grid-column:2; grid-row:1; align-self:center; margin:0 8px 0 0; }
+  .ed-top > .ed-top__who { grid-column:3; grid-row:1; align-self:center; padding-right:8px; }
+  .ed-top > .ed-association { grid-column:3; grid-row:2; justify-self:end; margin-right:8px; padding-inline:7px; }
+  .ed-top > .admin-mode { grid-column:1 / 3; grid-row:2; justify-self:start; margin:0; }
+  .ed-top > .admin-mode button { min-height:44px; padding-inline:9px; }
+  .ed-top:not(:has(.admin-mode)) > .ed-top__nav { grid-column:1 / 3; grid-row:2; }
+  .ed-top:not(:has(.admin-mode)) > .ed-top__nav a { padding-inline:4px; }
   .ed-top__out { padding-inline: 7px; }
   .ed-top__brand { min-height: 56px; gap: 5px; padding: 0 8px; }
   .ed-top__logo { width: 32px; height: 32px; }
@@ -216,8 +230,12 @@ html.desk-on .ed-backbar { display: none; }
   .ed-top__nav a::after { left: 9px; right: 9px; }
 }
 @media (max-width: 359px) {
-  .ed-top > .ed-top__brand { grid-column: 1 / -1; }
-  .ed-top > .admin-bell, .ed-top > .ed-top__who { grid-row: 2; }
+  .ed-top > .ed-top__brand { grid-column:1 / 3; }
+  .ed-top > .ed-association { grid-row:1; }
+  .ed-top > .admin-bell, .ed-top > .ed-top__who { grid-row:2; }
+  .ed-top > .admin-mode { grid-column:1; }
+  .ed-top > .admin-mode button { padding:0 3px; font-size:12px; }
+  .ed-top:not(:has(.admin-mode)) > .ed-top__nav { grid-column:1 / -1; grid-row:3; }
 }
 @media (min-width: 960px) {
   #entryDesk { --gut: 28px; --hd: 80px; }
@@ -361,7 +379,7 @@ html[data-app-mode="full"] body { --kt-accent: #0f5c63; --kt-accent-d: #0a4248; 
   --pri: #0f5c63; --pri-l: #0f7f8a; --pri-d: #0a4248; --pri-bg: #e3f1f2; --accent: #0f5c63; --accent-l: #0a4248; --accent-bg: #e3f1f2; }
 html[data-app-mode="full"] .ed-top { background: #f1f7f7; }
 html[data-app-mode="full"] .ed-top__sub { color: var(--st-navy); font-weight: 800; }
-@media (min-width: 1360px) and (max-width: 1539px) {
+@media (min-width: 1360px) and (max-width: 1639px) {
   html[data-app-mode="full"] .ed-top__sub { display: none; }
 }
 
@@ -387,6 +405,26 @@ html[data-app-mode="full"] .pdb-card .pdb-actions { opacity: 1; flex-direction: 
 html[data-app-mode="full"] .pdb-card .pdb-actions button { min-height: 36px; border: var(--st-hair); border-radius: 4px; background: var(--st-white); color: var(--st-navy); }
 html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border: var(--st-hair); border-radius: 4px; box-shadow: none; }
 
+@media (min-width:1200px) and (max-width:1439px) {
+  .ed-top { column-gap:8px; }
+  .ed-top__nav a { padding-inline:7px; }
+  .ed-top .admin-mode button { padding-inline:9px; }
+}
+@media (min-width:681px) and (max-width:959px) {
+  .ed-top { gap:0 6px; }
+  .ed-top .admin-mode button { padding-inline:6px; }
+  .ed-top__brand { gap:5px; }
+  .ed-top__org { font-size:16px; }
+  .ed-top__who { padding-left:0; }
+  .ed-top__out { padding-inline:6px; }
+}
+@media (min-width:681px) and (max-width:999px) {
+  .ed-top__name,.ed-top__role,.ed-top__org small { display:none; }
+}
+@media (max-width:680px) {
+  html[data-app-mode="full"] .ed-top__nav { flex-wrap:wrap; }
+  html[data-app-mode="full"] .ed-top__nav a { flex:1 1 30%; padding-inline:3px; }
+}
 /* 大会運営モードは項目が多いので、幅が足りない間はナビを2段目へ回して重ならないようにする */
 @media (min-width: 681px) and (max-width: 1359px) {
   html[data-app-mode="full"] .ed-top { height: auto; min-height: 56px; flex-wrap: wrap; row-gap: 0; padding-top: 6px; }

@@ -1,7 +1,8 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;color:#152943;background:#f5f6f8;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN",sans-serif;font-variant-numeric:tabular-nums}
-header{background:#112642;color:white;display:flex;align-items:center;justify-content:space-between;padding:0 3vw;gap:8px}
+header{flex-wrap:wrap;background:#112642;color:white;display:flex;align-items:center;justify-content:space-between;padding:0 3vw;gap:8px}
+header a[target]{border:1px solid #9eafc3;border-radius:4px;padding:0 10px;min-height:44px;display:inline-flex;align-items:center;font-weight:700}
 header a{padding:12px 0;color:inherit;text-decoration:none}
 main{margin:18px auto;width:95%;max-width:1680px}
 h1{font-size:23px;margin:0}

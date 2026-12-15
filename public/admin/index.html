@@ -5,6 +5,67 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="ktta-release-version" content="__KTTA_RELEASE_VERSION__">
 <title>KTTA Platform - Admin Console</title>
+<script>
+(() => {
+  // CSSより先に監視を開始。共通JSも複数のCSSも届かない初回だけを対象にする。
+  const pendingStyles = () => Array.from(document.querySelectorAll('link[rel="stylesheet"]')).filter(l => !l.sheet);
+  function recovery() {
+    const note = document.getElementById("bootDelay");
+    if (!note) return;
+    note.hidden = false;
+    note.querySelector("button").onclick = () => location.reload();
+    // 応答待ちのスタイルで案内まで白紙になるのを防ぐ。
+    for (const link of pendingStyles()) {
+      link.addEventListener("load", () => { link.media = "all"; }, { once:true });
+      link.media = "print";
+    }
+  }
+  const timer = setTimeout(() => {
+    if (!window.TT && !location.search && /^(#(list|tournaments)?)?$/.test(location.hash)
+        && !document.hidden && navigator.onLine && document.getElementById("bootDelay")
+        && pendingStyles().length >= 2) {
+      try {
+        const key = "ktta.admin.lastBootRetry";
+        if (Date.now() - Number(sessionStorage.getItem(key)) > 300000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          location.reload();
+          return;
+        }
+      } catch (_) { /* 保存できない端末では手動のみにする */ }
+    }
+    recovery();
+  }, 8000);
+  window.addEventListener("DOMContentLoaded", () => {
+    clearTimeout(timer);
+    if (typeof A === "undefined") return recovery();
+    document.getElementById("bootDelay").hidden = true;
+    A.init([
+      "/admin/record-history.css?v=20261213",
+      "/admin/player-ledger.css?v=20261213d",
+      "/admin/entry-statistics.css?v=20261213s",
+      "/shared/court-board.css",
+      "/shared/download-names.js",
+      "/shared/court-board.js",
+      "/shared/event-gender.js",
+      "/shared/tournament-templates.js",
+      "/shared/tie-order.js",
+      "/shared/bracket-layout.js",
+      "/shared/submission-editor.js?v=20261209b",
+      "/shared/player-search.js",
+      "/shared/player-match-records.js",
+      "/admin/record-history.js?v=20261213",
+      "/shared/jtta-csv.js?v=20261213a",
+      "/admin/player-ledger.js?v=20261213d",
+      "/admin/kushiro.js",
+      "/admin/admin-core.js",
+      "/admin/entry-desk.js?v=20261214kl",
+      "/admin/entry-statistics.js?v=20261213s",
+      "/admin/participation.js?v=20261203f",
+      "/admin/admin-app.js?v=20261214-operator-mail",
+    ]);
+  });
+})();
+</script>
 <link rel="icon" type="image/svg+xml" href="/shared/ktta-mark.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="/shared/assets/icon-192.png">
 <link rel="apple-touch-icon" href="/shared/assets/icon-192.png">
@@ -1417,13 +1478,12 @@ html body .toast { z-index: 100001; }
 <link rel="stylesheet" href="/shared/site-tone.css">
 
 <link rel="stylesheet" href="/admin/entry-desk.css?v=20261213-logo">
-<link rel="stylesheet" href="/admin/record-history.css?v=20261213">
-<link rel="stylesheet" href="/admin/player-ledger.css?v=20261213d">
-<link rel="stylesheet" href="/admin/entry-statistics.css?v=20261213s">
-<link rel="stylesheet" href="/shared/court-board.css">
 <style>html:not([data-operator-role="owner"]) [data-owner-only] { display: none !important; }</style>
 </head>
 <body>
+<div id="bootDelay" hidden role="status" style="padding:16px;text-align:center">読み込みに時間がかかっています。
+  <button type="button" class="btn" style="min-height:44px">再読み込み</button>
+</div>
 
 <!-- KTTA Platform Admin ヘッダー -->
 <div class="admin-hero">
@@ -1439,6 +1499,7 @@ html body .toast { z-index: 100001; }
  </a>
  <span class="admin-badge">ADMIN</span>
  </div>
+ <a id="associationSite" class="ed-association" href="https://www.kushirotta.jp/" target="_blank" rel="noopener noreferrer" aria-label="協会サイト（新しいタブで開く）">協会サイト</a>
  <div class="admin-actions">
  <a href="/" target="_blank" rel="noopener" class="btn btn-ghost"
     style="background:rgba(255,255,255,.08); color:#fff; border-color:transparent">一般公開画面</a>
@@ -1714,30 +1775,9 @@ html body .toast { z-index: 100001; }
 </div>
 
 <script src="/shared/common.js" defer></script>
-<script src="/shared/download-names.js" defer></script>
-<script src="/shared/court-board.js" defer></script>
 <script src="/admin/session-guard.js?v=20261203h" defer></script>
 <script src="/admin/login-security.js?v=20261213a" defer></script>
 <script src="/admin/admin-login.js?v=20261213a" defer></script>
-<script>
-window.addEventListener("DOMContentLoaded", () => A.init([
-  "/shared/event-gender.js",
-  "/shared/tournament-templates.js",
-  "/shared/tie-order.js",
-  "/shared/bracket-layout.js",
-  "/shared/submission-editor.js?v=20261209b",
-  "/shared/player-search.js",
-  "/shared/player-match-records.js",
-  "/admin/record-history.js?v=20261213",
-  "/shared/jtta-csv.js?v=20261213a",
-  "/admin/player-ledger.js?v=20261213d",
-  "/admin/kushiro.js",
-  "/admin/entry-desk.js?v=20261214kl",
-  "/admin/entry-statistics.js?v=20261213s",
-  "/admin/participation.js?v=20261203f",
-  "/admin/admin-app.js?v=20261214-operator-mail",
-]));
-</script>
 
 </body>
 </html>

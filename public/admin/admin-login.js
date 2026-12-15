@@ -71,26 +71,34 @@ const A = {
    operations: ["tie-order", "bracket-layout", "kushiro", "player-match-records"],
  };
  const optional = new Set(Object.values(groups).flat());
- const key = src => src.split("/").pop().split("?")[0].replace(/\.js$/, "");
+ const key = src => src.split("/").pop().split("?")[0].replace(/\.(?:js|css)$/, "");
  const loaded = new Map();
  function resources(hash) {
    const page = hash.slice(1).split("/")[0];
    if (!A.entryOnly || A.spectatorOnly) return appScripts;
+   if (["", "list", "tournaments"].includes(page)) {
+     return appScripts.filter(src => ["admin-core", "entry-desk"].includes(key(src)));
+   }
    let dependencies = groups[page];
    if (["t","tournament","entries"].includes(page)) dependencies = groups.desk;
-   if (["", "list", "tournaments", "more", "spectator-trial"].includes(page)) dependencies = [];
+   if (["more", "spectator-trial"].includes(page)) dependencies = [];
    if (!Array.isArray(dependencies)) return appScripts;
    return appScripts.filter(src => !optional.has(key(src)) || dependencies.includes(key(src)));
  }
  function load(src) {
    if (loaded.has(src)) return loaded.get(src);
    const ready = new Promise((resolve, reject) => {
-     const script = document.createElement("script");
-     script.async = false;
-     script.src = src;
-     script.onload = resolve;
-     script.onerror = () => { loaded.delete(src); reject(new Error("画面を読み込めませんでした")); };
-     document.head.appendChild(script);
+     const css = /\.css(?:\?|$)/.test(src);
+     const asset = document.createElement(css ? "link" : "script");
+     if (css) { asset.rel = "stylesheet"; asset.href = src; }
+     else { asset.async = false; asset.src = src; }
+     asset.onload = resolve;
+     asset.onerror = () => {
+       loaded.delete(src);
+       asset.remove();
+       reject(new Error("画面を読み込めませんでした"));
+     };
+     document.head.appendChild(asset);
    });
    loaded.set(src, ready);
    return ready;

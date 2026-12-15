@@ -31,6 +31,10 @@ test("運営の両モードで協会名の右にロゴが並び、通知・ア�
         await page.goto(origin + "/admin/?mode-fixture=" + mode + "#list");
         const header = page.locator(".ed-top");
         await header.waitFor();
+        const site = header.getByRole("link", { name:/協会サイト/ });
+        assert.equal(await site.getAttribute("href"), "https://www.kushirotta.jp/");
+        assert.equal(await site.getAttribute("target"), "_blank");
+        assert.match(await site.getAttribute("rel"), /noreferrer/);
         assert.equal(await page.locator("html").getAttribute("data-app-mode"),mode);
         for (const width of widths) {
           await page.setViewportSize({width,height:812});
@@ -43,6 +47,12 @@ test("運営の両モードで協会名の右にロゴが並び、通知・ア�
             const contains = r => r.left >= -1 && r.right <= el.clientWidth + 1;
             const brand = rect(".ed-top__brand"), logo = rect(".ed-top__platform"), name = rect(".ed-top__org");
             const bell = rect(".admin-bell"), account = rect(".ed-top__out");
+            const jump = rect(".ed-association");
+            const free = [...el.children].filter(item => !item.matches(".ed-association")).every(item => {
+              const r = item.getBoundingClientRect();
+              return r.width === 0 || r.right <= jump.left + 1 || r.left >= jump.right - 1 ||
+                r.bottom <= jump.top + 1 || r.top >= jump.bottom - 1;
+            });
             const operator = el.querySelector(".ed-top__name");
             return [
               logo.left >= name.right && logo.right <= brand.right + 1 && logo.top >= brand.top && logo.bottom <= brand.bottom,
@@ -50,9 +60,10 @@ test("運営の両モードで協会名の右にロゴが並び、通知・ア�
               bell.top >= brand.bottom - 1 || logo.right <= bell.left + 1,
               el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
               operator.scrollWidth <= operator.clientWidth + 1,
+              contains(jump) && jump.height >= 44 && free,
             ];
           });
-          assert.deepEqual(geometry,[true,true,true,true,true],mode + "/" + engine.name() + "/" + width);
+          assert.deepEqual(geometry,[true,true,true,true,true,true],mode + "/" + engine.name() + "/" + width);
           if (engine === chromium && [375,1440].includes(width) && process.env.KTTA_LOGO_SCREENSHOTS) {
             await header.screenshot({ path:path.join(process.env.KTTA_LOGO_SCREENSHOTS,
               "20261213_実装_" + mode + "_" + width + ".png"), animations:"disabled" });

@@ -783,6 +783,13 @@
   }
 
   // ── モーダル ──
+  // 管理画面の各ヘッダーでリンク先と別タブの設定をそろえる。
+  function associationLink() {
+    const link = document.getElementById("associationSite")?.cloneNode(true);
+    link?.removeAttribute("id");
+    return link;
+  }
+
   function openModal(title, bodyEl, footEl, opts) {
     opts = opts || {};
     const bg = h("div", { className: "modal-bg" });
@@ -799,6 +806,10 @@
       h("div", { className: "modal-title" }, title),
       h("button", { className: "modal-close", "aria-label": "閉じる", onClick: dismiss, innerHTML: "×" })
     );
+    if (document.documentElement.classList.contains("auth-gate")) {
+      const site = associationLink();
+      if (site) head.insertBefore(site, head.lastElementChild);
+    }
     const body = h("div", { className: "modal-body" });
     if (bodyEl) body.appendChild(bodyEl);
     box.append(head, body);
@@ -1311,7 +1322,7 @@
   global.TT = {
     GENDERS, CATS, EV_TYPES, ROUNDS, PLACES,
     parseTieFormat, tieScore, summarizeTie, leagueTableEl,
-    h, esc, clear, api, toast, showLoading, hideLoading,
+    h, esc, clear, api, toast, showLoading, hideLoading, associationLink,
     ratingLabel, ratingBadge,
     lookupFurigana, parsePaste,
     fmtDate, fmtDateShort, fmtDuration, fmtScore, computePlayerStats, playerStatsSection,

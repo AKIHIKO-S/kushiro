@@ -743,3 +743,12 @@
  #playerLedger .pl-older{width:3.7em}
  #playerLedger .pl-mfilter{padding-left:4px}
 }
+
+/* スマホの個人明細では全体ヘッダーの代わりに戻る操作と並べる。 */
+#playerLedger .identity .ed-association { display:none }
+@media(max-width:790px){
+  #playerLedger .identity .ed-association { display:inline-flex; margin-left:auto }
+  #playerLedger .ed-association { color:white; background:transparent; padding-inline:8px; font-size:13px }
+  #playerLedger .identity .meta-line { row-gap:0 }
+  #playerLedger .identity .meta-line .ed-association+span { flex-basis:50% }
+}

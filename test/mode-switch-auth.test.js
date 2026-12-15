@@ -14,7 +14,7 @@ const fs = require("fs");
 const path = require("path");
 
 test("② 切替ボタンはオーナー権限のときだけ作る", () => {
-  const source = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "admin-app.js"), "utf8");
+  const source = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "admin-core.js"), "utf8");
   assert.ok(/if \(!\(A\.session && A\.session\.owner\)\) \{ box\.hidden = true; return box; \}/.test(source));
   assert.ok(source.includes("A.renderModeSwitch();   // 権限が分かったので"), "権限が分かった時点で表示を作り直す");
 });

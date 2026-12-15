@@ -37,7 +37,7 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   const waitList=()=>page.locator(".ed-tl__row").first().waitFor();
   await waitList();
   await fits("受付一覧");
-  assert.equal(await page.locator("script[src*='player-ledger'],script[src*='entry-statistics'],script[src*='kushiro'],script[src*='bracket-layout']").count(),0);
+  assert.equal(await page.locator("script[src*='admin-app'],link[href*='player-ledger'],link[href*='entry-statistics'],script[src*='player-ledger'],script[src*='entry-statistics'],script[src*='kushiro'],script[src*='bracket-layout']").count(),0);
   await page.route("**/admin/player-ledger.js*",route=>route.abort(),{times:1});
   await page.locator('.ed-top a[href="#players"]').first().click();
   await page.click("#pageLoadRetry");

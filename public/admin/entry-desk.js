@@ -123,6 +123,7 @@
             h("span", {}, "KTTA", h("br", {}), "Platform")),
           h("small", { class: "ktta-release" }, doc.querySelector?.('meta[name="ktta-release-version"]')?.content || ""))),
       h("span", { class: "ed-top__sub" }, isFull() ? "大会運営(ベータ版)" : "申込の受付"),
+      root.TT.associationLink?.(),
       (app().buildBell ? app().buildBell() : null),   // 通知の鈴(新しい申込・変更の数)
       (app().buildModeSwitch ? (() => { const sw = app().buildModeSwitch(); return sw && sw.hidden ? null : sw; })() : null),   // 申込集計 / 大会運営(ベータ版) の切替
       h("nav", { class: "ed-top__nav", "aria-label": "主な画面" }, nav),
@@ -150,10 +151,10 @@
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
         loginSettings(closeSheet),
-        h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().exportReportCSV(true); } }, "全選手 CSV"),
-        !app().entryOnly && !app().spectatorOnly ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().exportReportCSV(false); } }, "全試合 CSV") : null,
-        s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openOwnerPanel(); } }, "システム管理（オーナー）") : null,
-        s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().openSettings(); } }, "管理設定") : null,
+        h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("exportReportCSV", true); } }, "全選手 CSV"),
+        !app().entryOnly && !app().spectatorOnly ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("exportReportCSV", false); } }, "全試合 CSV") : null,
+        s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("openOwnerPanel"); } }, "システム管理（オーナー）") : null,
+        s && s.owner ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("openSettings"); } }, "管理設定") : null,
         h("button", { class: "ed-btn ed-btn--danger", type: "button", onclick: () => app().logout() }, "ログアウト")),
     ]);
   }
@@ -240,7 +241,7 @@
       h("div", { class: "ed-head" }, h("h1", {}, isFull() ? "運営する大会を選ぶ" : "受付する大会を選ぶ"),
         h("div", {class:"ed-filters"},
           h("a", {class:"ed-btn",href:"/admin/historical-results.html?queue=1"}, "未照合の選手"),
-          isFull() ? null : h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().newTournament() }, "大会をつくる"))),
+          isFull() ? null : h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().fromList("newTournament") }, "大会をつくる"))),
       d.items.length > 1 ? h("div", { class: "ed-tools" },
         h("div", { class: "ed-find" }, h("input", { class: "ed-search", type: "search", value: S.lq, placeholder: "大会名で探す", "aria-label": "大会を探す",
           oninput: (e) => { S.lq = e.target.value; renderTl(); } })),

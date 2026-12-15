@@ -6247,7 +6247,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
-        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);

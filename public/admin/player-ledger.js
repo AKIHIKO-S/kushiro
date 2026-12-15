@@ -200,7 +200,7 @@
     dialog.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) dialog.close(); });
     const paperOnly = h("div", { className: "pl pl-paperonly", "aria-hidden": "true" });
     dialog.addEventListener("close", () => paperOnly.replaceChildren());
-    const pinned = h("div", { className: "pl-pinned", hidden: "", "aria-hidden": "true" });
+    const pinned = h("div", { className: "pl-pinned", hidden: "" });
     const rosterForm = h("div", { className: "pl-rosterform" });
     const hits = h("span", { className: "pl-hits", role: "status" });
     const rosterEl = h("div", { className: "pl-roster" });
@@ -516,11 +516,14 @@
     // ── 詳細 ──
     function hero(rec) {
       const p = rec.full, t = totals(periodGames());
-      pinned.replaceChildren(h("strong", {}, p.name || ""), h("span", {}, t.wins + "勝 " + t.losses + "敗"));
+      pinned.replaceChildren(h("strong", { "aria-hidden": "true" }, p.name || ""),
+        h("span", { "aria-hidden": "true" }, t.wins + "勝 " + t.losses + "敗"));
+      const site = TT.associationLink();
+      if (site) pinned.append(site);
       return h("section", { className: "identity" },
         h("div", { className: "profile" },
           h("div", { className: "meta-line" },
-            h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"),
+            h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"), TT.associationLink(),
             h("span", {}, "選手ID ", h("b", {}, playerNumber(p))), jttaMark(!!(rec.jtta && rec.jtta.verified))),
           h("div", { className: "name" }, h("h1", { tabindex: "-1" }, p.name || ""), h("span", {}, p.furigana || "")),
           h("div", { className: "team" }, h("strong", {}, p.team || "所属未登録"),
