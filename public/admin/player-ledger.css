@@ -572,6 +572,28 @@
 .pl .stats-teams dd{overflow-wrap: anywhere;}
 .pl .stats-teams dl > div:first-child dd{font-weight: 700; color: var(--navy);}
 .pl .stats-teams small{display: inline-block;}
+.pl .stats-teams{container: affiliation-history / inline-size;}
+.pl .stats-team-history summary{padding-block: 8px; cursor: pointer; color: var(--navy); font-weight: 600;}
+.pl .stats-team-history ul{padding: 0; margin: 0; list-style: none;}
+.pl .stats-team-history li{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 32%);
+  grid-template-areas: "date date" "event team";
+  align-items: baseline;
+  gap: 3px 12px;
+  padding: 8px 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.pl .stats-team-history time{grid-area: date; white-space: nowrap; color: var(--muted); font-size: 13px;}
+.pl .stats-team-event{grid-area: event; color: var(--deep); font-weight: 600;}
+.pl .stats-team-name{grid-area: team; color: var(--ink);}
+.pl :is(.stats-team-event, .stats-team-name){min-width: 0; overflow-wrap: anywhere;}
+@container affiliation-history (min-width: 460px){
+  .pl .stats-team-history li{
+    grid-template-columns: 5.75rem minmax(0, 1fr) minmax(0, 27%);
+    grid-template-areas: "date event team";
+  }
+}
 @container stats (min-width: 400px){
 .pl .stats-grid .stats-year{grid-template-columns: auto minmax(0, 1fr) 72px 52px 80px;
     gap: 9px;}

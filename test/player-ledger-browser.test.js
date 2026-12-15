@@ -17,11 +17,13 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   const other = db.createPlayer({ name: "合成 見本", team: "検証西部", branch: "根室", gender: "male" });
   db.addAffiliation(player.id, { team: "兼籍先" });
   const events = ["混合ダブルス", "女子ダブルス", "女子シングルス"];
+  const longTournament = "合成大会 第19回くしろオープン／PMシニアオープン（ラージボール）";
   const finalEvent = { "女子ダブルス": "女子ダブルス（一般）", "女子シングルス": "女子1位2位トーナメント" };
   for (const date of ["2026-05-01", "2026-03-01", "2024-05-01", "2022-05-01"]) {
     const cup = db.createTournament({ name: "合成大会" + date, date, public_view_enabled: false });
     if (date === "2026-05-01") {
-      assert.ok(!db.historicalReviewStore().seedRoster(cup.id, "女子シングルス", [
+      const archival = db.createTournament({ name: longTournament, date, public_view_enabled: false });
+      assert.ok(!db.historicalReviewStore().seedRoster(archival.id, "女子シングルス", [
         { slot: 1, name: player.name, player_id: player.id, team: "最新大会クラブ" },
         { slot: 2, name: other.name, player_id: other.id, team: other.team },
       ]).error);
@@ -102,6 +104,28 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   const history = box.locator(".stats-teams details");
   await history.locator("summary").click();
   assert.match(await history.innerText(), /2026\/05\/01.*最新大会クラブ/s);
+  const historyRow = history.getByRole("listitem").first();
+  assert.equal(await historyRow.locator(".stats-team-event").textContent(), longTournament);
+  for (const width of [375, 1024, 1366, 1600]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await historyRow.evaluate(el => {
+      const row = el.getBoundingClientRect();
+      const fields = [...el.children].map(n => {
+        const layout = document.createRange();
+        layout.selectNodeContents(n);
+        return [...layout.getClientRects()].filter(r => r.width > 0);
+      });
+      const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      return {
+        dateLines: fields[0].length, titleLines: fields[1].length,
+        contained: fields.flat().every(r => r.left >= row.left - 1 && r.right <= row.right + 1),
+        overlap: fields.some((a,i) => fields.slice(i+1).some(b => a.some(r => b.some(t => overlaps(r,t))))),
+      };
+    });
+    assert.equal(layout.dateLines, 1, `${width}px`);
+    assert.ok(layout.titleLines <= 4 && layout.contained && !layout.overlap, `${width}px: ${JSON.stringify(layout)}`);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
   const categories = box.locator(".stats-categories tbody tr");
   assert.deepEqual(await categories.locator("th").allTextContents(), events);
   assert.deepEqual(await categories.locator("td:nth-child(2)").allTextContents(), ["1大会", "1大会", "1大会"]);
