@@ -129,6 +129,10 @@ test("原本の氏名が不明な枠も検索でき、原本の誤字を直し�
       if(req.method()==="GET")return send({id:match.id,round:"決勝",rounds:["決勝"],games:[3,1],slots:[],
         current_slots:{winner:null,loser:null},sides:{winner:[side],loser:[opponent]}});
       const data=req.postDataJSON();saves.push(data);
+      if(data.sides.winner[0].new_name && !data.sides.winner[0].candidate_review)return route.fulfill({status:400,json:{
+        error:"登録する氏名の候補を確認してください",code:"historical_identity_candidate",side:"winner",index:0,
+        candidate_check:{name:data.sides.winner[0].new_name,candidates:[first],review:"合成の候補確認"},
+      }});
       const record=winner=>({round:"決勝",games:[3,1],winner:{slot:null,players:[winner]},loser:{slot:null,players:[opponent]}});
       return send({before:record(side),after:record({...side,new_profile:{name:data.sides.winner[0].new_name,team:side.team}}),
         holds:[],token:"new-player-preview"});
@@ -238,8 +242,15 @@ test("原本の氏名が不明な枠も検索でき、原本の誤字を直し�
   assert.equal(await savedName.inputValue(),slots[2].name);
   await savedName.fill("合成 甲助");
   await page.locator("#savedReviewPreview").click();
+  await dialog.getByText("「合成 甲助」で新規登録する場合の候補",{exact:true}).waitFor();
+  assert.ok((await dialog.getByRole("combobox",{name:"選手IDの候補",exact:true}).locator("option").allTextContents())
+    .some(label=>label.includes(first.number)));
+  await dialog.getByRole("checkbox",{name:"候補を確認し、別人として新規登録（非公開）",exact:true}).check();
+  assert.equal(await savedName.inputValue(),"合成 甲助");
+  await page.locator("#savedReviewPreview").click();
   await page.locator("#savedReviewPlan").getByText(/合成 甲助.*非公開で新規登録/).waitFor();
-  assert.equal(saves[4].sides.winner[0].new_name,"合成 甲助");
+  assert.equal(saves.at(-1).sides.winner[0].new_name,"合成 甲助");
+  assert.equal(saves.at(-1).sides.winner[0].candidate_review,"合成の候補確認");
   assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);

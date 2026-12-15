@@ -262,7 +262,7 @@
             <label id="firstSearchField" class="hidden">選手を氏名・ふりがなで検索<input id="firstSearch" type="search" maxlength="60" autocomplete="off"></label>
             <label id="firstResultsField" class="hidden">選手の検索結果<select id="firstResults"></select></label>
             <p id="firstSearchStatus" class="sub identity-search-status" role="status"></p>
-            <label id="firstChoicesField" class="hidden">原本の氏名から見つかった選手候補<select id="firstChoices"></select></label>
+            <label id="firstChoicesField" class="hidden"><span id="firstChoicesCaption">原本の氏名から見つかった選手候補</span><select id="firstChoices" aria-labelledby="firstChoicesCaption"></select></label>
             <label>選手ID（6桁）<input id="firstNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
           </div>
           <div id="partnerField" class="identity-person hidden">
@@ -271,7 +271,7 @@
             <label id="partnerSearchField" class="hidden">相方を氏名・ふりがなで検索<input id="partnerSearch" type="search" maxlength="60" autocomplete="off"></label>
             <label id="partnerResultsField" class="hidden">相方の検索結果<select id="partnerResults"></select></label>
             <p id="partnerSearchStatus" class="sub identity-search-status" role="status"></p>
-            <label id="partnerChoicesField" class="hidden">原本の氏名から見つかった相方の候補<select id="partnerChoices"></select></label>
+            <label id="partnerChoicesField" class="hidden"><span id="partnerChoicesCaption">原本の氏名から見つかった相方の候補</span><select id="partnerChoices" aria-labelledby="partnerChoicesCaption"></select></label>
             <label>相方の選手ID（6桁）<input id="partnerNumber" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"></label>
           </div>
         </div>
@@ -406,7 +406,7 @@
       const response = await fetch(url, { method, credentials:"same-origin", headers: body ? {"Content-Type":"application/json"} : {}, body:body ? JSON.stringify(body) : undefined });
       const json = await response.json().catch(() => ({}));
       if (!response.ok) throw Object.assign(new Error(response.status === 401 ? "管理画面にログインしてください" : response.status === 403 ? "オーナー権限でのログインが必要です" : json.error || "通信に失敗しました"),
-        {code:json.code,role:json.role,side:json.side,index:json.index});
+        {code:json.code,role:json.role,side:json.side,index:json.index,candidateCheck:json.candidate_check});
       return json;
     }
     const sourceNames = s => [s?.name,s?.partner_name].filter(Boolean).join("・");
@@ -1068,6 +1068,16 @@
             for(const el of [choose,create,change])el.addEventListener("change",compare);
             number.addEventListener("input",compare);
             compare();
+            const showRegistrationCandidates=check=>{
+              clearTimeout(searchTimer);searchVersion++;search.value="";
+              create.checked=false;number.value="";clearSuggestion();
+              registration.update({can_create:true,candidate_review:check.review});
+              fillIdentityChoices(choose,check.candidates,"候補から選ぶ");
+              p.guidance=check.guidance;
+              allow();compare();
+              searchStatus.textContent="「"+check.name+"」で新規登録する場合の候補";
+              choose.focus();
+            };
             if(compact) {
               name.hidden=true;
               linkedPerson.classList.add("hb-linked-role");
@@ -1082,7 +1092,8 @@
               bulk.onclick=()=>openBulkIdentity(url,{event,bulk_identity:{side,index}},number,bulk,change.checked||create.checked);
               controls.append(bulk);
             }
-            return {number,originalNumber:p.number,change,team,create,newName,editedName,registerTeam,registration,search,lookup,choose,allow};
+            return {number,originalNumber:p.number,change,team,create,newName,editedName,registerTeam,registration,search,lookup,choose,allow,
+              showRegistrationCandidates};
           });
           slotChoice.onchange=()=>{
             const selected=info.slots.find(s=>String(s.slot)===slotChoice.value);
@@ -1133,6 +1144,11 @@
       if(savedReviewRequest!==review || !$("savedReview").open)return;
       if(err.code==="historical_identity_candidate") {
         const f=review.fields[err.side]?.[err.index];
+        if(f && err.candidateCheck) {
+          f.showRegistrationCandidates(err.candidateCheck);
+          $("savedReviewStatus").textContent=err.message;
+          return;
+        }
         if(f?.editedName()) {
           f.create.checked=false;f.allow();
           f.search.value=f.newName.value.trim();f.lookup();f.search.focus();
@@ -1216,7 +1232,8 @@
         else data.sides[side]=review.fields[side].map(f=>({
           number:f.change.checked || f.number.value!==f.originalNumber ? f.number.value.trim() : "",
           replace:f.change.checked,team:f.team.value,create:f.create.checked,new_team:f.registerTeam.value,
-          ...(f.editedName() ? {new_name:f.newName.value.trim()} : {candidate_review:f.create.checked ? f.registration.review : ""})
+          candidate_review:f.create.checked ? f.registration.review : "",
+          ...(f.editedName() ? {new_name:f.newName.value.trim()} : {})
         }));
       }
       const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;
@@ -1496,6 +1513,7 @@
         slotGuidance=out.guidance || {};
         const fill=(role,rows,number,caption)=>{
           const input=$(role+"Number"), select=$(role+"Choices");
+          $(role+"ChoicesCaption").textContent=role==="first"?"原本の氏名から見つかった選手候補":"原本の氏名から見つかった相方の候補";
           input.readOnly=!!number;
           if(number)input.value=number;
           fillIdentityChoices(select,rows,caption);
@@ -1573,6 +1591,7 @@
         if($(create).checked) {
           $(role+"Choices").value="";
           $(role+"Number").value="";
+          message("","","identityMessage");
         }
         syncIdentityNumbers();
         if(!$(role+"NewProfile").hidden)$(role+"NewName").focus();
@@ -1580,7 +1599,10 @@
       $(role+"Choices").onchange=e=>{
         $(role+"Number").value=e.target.value;
         resetIdentitySearch(role,true);
-        if(e.target.value)$(create).checked=false;
+        if(e.target.value) {
+          $(create).checked=false;
+          message("","","identityMessage");
+        }
         syncIdentityNumbers();
       };
       for(const el of [results,choices,$(create),$("replaceIdentity")])el.addEventListener("change",()=>compareSlot(role));
@@ -1610,7 +1632,7 @@
           const name=$(role+"NewName").value.trim(), source=role==="first"?slot.name:slot.partner_name;
           if(option.manual_name || name!==source) data[role+"_profile"]={name,
             ...(option.manual_name ? {team:$(role+"NewTeam").value.trim()} : {})};
-          else if(option.review)data[role+"_candidate_review"]=option.review;
+          if(option.review)data[role+"_candidate_review"]=option.review;
         }
         const found=identityAffiliationTrial || await request(base+"/identity","POST",{...data,preview:true});
         if(revision!==identityRevision)return;
@@ -1659,7 +1681,22 @@
       } catch(err){
         $("identityForm").inert=false;
         resetIdentityAffiliations();
-        if(err.code==="historical_identity_candidate" && data?.[err.role+"_profile"]) {
+        if(err.code==="historical_identity_candidate" && err.candidateCheck && data?.["create_"+err.role]) {
+          const role=err.role, check=err.candidateCheck;
+          slotRegistration[role].review=check.review;
+          slotGuidance[role]=check.guidance;
+          const create=role==="first"?"createFirst":"createPartner", person=role==="first"?"選手":"相方";
+          $(create).checked=false;
+          $(create+"Label").textContent="候補を確認し、別人として"+person+"を新規登録";
+          resetIdentitySearch(role,true);
+          const choices=$(role+"Choices");
+          fillIdentityChoices(choices,check.candidates,"候補を選択");
+          $(role+"ChoicesCaption").textContent="「"+check.name+"」で新規登録する場合の候補";
+          $(role+"ChoicesField").classList.remove("hidden");
+          syncIdentityNumbers();compareSlot(role);
+          message(err.message,"error","identityMessage");
+          choices.focus();
+        } else if(err.code==="historical_identity_candidate" && data?.[err.role+"_profile"]) {
           const role=err.role;
           $(role==="first"?"createFirst":"createPartner").checked=false;
           syncIdentityNumbers();

@@ -108,7 +108,6 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
   const ledgerPath = `/api/admin/historical-ledgers/${cup.id}?${new URLSearchParams({ event })}`;
-  const pagePath = "/admin/historical-results.html?" + new URLSearchParams({ tournament: cup.id, event });
 
   let browser;
   t.after(async () => {
@@ -128,7 +127,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     await page.screenshot({ path: path.join(folder, "20261215_"+label+"_"+engine+"_"+page.viewportSize().width+"px.png"), animations: "disabled" });
   }
 
-  async function openPage(contextTest) {
+  async function openPage(contextTest, selectedEvent = event) {
     const context = await browser.newContext({ viewport, isMobile: true, hasTouch: true, serviceWorkers: "block" });
     contextTest.after(() => context.close());
     await context.route("**/*", route =>
@@ -143,7 +142,7 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     contextTest.after(() => assert.deepEqual(errors, []));
-    await page.goto(base + pagePath);
+    await page.goto(base + "/admin/historical-results.html?" + new URLSearchParams({ tournament: cup.id, event: selectedEvent }));
     await page.locator("#batchRows > li[data-candidate], #batchRows > li[data-saved]").first().waitFor();
     assert.equal(await page.locator("#batchFocusMode").getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#batchRoundMode").getAttribute("aria-pressed"), "false");
@@ -334,5 +333,66 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     assert.equal(readMatch().historical_winner_partner_id, winner.partner.id);
     assert.deepEqual([readMatch().winner_sets,readMatch().loser_sets,readMatch().sets_json],
       [before.winner_sets,before.loser_sets,before.sets_json]);
+  });
+
+  await t.test("氏名の空白補正と候補の再確認から、別人の新規登録を完了できる", async subtest => {
+    const singles = "合成の男子シングルス";
+    const originals = ["架空森海人", "例示 遠星江"];
+    const entered = ["架空 森海人", "合成 折庭代"];
+    const candidates = ["架空 森海名", "合成 折庭世"].map(name=>db.createPlayer({ name, team:"合成候補クラブ" }));
+    const seeded = store.seedRoster(cup.id, singles, originals.map((name,i)=>({slot:i+1,name,team:"合成原本クラブ"})),
+      [{round,slot_a:1,slot_b:2,source:"合成原本"}]);
+    assert.ok(!seeded.error, seeded.error);
+    const page = await openPage(subtest, singles);
+    const row = page.locator("#batchRows > li[data-candidate]");
+    const form = page.locator("#batchInlineEditor #identitySection");
+    const name = form.getByLabel("原本で確認した氏名", {exact:true});
+    const distinct = form.getByLabel("候補を確認し、別人として選手を新規登録する", {exact:true});
+    const submit = form.locator("#identitySubmit");
+    const slot = number => store.getIdentitySlot(cup.id,singles,number);
+    const before = db.getPlayers().length;
+
+    await row.getByRole("button", {name:"枠1のID照合",exact:true}).click();
+    await distinct.check();
+    await name.fill(entered[0]);
+    const confirmation = await confirmSlotIdentity(page,submit,true);
+    assert.ok(confirmation.includes(entered[0]));
+    await form.waitFor({state:"hidden"});
+    assert.equal(db.getPlayer(slot(1).player_id).name,entered[0]);
+    assert.notEqual(slot(1).player_id,candidates[0].id);
+
+    await row.getByRole("button", {name:"枠2のID照合",exact:true}).click();
+    await form.getByLabel("選手を新規登録する",{exact:true}).check();
+    await name.fill(entered[1]);
+    const [response]=await Promise.all([
+      page.waitForResponse(res=>res.url().endsWith("/identity") && res.request().method()==="POST"),
+      submit.click(),
+    ]);
+    const challenge=await response.json();
+    assert.equal(challenge.candidate_check?.name,entered[1],challenge.error);
+    const list = form.locator("#firstChoices");
+    await list.waitFor();
+    assert.equal(await form.locator("#firstChoicesCaption").textContent(),"「"+entered[1]+"」で新規登録する場合の候補");
+    assert.ok((await list.locator("option").allTextContents()).some(label=>label.includes(candidates[1].name)));
+    assert.equal(slot(2).player_id,null);
+    await assertMobileWidth(page,"訂正した氏名の候補");
+    await capture(page,"新規登録の候補確認");
+    await form.getByLabel("候補を確認し、別人として選手を新規登録",{exact:true}).check();
+    assert.equal(await name.inputValue(),entered[1]);
+    assert.equal(await form.locator("#identityMessage").textContent(),"");
+    const confirmed = await confirmSlotIdentity(page,submit,true);
+    assert.ok(confirmed.includes(entered[1]) && confirmed.includes("別人として"));
+    await form.waitFor({state:"hidden"});
+    assert.equal(await row.getByRole("button",{name:/枠\s*2.*勝者/u}).isEnabled(),true);
+
+    for(const [index,original] of originals.entries()) {
+      const current=slot(index+1), person=db.getPlayer(current.player_id);
+      assert.equal(current.name,original);
+      assert.equal(person.name,entered[index]);
+      assert.equal(person.historical_roster_private,1);
+      assert.match(person.player_no,/^\d{6}$/);
+      assert.notEqual(person.id,candidates[index].id);
+    }
+    assert.equal(db.getPlayers().length,before+2);
   });
 });

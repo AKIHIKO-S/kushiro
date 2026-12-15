@@ -13785,11 +13785,12 @@ function historicalTeamMatcher(tid,event,team) {
     AND event<>? AND disposition<>'absent' AND (player_id IS NOT NULL OR partner_player_id IS NOT NULL)`).all(tid,event));
   return p=>historicalAffiliation.affiliationMatch(p,team,t.date.slice(0,10),rows.all(p.id),event,t.name,others.get(p.id));
 }
-function historicalIdentityCandidates(slot) {
-  const pool = _loadPlayerMatchPool();
+function historicalIdentityCandidates(slot, {
+  pool = _loadPlayerMatchPool(),
+  merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all(),
+} = {}) {
   const guidance={};
   const active = new Map(pool.rows.map(p=>[p.id,p]));
-  const merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all();
   const successors = new Map(merged.map(p=>[p.id,p.merged_into]));
   const lookup = (name,team,role) => {
     const key = _playerNameKey(name);
@@ -13884,14 +13885,17 @@ function historicalRegistrationProfile(rawName, team) {
   return {name,key,team};
 }
 
+function historicalRegistrationReview(context,name,candidates) {
+  if (!candidates.length) return "";
+  // 姓名の間の空白だけを変えた場合は、確認済みの候補をそのまま使える。
+  const rows = candidates.map(({number,name,team})=>({number,name,team})).sort((a,b)=>a.number.localeCompare(b.number));
+  return crypto.createHash("sha256").update(JSON.stringify([...context,normalizeName(name).replace(/ /g,""),rows])).digest("hex");
+}
+
 function historicalRegistrationOption(context,name,team,id,candidates) {
   const manual_name = !id && historicalUnidentifiedName(name);
   const allowed = manual_name || (!id && !historicalRegistrationProfile(name,team).error);
-  // 候補の表示順や補助ラベルではなく、本人情報の変化で再確認する。
-  const rows = candidates.map(({number,name,team})=>({number,name,team})).sort((a,b)=>a.number.localeCompare(b.number));
-  // 候補や原本が変わったら、別人として登録する前に確認をやり直す。
-  const review = allowed && !manual_name && rows.length ? crypto.createHash("sha256").update(JSON.stringify(
-    [...context,name,team,rows])).digest("hex") : "";
+  const review = allowed && !manual_name ? historicalRegistrationReview(context,name,candidates) : "";
   return {allowed,review,...(manual_name ? {manual_name:true} : {})};
 }
 
@@ -13918,7 +13922,7 @@ function historicalSlotRegistrationOptions(slot) {
         delete row.preferred;
       }
     }
-    registration[role] = historicalRegistrationOption([slot.tournament_id,slot.event,slot.slot,role],
+    registration[role] = historicalRegistrationOption([slot.tournament_id,slot.event,slot.slot,role,name,team],
       name,team,id,candidates[role]);
   }
   return {...candidates,registration};
@@ -13929,16 +13933,25 @@ function historicalPlayerRegistration() {
   return {
     matchOption(tid,event,matchId,side,index,person,candidates=historicalIdentityCandidates({name:person.name}).first) {
       if (historicalUnidentifiedName(person.name)) return {allowed:false,review:""};
-      return historicalRegistrationOption(["match",tid,event,matchId,side,index],
+      return historicalRegistrationOption([tid,event,"match",matchId,side,index,person.name,person.team],
         person.name,person.team,person.id,candidates);
     },
-    validate(rawName,team,{candidatesReviewed=false}={}) {
+    validate(tid,event,position,rawName,team,review) {
       const profile=historicalRegistrationProfile(rawName,team);
-      if (profile.error || candidatesReviewed) return profile;
+      if (profile.error) return profile;
       pool ??= _loadPlayerMatchPool();
-      merged ??= sqlite.prepare("SELECT name FROM players WHERE merged_into IS NOT NULL").all().map(p=>_playerNameKey(p.name));
-      if (matchPersonToPlayers({name:profile.name},pool).candidates?.length || merged.includes(profile.key)) {
-        return {error:"既存の選手候補が見つかりました。候補を選んで照合してください",code:"historical_identity_candidate"};
+      merged ??= sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all();
+      const {first:candidates,guidance}=historicalIdentityCandidates({tournament_id:tid,event,name:profile.name,team},{pool,merged});
+      if (candidates.length) {
+        const current=historicalRegistrationReview([tid,event,...position],profile.name,candidates);
+        if (review!==current) return {
+          error:"既存の選手候補が見つかりました。本人がいれば照合し、別人なら新規登録を選び直してください。",
+          code:"historical_identity_candidate",
+          candidate_check:{name:profile.name,candidates,guidance:guidance.first,review:current},
+        };
+      } else if (matchPersonToPlayers({name:profile.name},pool).candidates?.length ||
+          merged.some(p=>_playerNameKey(p.name)===profile.key)) {
+        return {error:"候補に照合できるIDがありません。選手DBで既存IDまたは統合先を確認してください"};
       }
       return profile;
     },
@@ -13969,7 +13982,6 @@ function saveHistoricalIdentity(tid,event,data,actor) {
       const registration = historicalPlayerRegistration(), prepared = {...data};
       const names = new Set();
       const profiles=[], verifiedTeams={};
-      let options;
       for (const [,role,nameKey,teamKey,idKey,numberKey] of requested) {
         if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
         const manual = historicalUnidentifiedName(slot[nameKey]);
@@ -13983,17 +13995,8 @@ function saveHistoricalIdentity(tid,event,data,actor) {
           if (data.preview !== true && data.attested !== true) return {error:"新規登録する氏名を確認してください",role};
         }
         if (role === "partner" && !slot.partner_name) return {error:"相方の出場枠を確認してください",role};
-        const review = data[role+"_candidate_review"];
-        const useReview = !!review && !manual && entered === undefined;
-        if (useReview) {
-          options ??= historicalSlotRegistrationOptions(slot).registration;
-          if (review !== options[role].review) return {
-            error:"原本の出場枠または選手候補が変わりました。候補をもう一度確認してください",
-            code:"historical_identity_candidate",role,
-          };
-        }
-        const profile=registration.validate(entered?.name ?? slot[nameKey],
-          manual ? (entered.team ?? slot[teamKey] ?? "").trim() : slot[teamKey],{candidatesReviewed:useReview});
+        const profile=registration.validate(tid,event,[slot.slot,role,slot[nameKey],slot[teamKey]],entered?.name ?? slot[nameKey],
+          manual ? (entered.team ?? slot[teamKey] ?? "").trim() : slot[teamKey],data[role+"_candidate_review"]);
         if (profile.error) return {...profile,role};
         if (names.has(profile.key)) return {error:"同じ氏名を複数の位置に新規登録できません"};
         if (manual && profile.team) verifiedTeams[role]=profile.team;

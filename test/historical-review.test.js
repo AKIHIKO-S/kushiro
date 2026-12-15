@@ -812,6 +812,37 @@ test("候補を確認して別人を発番し、候補の差し替えと再送�
   assert.equal(db.getPlayers().length,before+1);
 });
 
+test("新規登録の氏名を直しても候補の確認から先に進める",()=>{
+  const t=db.createTournament({name:"候補再確認の合成大会"}), event="男子シングルス";
+  const original="架空森海人", spaced="架空 森海人", edited="架空 春咲也";
+  const similar=db.createPlayer({name:"架空 森海名",team:"合成候補クラブ"});
+  const similarToEdit=db.createPlayer({name:"架空 春咲谷",team:"別の合成クラブ"});
+  const seeded=store.seedRoster(t.id,event,[{slot:1,name:original,team:"合成原本クラブ"},{slot:2,name:"例示 梨原健",team:""}]);
+  assert.ok(!seeded.error,seeded.error);
+  const options=db.historicalSlotRegistrationOptions(store.getIdentitySlot(t.id,event,1));
+  assert.deepEqual(options.first.map(c=>c.number),[similar.player_no]);
+  const seen=options.registration.first.review;
+  const save=(name,review,opts)=>db.saveHistoricalIdentity(t.id,event,{slot:1,create_first:true,
+    first_profile:{name},first_candidate_review:review,...opts},"owner");
+  const before=db.getPlayers().length;
+  assert.equal(save(spaced,seen,{preview:true}).first?.name,spaced);
+  const changed=save(edited,seen,{preview:true});
+  assert.equal(changed.code,"historical_identity_candidate");
+  assert.deepEqual(changed.candidate_check.candidates.map(c=>c.number),[similarToEdit.player_no]);
+  assert.equal(changed.candidate_check.name,edited);
+  const preview=save(edited,changed.candidate_check.review,{preview:true});
+  assert.equal(preview.first?.name,edited);
+  assert.equal(db.getPlayers().length,before);
+  const saved=save(edited,changed.candidate_check.review,{attested:true,identity_token:preview.identity_token});
+  assert.ok(!saved.error,saved.error);
+  const person=db.getPlayer(saved.slots[0].player_id);
+  assert.equal(saved.slots[0].name,original);
+  assert.equal(person.name,edited);
+  assert.notEqual(person.id,similarToEdit.id);
+  assert.equal(person.historical_roster_private,1);
+  assert.equal(db.getPlayers().length,before+1);
+});
+
 test("旧台帳で統合された氏名から、現行の選手IDを候補として選べる", () => {
   const old=db.createPlayer({name:"旧録 三津子",team:"合成所属"}), active=db.createPlayer({name:"架空 実澄",team:"合成所属"});
   sql.prepare("UPDATE players SET merged_into=? WHERE id=?").run(active.id,old.id);
