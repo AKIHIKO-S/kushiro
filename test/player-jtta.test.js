@@ -114,13 +114,15 @@ test("変化が無い保存は何も書かない(更新日・履歴を汚さな�
 });
 
 test("一覧用の要約は選手IDだけを返し、JTTA IDを含まない", async () => {
-  await put(p2.id, { jtta_id: "9900", verified: true });
+  // 選手IDの一部と同じ文字列でも、JTTA IDが別の値として返ることだけを検出する。
+  await put(p2.id, { jtta_id: p2.id.split("-")[0], verified: true });
   const r = await call("GET", "/api/players/jtta-summary", { headers: asAdmin });
+  assert.strictEqual(r.status, 200);
   const j = json(r);
-  assert.ok(j.verified.includes(p2.id));
-  assert.ok(!j.verified.includes(p1.id));
-  assert.ok(j.linked.includes(p1.id));
-  assert.ok(!r.text.includes(MARK_ID) && !r.text.includes("9900"));
+  assert.deepStrictEqual({ ...j, linked: [...j.linked].sort() }, {
+    verified: [p2.id],
+    linked: [p1.id, p2.id, p3.id].sort(),
+  });
   assert.match(String(r.headers["cache-control"]), /no-store/);
 });
 
