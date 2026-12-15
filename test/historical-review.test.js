@@ -888,7 +888,7 @@ test("ダブルスの一方だけ新規登録でき、相方のIDが無効なら
 });
 
 test("氏名不明の出場枠に氏名を入力し、原本を変えずペア両選手を非公開で登録できる", () => {
-  const t=db.createTournament({name:"手入力の合成大会"});
+  const t=db.createTournament({name:"手入力の合成大会",date:"2025-04-14"});
   const event="男子ダブルス";
   const original="氏名要確認（枠1）";
   const existing=db.createPlayer({name:"合成 候補桐"});
@@ -927,6 +927,8 @@ test("氏名不明の出場枠に氏名を入力し、原本を変えずペア�
     assert.equal(player.name,profile.name);
     assert.equal(player.team,profile.team);
     assert.equal(player.historical_roster_private,1);
+    assert.deepEqual(db.getTournamentAffiliations(id,player.team).tournament_affiliations.map(a=>[a.date,a.team]),
+      [["2025-04-14",profile.team]]);
   }
 });
 
@@ -1444,7 +1446,7 @@ test("準決勝からのダブルスの自動反映も4選手にだけ記録し�
   assert.equal(store.getLedger("test-cup",event).candidates.length,2);
 });
 
-test("過去のダブルスの個別照合では選手ごとに現在の所属を選び、原本の所属と勝敗を残す", () => {
+test("過去のダブルスの個別照合では両選手の当時所属を記録し、登録所属と勝敗を残す", () => {
   const t=db.createTournament({name:"現在所属の選択の検証",date:"2025-07-01"});
   const event="女子ダブルス", matchId="affiliation-choice-doubles";
   const [a,b,c,d]=["架空 杏子","合成 空子","試験 波子","検証 風子"].map((name,i)=>
@@ -1461,19 +1463,15 @@ test("過去のダブルスの個別照合では選手ごとに現在の所属�
   const request={winner_side:"winner",sides:{winner:[{number:a.player_no},{number:b.player_no}]}};
   const save=data=>db.saveHistoricalMatchReview(t.id,event,matchId,{...request,...data},"owner");
   const first=save({preview:true});
-  assert.deepEqual(first.affiliation_conflicts.map(x=>x.source_team),["大会第一クラブ","大会第二クラブ"]);
+  assert.deepEqual(first.affiliation_conflicts,[]);
   assert.equal(db.getPlayer(a.id).team,"登録第一クラブ");
-  const choices={[a.player_no]:"source",[b.player_no]:"registered"};
-  assert.match(save({token:first.token,attested:true,affiliation_choices:{[a.player_no]:"任意の所属",[b.player_no]:"registered"}}).error,/選んで/);
-  db.updatePlayer(a.id,{team:"別途更新した所属"});
-  assert.match(save({token:first.token,attested:true,affiliation_choices:choices}).error,/確認/);
-  db.updatePlayer(a.id,{team:"登録第一クラブ"});
-  const again=save({preview:true});
-  assert.equal(save({token:again.token,attested:true,affiliation_choices:choices}).error,undefined);
-  assert.equal(db.getPlayer(a.id).team,"大会第一クラブ");
+  assert.deepEqual(db.getTournamentAffiliations(a.id,a.team).tournament_affiliations,[]);
+  assert.equal(save({token:first.token,attested:true}).error,undefined);
+  assert.equal(db.getPlayer(a.id).team,"登録第一クラブ");
   assert.equal(db.getPlayer(b.id).team,"登録第二クラブ");
-  assert.deepEqual(db.currentAffiliations(a.id).map(x=>x.team),["兼所属卓球部","大会第一クラブ"]);
-  assert.ok(db.listAffiliations(a.id).find(x=>x.team==="登録第一クラブ").end_date);
+  assert.deepEqual(db.currentAffiliations(a.id).map(x=>x.team),["登録第一クラブ","兼所属卓球部"]);
+  assert.equal(db.getTournamentAffiliations(a.id,a.team).display_team,"大会第一クラブ");
+  assert.equal(db.getTournamentAffiliations(b.id,b.team).display_team,"大会第二クラブ");
   const match=sql.prepare("SELECT * FROM matches WHERE id=?").get(matchId);
   assert.deepEqual([match.winner_id,match.historical_winner_partner_id,match.winner_team,match.winner_sets,match.loser_sets],
     [a.id,b.id,"大会第一クラブ / 大会第二クラブ",3,2]);
@@ -1481,22 +1479,62 @@ test("過去のダブルスの個別照合では選手ごとに現在の所属�
     [["大会第一クラブ","大会第二クラブ"]]);
 });
 
-test("出場枠の個別照合の所属選択は、確認後に選手DBの所属が変わったらやり直す", () => {
-  const t=db.createTournament({name:"出場枠の現在所属の検証"}), event="男子シングルス";
+test("古い出場枠の照合では開始・終了日を推定せず、より新しい大会の所属を優先する", () => {
+  const t=db.createTournament({name:"古い大会",date:"2024-07-01"}), event="男子シングルス";
+  const newer=db.createTournament({name:"新しい大会",date:"2025-07-01"});
   const a=db.createPlayer({name:"架空 改一",team:"登録卓球部"});
   store.seedRoster(t.id,event,[{slot:1,name:a.name,team:"大会卓球部"},{slot:2,name:"架空 改二",team:"検証卓球部"}]);
   const save=data=>db.saveHistoricalIdentity(t.id,event,{slot:1,number:a.player_no,...data},"owner");
-  const trial=save({preview:true});
-  assert.equal(trial.affiliation_conflicts[0].registered_team,"登録卓球部");
-  const first={affiliation_choices:{[a.player_no]:"source"},affiliation_token:trial.affiliation_token};
-  db.updatePlayer(a.id,{team:"別途変更した卓球部"});
-  assert.match(save(first).error,/もう一度/);
+  store.seedRoster(newer.id,event,[{slot:1,name:a.name,team:"最新大会クラブ",player_id:a.id},
+    {slot:2,name:"架空 改二",team:"検証卓球部"}]);
+  assert.equal(save({preview:true}).first.name,a.name);
   assert.equal(store.getIdentitySlot(t.id,event,1).player_id,null);
-  const next=save({preview:true});
-  const result=save({...first,affiliation_token:next.affiliation_token});
+  const result=save({});
   assert.equal(result.slots[0].player_id,a.id);
   assert.equal(result.slots[0].team,"大会卓球部");
-  assert.equal(db.getPlayer(a.id).team,"大会卓球部");
+  assert.equal(db.getPlayer(a.id).team,"登録卓球部");
+  const timeline=db.getTournamentAffiliations(a.id,a.team);
+  assert.equal(timeline.display_team,"最新大会クラブ");
+  assert.deepEqual(timeline.tournament_affiliations.map(a=>[a.date,a.team]),
+    [["2025-07-01","最新大会クラブ"],["2024-07-01","大会卓球部"]]);
+  assert.equal(db.getPlayers({showTournamentTeam:true,search:"最新大会クラブ"})[0].id,a.id);
+  const fixed=db.createPlayer({name:"修正確認 耀",team:"別登録クラブ"});
+  const replace=store.setIdentity(t.id,event,{slot:1,number:fixed.player_no,replace_identity:true,preview:true},"owner");
+  const correction=store.setIdentity(t.id,event,{slot:1,number:fixed.player_no,replace_identity:true,attested:true,
+    identity_token:replace.identity_token},"owner");
+  assert.ok(!correction.error,correction.error);
+  assert.deepEqual(db.getTournamentAffiliations(fixed.id,fixed.team).tournament_affiliations.map(a=>a.team),["大会卓球部"]);
+  assert.deepEqual(db.getTournamentAffiliations(a.id,a.team).tournament_affiliations.map(a=>a.team),["最新大会クラブ"]);
+});
+
+test("大会履歴は予定日・欠場・所属不明を除き、同じ最新日に異所属なら自動採用しない", () => {
+  const p=db.createPlayer({name:"仮名 複数所属",team:"登録クラブ"});
+  const partner=db.createPlayer({name:"仮名 ペア選手",team:"ペア登録クラブ"});
+  const event="男子シングルス";
+  for (const [i,date,team,absent] of [
+    [1,"2025-07-01","旧クラブ",false],[2,"2026-09-01","学校卓球部",false],
+    [3,"2026-09-01","地域クラブ",false],[4,"2026-10-11","所属要確認",false],
+    [5,"2026-10-12","欠場時のクラブ",true],[6,"2099-04-01","未来クラブ",false],
+  ]) {
+    const t=db.createTournament({name:"合成大会"+i,date});
+    assert.ok(!store.seedRoster(t.id,event,[{slot:1,name:p.name,team,player_id:p.id},
+      {slot:2,name:partner.name,team:partner.team,player_id:partner.id}]).error);
+    if (absent) assert.equal(store.setDisposition(t.id,event,1,{disposition:"absent",evidence:"合成原本で欠場確認"},"owner").slots[0].disposition,"absent");
+  }
+  const t=db.createTournament({name:"合成ダブルス原本",date:"2025-08-03"});
+  const doubles="男子ダブルス";
+  sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,
+    winner_id,historical_winner_partner_id,winner_name,historical_winner_partner_name,winner_team)
+    VALUES('tournament-affiliation-fallback',?,?,'決勝',7,'completed','historical_pdf',?,?,?,?,'主のクラブ / 相方のクラブ')`)
+    .run(t.id,doubles,p.id,partner.id,p.name,partner.name);
+  const result=db.getTournamentAffiliations(p.id,p.team);
+  assert.equal(result.latest_tournament_team_conflict,true);
+  assert.equal(result.display_team,undefined);
+  assert.deepEqual(new Set(result.tournament_affiliations.map(a=>a.team)),
+    new Set(["学校卓球部","地域クラブ","主のクラブ","旧クラブ"]));
+  assert.equal(db.getTournamentAffiliations(partner.id,partner.team).tournament_affiliations.find(a=>a.tournament_id===t.id).team,
+    "相方のクラブ");
+  assert.equal(db.getTournamentAffiliations(p.id,"学校卓球部").display_team,"学校卓球部");
 });
 
 test("中学生の過去大会は学校の略称を正式名で表示し、原本の表記を照合キーとして保持する", () => {

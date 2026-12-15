@@ -2077,7 +2077,7 @@ app.get("/api/admin/record-history/:kind/:id", requireAdmin, (req, res) => {
 // 公開閲覧は /api/public/players 系=サニタイズ済み を使う)。
 app.get("/api/players", requireAdmin, (req, res) => {
   const { search, gender, category, team, sort } = req.query;
-  res.json(db.getPlayers({ search, gender, category, team, sort }));
+  res.json(db.getPlayers({ search, gender, category, team, sort, showTournamentTeam: true }));
 });
 app.get("/api/players/teams-without-branch", requireAdmin, (req, res) => {
   res.json(db.teamsMissingBranches());
@@ -2681,7 +2681,9 @@ app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
       loser_main_name: m.loser_display_main_name ?? m.loser_main_name,
       loser_partner_name: m.loser_display_partner_name ?? m.loser_partner_name,
     }));
-    return res.json({ player: { id, player_no, name, furigana, team, branch, gender, category }, affiliations, matches });
+    const {tournament_affiliations, ...teamDisplay}=db.getTournamentAffiliations(id,team);
+    return res.json({ player: { id, player_no, name, furigana, team, branch, gender, category, ...teamDisplay },
+      affiliations, tournament_affiliations, matches });
   }
   res.json(db.getPlayerMatchesForEdit(req.params.id));
 });

@@ -1697,11 +1697,15 @@ function _appearanceMap() {
   return m;
 }
 
-function getPlayers({ search, gender, category, team, sort } = {}) {
+function getPlayers({ search, gender, category, team, sort, showTournamentTeam } = {}) {
   let rows = stmts.getPlayers.all();
   // 出場回数は試合データ由来の自動集計に一本化(手動列は表示・ソートに使わない・2026-07-18)。
   const appMap = _appearanceMap();
   rows.forEach(r => { r.appearances = appMap.get(r.id) || 0; });
+  if (showTournamentTeam) {
+    const history = tournamentAffiliationStore().all(_todayJST());
+    for (const row of rows) Object.assign(row,tournamentAffiliations.preferredTeam(history.get(row.id) || [],row.team));
+  }
   if (search) {
     const q = _searchNorm(search);
     rows = rows.filter(r =>
@@ -1709,6 +1713,7 @@ function getPlayers({ search, gender, category, team, sort } = {}) {
       _parseAliases(r.name_aliases).some(n => _searchNorm(n).includes(q)) ||
       (r.player_no || "") === q ||
       _searchNorm(r.furigana).includes(q) ||
+      _searchNorm(r.display_team).includes(q) ||
       _searchNorm(r.team).includes(q) ||
       _searchNorm(r.branch).includes(q)
     );
@@ -13847,25 +13852,23 @@ function historicalIdentityCandidates(slot) {
   return {first,partner,guidance};
 }
 let historicalReview;
-function updateHistoricalCurrentAffiliation(playerId, previousTeam, team) {
-  const today=_todayJST();
-  const current=currentAffiliations(playerId);
-  // 選択した代表所属だけを切り替え、他の現所属と大会当時の所属を保持する。
-  for (const affiliation of current) {
-    if (affiliation.team===previousTeam && (!affiliation.start_date || affiliation.start_date<=today))
-      endAffiliation(affiliation.id,today);
-  }
-  if (!current.some(a=>a.team===team && (!a.start_date || a.start_date<=today))) {
-    const saved=addAffiliation(playerId,{team,start_date:today});
-    if (saved.error) throw new Error(saved.error);
-  }
-  if (!updatePlayer(playerId,{team})) throw new Error("選手の現在の所属を保存できません");
-}
-
 function historicalReviewStore() {
   if (!historicalReview) historicalReview = require("./historical-review")
-    .createHistoricalReviewStore(null,sqlite,updateHistoricalCurrentAffiliation);
+    .createHistoricalReviewStore(null,sqlite);
   return historicalReview;
+}
+const tournamentAffiliations = require("./lib/tournament-affiliations");
+let historicalTeams;
+function tournamentAffiliationStore() {
+  if (!historicalTeams) {
+    historicalReviewStore();
+    historicalTeams = tournamentAffiliations.tournamentAffiliations(sqlite);
+  }
+  return historicalTeams;
+}
+function getTournamentAffiliations(playerId,team) {
+  const history = tournamentAffiliationStore().forPlayer(playerId,_todayJST());
+  return {...tournamentAffiliations.preferredTeam(history,team),tournament_affiliations:history};
 }
 function historicalUnidentifiedName(name) {
   return /^(?:(?:氏名|選手|相方)(?:要確認|未確認|不明|不詳)|名無し|不明|不詳|未定)(?:\(枠\d+\))?$/u
@@ -13965,7 +13968,7 @@ function saveHistoricalIdentity(tid,event,data,actor) {
       if (!slot) return {error:"出場枠が見つかりません"};
       const registration = historicalPlayerRegistration(), prepared = {...data};
       const names = new Set();
-      const profiles=[];
+      const profiles=[], verifiedTeams={};
       let options;
       for (const [,role,nameKey,teamKey,idKey,numberKey] of requested) {
         if (slot[idKey] || data[numberKey]) return {error:"既存の選手IDがある枠は新規登録できません"};
@@ -13992,6 +13995,7 @@ function saveHistoricalIdentity(tid,event,data,actor) {
           manual ? (entered.team ?? slot[teamKey] ?? "").trim() : slot[teamKey],{candidatesReviewed:!!review && !manual});
         if (profile.error) return {...profile,role};
         if (names.has(profile.key)) return {error:"同じ氏名を複数の位置に新規登録できません"};
+        if (manual && profile.team) verifiedTeams[role]=profile.team;
         names.add(profile.key);
         profiles.push([numberKey,profile]);
       }
@@ -14000,7 +14004,7 @@ function saveHistoricalIdentity(tid,event,data,actor) {
         prepared[numberKey]=player.player_no;
         return {name:player.name,number:player.player_no};
       });
-      outcome = store.setIdentity(tid,event,prepared,actor);
+      outcome = store.setIdentity(tid,event,prepared,actor,verifiedTeams);
       if (data.preview===true || outcome.error) throw rollback;
       return {...outcome,created_players:created};
     }).immediate();
@@ -17725,7 +17729,7 @@ module.exports = {
   issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
-  historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview,
+  historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview, getTournamentAffiliations,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,
   getEntryCapacityState, entryDeadlineAt, entryDeadlineLabel, entryClosedReason: _entryClosedReason,

@@ -113,6 +113,7 @@ function ensureReviewSchema(sql) {
   for (const [name, type] of [
     ["partner_name", "TEXT NOT NULL DEFAULT ''"], ["partner_team", "TEXT NOT NULL DEFAULT ''"],
     ["partner_player_id", "TEXT REFERENCES players(id) ON DELETE SET NULL"],
+    ["verified_team", "TEXT NOT NULL DEFAULT ''"], ["verified_partner_team", "TEXT NOT NULL DEFAULT ''"],
   ]) {
     if (!slotColumns.has(name)) sql.exec(`ALTER TABLE historical_review_slots ADD COLUMN ${name} ${type}`);
   const candidateColumns = new Set(sql.pragma("table_info(historical_review_candidates)").map(col => col.name));
@@ -1109,12 +1110,16 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       partner_number:active(slot.partner_player_id)?playerNumber.get(slot.partner_player_id)?.player_no || "":""};
   }
 
-  function updateSlotIdentity(slot,first,partner,evidence,actor) {
-    sql.prepare(`UPDATE historical_review_slots SET player_id=?,partner_player_id=?,evidence=?,review_by=?,reviewed_at=datetime('now')
-      WHERE tournament_id=? AND event=? AND slot=?`).run(first,partner,evidence,actor,slot.tournament_id,slot.event,slot.slot);
+  function updateSlotIdentity(slot,first,partner,evidence,actor,verifiedTeams={}) {
+    sql.prepare(`UPDATE historical_review_slots SET player_id=@first,partner_player_id=@partner,evidence=@evidence,
+      verified_team=COALESCE(@team,CASE WHEN player_id IS @first THEN verified_team ELSE '' END),
+      verified_partner_team=COALESCE(@partnerTeam,CASE WHEN partner_player_id IS @partner THEN verified_partner_team ELSE '' END),
+      review_by=@actor,reviewed_at=datetime('now')
+      WHERE tournament_id=@tid AND event=@event AND slot=@slot`).run({first,partner,evidence,actor,
+        team:verifiedTeams.first ?? null,partnerTeam:verifiedTeams.partner ?? null,tid:slot.tournament_id,event:slot.event,slot:slot.slot});
   }
 
-  function setIdentity(tid, event, data, actor) {
+  function setIdentity(tid, event, data, actor, verifiedTeams) {
     return sql.transaction(() => {
       const slot = getIdentitySlot(tid,event,data.slot);
       if (!slot) return error("枠番号が見つかりません");
@@ -1169,7 +1174,7 @@ function createHistoricalReviewStore(dbPath, connection, updateCurrentAffiliatio
       if (!affiliations) return error("選手ごとに現在の所属を選んでください");
       saveAffiliations(affiliations);
       const evidence = String(data.evidence || "").trim().slice(0,400) || slot.evidence;
-      updateSlotIdentity(slot,first.id,partner?.id || null,evidence,actor);
+      updateSlotIdentity(slot,first.id,partner?.id || null,evidence,actor,verifiedTeams);
       for (const [id,own,pair,position] of changes) {
         sql.prepare(`UPDATE matches SET ${own}=?,${pair}=?${position===null?"":`,player${position+1}_id=?`} WHERE id=?`)
           .run(first.id,partner?.id || null,...(position===null?[]:[first.id]),id);

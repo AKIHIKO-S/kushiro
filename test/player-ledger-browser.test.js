@@ -20,6 +20,12 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   const finalEvent = { "女子ダブルス": "女子ダブルス（一般）", "女子シングルス": "女子1位2位トーナメント" };
   for (const date of ["2026-05-01", "2026-03-01", "2024-05-01", "2022-05-01"]) {
     const cup = db.createTournament({ name: "合成大会" + date, date, public_view_enabled: false });
+    if (date === "2026-05-01") {
+      assert.ok(!db.historicalReviewStore().seedRoster(cup.id, "女子シングルス", [
+        { slot: 1, name: player.name, player_id: player.id, team: "最新大会クラブ" },
+        { slot: 2, name: other.name, player_id: other.id, team: other.team },
+      ]).error);
+    }
     for (const event of events.slice().reverse()) {
       for (const [i, round] of ["準決勝", "決勝"].entries()) {
         db.createMatch({ tournament_id: cup.id, event: i && finalEvent[event] || event, round, round_order: i + 1,
@@ -61,7 +67,7 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await fields.nth(1).selectOption("女子");
   await fields.nth(2).selectOption("none");
   assert.equal(await box.locator(".pl-hits").innerText(), "1 名");
-  assert.match(await box.locator(".person").innerText(), /検証東部/);
+  assert.match(await box.locator(".person").innerText(), /最新大会クラブ/);
   await fields.nth(1).selectOption("男子");
   assert.equal(await box.locator(".pl-hits").innerText(), "0 名");
   await box.getByRole("button", { name: "絞り込み解除" }).click();
@@ -72,7 +78,7 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await box.locator(".pl-mobile-tools [data-act=add]").waitFor();
   await box.locator(".pl-mobile-tools summary").click();
   await roster.fill("合成　見本");
-  const east = box.locator(".person").filter({ hasText: "検証東部" });
+  const east = box.locator(".person").filter({ hasText: "最新大会クラブ" });
   assert.match(await east.innerText(), /同姓同名/);
   assert.ok((await east.boundingBox()).y < 330);
   await east.click();
@@ -86,12 +92,16 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
     ["混合ダブルス", "女子ダブルス", finalEvent["女子ダブルス"], "女子シングルス", finalEvent["女子シングルス"]]);
   assert.deepEqual((await box.locator("details[open] .ledger-round").allTextContents()).slice(0, 2), ["準決勝", "決勝"]);
   assert.match(await box.locator(".identity .team").innerText(), /1大会出場/);
+  assert.match(await box.locator(".identity .team").innerText(), /最新大会クラブ.*2026\/05\/01/s);
   await row.press("Enter");
   assert.equal(await dlg.locator("h2").textContent(), "試合詳細");
   await page.goBack();
   await dlg.waitFor({ state: "hidden" });
   await row.waitFor();
   await box.locator('.actions [data-tab="overview"]').click();
+  const history = box.locator(".stats-teams details");
+  await history.locator("summary").click();
+  assert.match(await history.innerText(), /2026\/05\/01.*最新大会クラブ/s);
   const categories = box.locator(".stats-categories tbody tr");
   assert.deepEqual(await categories.locator("th").allTextContents(), events);
   assert.deepEqual(await categories.locator("td:nth-child(2)").allTextContents(), ["1大会", "1大会", "1大会"]);

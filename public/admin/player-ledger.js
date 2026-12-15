@@ -157,6 +157,7 @@
     });
   }
   const branchOf = p => TT.officialBranch(p.branch || p.team) || "支部なし";
+  const displayedTeam = p => p.display_team || p.team;
   const genderOf = p => p.gender === "male" ? "男子" : p.gender === "female" ? "女子" : "未設定";
   const byBranch = (a, b) => (a === "支部なし") - (b === "支部なし") || ja.compare(a, b);
   // 一覧をふりがな順にしてから渡す。出場数・レートが同じときもその順序を保つ。
@@ -165,7 +166,7 @@
     if (view === "rating") return [["", [...list].sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))]];
     const key = {
       accordion: p => kanaRow(reading(p)), branch: branchOf, gender: genderOf,
-      team: p => p.team || "無所属", category: p => TT.catLabel(p.category || "general"),
+      team: p => displayedTeam(p) || "無所属", category: p => TT.catLabel(p.category || "general"),
     }[view];
     const groups = [...groupBy(list, key)];
     const order = {
@@ -277,7 +278,7 @@
         if (rec?.player?.id !== id || !Array.isArray(rec.matches) || !Array.isArray(rec.affiliations) ||
             !member || !("jtta" in member)) throw new Error("選手を読み込めませんでした");
         st.cache.set(id, { full: rec.player, games: rec.matches.map((m, i) => toGame(id, m, i)),
-          jtta: member.jtta, affiliations: rec.affiliations });
+          jtta: member.jtta, affiliations: rec.affiliations, tournamentAffiliations: rec.tournament_affiliations || [] });
         if (st.cache.size > 8) st.cache.delete(st.cache.keys().next().value);
         st.status.delete(id);
       } catch (_) { if (request === detailRequest) st.status.set(id, "error"); }
@@ -288,7 +289,7 @@
       const raw = st.q.trim(), q = norm(st.q), ql = nameKey(st.q);
       let list = roster;
       if (q) list = list.filter(p => String(p.id) === raw || String(p.player_no || "") === raw ||
-        [p.name, p.furigana, p.team, p.branch, p.name_aliases].some(v => norm(v).includes(q) || nameKey(v).includes(ql)));
+        [p.name, p.furigana, p.team, p.display_team, p.branch, p.name_aliases].some(v => norm(v).includes(q) || nameKey(v).includes(ql)));
       if (st.jtta === "ok") list = list.filter(p => isOk(p.id));
       if (st.jtta === "none") list = list.filter(p => !isOk(p.id));
       if (genderSel.value) list = list.filter(p => genderOf(p) === genderSel.value);
@@ -300,7 +301,7 @@
         const same = dup.get(nameKey(p.name)) || 0;
         return h("button", { type: "button", className: "person", "data-person": p.id, "aria-current": p.id === st.sel ? "true" : null },
           h("span", { className: "person-name" }, p.name, same > 1 ? h("small", {}, " 同姓同名 " + same + "名") : null),
-          h("span", { className: "person-team" }, [p.team, p.branch].filter(Boolean).join("・") || "所属未登録"),
+          h("span", { className: "person-team" }, [displayedTeam(p), p.branch].filter(Boolean).join("・") || "所属未登録"),
           h("span", { className: "person-meta" }, "ID " + playerNumber(p), st.summaryError ? null : jttaMark(isOk(p.id))),
           h("span", { className: "attends" }, st.view === "rating" ? "レート " + (p.rating ?? "未算出") : (p.appearances || 0) + "大会"),
           h("span", { className: "pointer", "aria-hidden": "true" }));
@@ -526,7 +527,8 @@
             h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"), TT.associationLink(),
             h("span", {}, "選手ID ", h("b", {}, playerNumber(p))), jttaMark(!!(rec.jtta && rec.jtta.verified))),
           h("div", { className: "name" }, h("h1", { tabindex: "-1" }, p.name || ""), h("span", {}, p.furigana || "")),
-          h("div", { className: "team" }, h("strong", {}, p.team || "所属未登録"),
+          h("div", { className: "team" }, h("strong", {}, displayedTeam(p) || "所属未登録"),
+            p.display_team ? h("span", {}, slash(p.latest_tournament_team_date) + " 大会時") : null,
             p.branch ? h("span", {}, p.branch) : null,
             p.category ? h("span", {}, ({ general: "一般", elementary: "小学生", junior: "中学生", high: "高校生", student: "学生" })[p.category] || p.category) : null,
             h("span", {}, t.appearances + "大会出場"))),
@@ -709,6 +711,11 @@
         h("section", { className: "stats-recent" }, h("h2", {}, "直近の大会", h("small", {}, periodLabel())),
           latest.length ? latest.map(tRow) : h("p", { className: "stats-empty" }, "この期間の出場記録はありません。")),
         h("section", { className: "stats-teams" }, h("h2", {}, "所属履歴"), affNode,
+          rec.tournamentAffiliations.length ? h("details", {},
+            h("summary", {}, "大会当時の所属（" + rec.tournamentAffiliations.length + "件）"),
+            h("dl", {}, rec.tournamentAffiliations.map(a => h("div", {},
+              h("dt", {}, h("time", { datetime: a.date }, slash(a.date)), " ", a.tournament_name),
+              h("dd", {}, a.team))))) : null,
           h("h2", { className: "pl-sub" }, "JTTA Park 登録"),
           j && j.jtta_id ? h("dl", {}, h("div", {}, h("dt", {}, "会員ID"), h("dd", {}, j.jtta_id)),
             h("div", {}, h("dt", {}, "状態"), h("dd", {}, j.verified ? "確認済　" + (j.verified_at || "") + (j.verified_by ? "・" + j.verified_by : "") : "未確認")))
