@@ -133,8 +133,8 @@ test("原本の氏名が不明な枠も検索でき、原本の誤字を直し�
         error:"登録する氏名の候補を確認してください",code:"historical_identity_candidate",side:"winner",index:0,
         candidate_check:{name:data.sides.winner[0].new_name,candidates:[first],review:"合成の候補確認"},
       }});
-      const record=winner=>({round:"決勝",games:[3,1],winner:{slot:null,players:[winner]},loser:{slot:null,players:[opponent]}});
-      return send({before:record(side),after:record({...side,new_profile:{name:data.sides.winner[0].new_name,team:side.team}}),
+      const record=(winner,games=[3,1])=>({round:"決勝",games,winner:{slot:null,players:[winner]},loser:{slot:null,players:[opponent]}});
+      return send({before:record(side),after:record({...side,new_profile:{name:data.sides.winner[0].new_name,team:side.team}},data.games),
         holds:[],token:"new-player-preview"});
     }
     if(url.pathname===base+"/identity-candidates") {
@@ -251,6 +251,21 @@ test("原本の氏名が不明な枠も検索でき、原本の誤字を直し�
   await page.locator("#savedReviewPlan").getByText(/合成 甲助.*非公開で新規登録/).waitFor();
   assert.equal(saves.at(-1).sides.winner[0].new_name,"合成 甲助");
   assert.equal(saves.at(-1).sides.winner[0].candidate_review,"合成の候補確認");
+  const editGames=dialog.getByRole("button",{name:"ゲーム数を訂正する",exact:true});
+  await editGames.click();
+  assert.equal(await editGames.count(),0);
+  const winnerGames=dialog.getByRole("group",{name:"勝者のゲーム数",exact:true});
+  const loserGames=dialog.getByRole("group",{name:"敗者のゲーム数",exact:true});
+  assert.equal(await winnerGames.getByRole("button",{name:"3",exact:true}).getAttribute("aria-pressed"),"true");
+  assert.equal(await loserGames.getByRole("button",{name:"1",exact:true}).getAttribute("aria-pressed"),"true");
+  await loserGames.getByRole("button",{name:"2",exact:true}).click();
+  await page.locator("#savedReviewPreview").click();
+  await page.locator("#savedReviewPlan").getByText(/ゲーム数 3－2/).waitFor();
+  assert.deepEqual(saves.at(-1).games,[3,2]);
+  await dialog.getByRole("button",{name:"ゲーム数の訂正をやめる",exact:true}).click();
+  await page.locator("#savedReviewPreview").click();
+  await page.locator("#savedReviewPlan").getByText(/合成 甲助.*非公開で新規登録/).waitFor();
+  assert.equal(saves.at(-1).games,undefined);
   assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);

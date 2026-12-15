@@ -62,12 +62,13 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
     await second.getByRole("button",{name:/選手4、枠4/}).click();
     assert.equal(await page.locator("#singleEntry").isVisible(),false);
     assert.equal(await first.getByLabel("試合の種別").inputValue(),"played");
+    await first.getByRole("group",{name:"枠1（勝者）のゲーム数"}).getByRole("button",{name:"3",exact:true}).click();
+    await first.getByRole("group",{name:"枠2（敗者）のゲーム数"}).getByRole("button",{name:"0",exact:true}).click();
     await second.getByLabel("試合の種別").selectOption("walkover");
     await page.locator("#batchPreview").click();
     await page.getByText(/入力を見直す 1試合/).waitFor();
-    assert.equal(await page.locator("#batchCommit").isEnabled(),false);
+    assert.equal(await page.locator("#batchCommit").isEnabled(),true);
     assert.equal(requests.length,1);
-    await page.locator("#batchAttest").check();
     await page.locator("#batchCommit").click();
     await first.waitFor({state:"detached"});
     assert.equal(await second.getByText("棄権の記載を入力してください",{exact:true}).isVisible(),true);
@@ -78,10 +79,10 @@ test("種別の注意がある行も同じ画面で勝者と種別を選び、�
       `20261214_回戦まとめ入力_${width}.png`)});
     await page.locator("#batchPreview").click();
     await page.getByText("新規 1試合",{exact:true}).waitFor();
-    await page.locator("#batchAttest").check();
     await page.locator("#batchCommit").click();
     await second.waitFor({state:"detached"});
     assert.deepEqual(requests[0].batch.map(row=>[row.winner_slot,row.kind,row.verified_kind]),[[1,"played",true],[4,"walkover",true]]);
+    assert.deepEqual([requests[0].batch[0].winner_sets,requests[0].batch[0].loser_sets],[3,0]);
     assert.match(requests[3].batch[0].evidence,/取り消し線/);
     assert.deepEqual(errors,[]);
     await page.close();

@@ -171,9 +171,16 @@
 .hb-rowfoot .quiet,.hb-match-result .quiet,.hb-match-result .primary {min-height:44px}
 .hb-game-fields {flex-basis:100%;min-width:0}
 .hb-game-counts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.hb-game-counts input {min-height:44px;min-width:0}
-.hb-game-fields .hb-no-games {display:flex;align-items:center;gap:7px;min-height:44px;font-weight:650}
-.hb-game-fields .hb-no-games input {width:18px;height:18px;margin:0}
+.hb-game-count {min-width:0}
+.hb-game-label {margin-bottom:5px;font-size:13px;font-weight:700}
+.hb-game-options {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.hb-game-option {min-height:44px;padding:4px;font-size:16px;font-variant-numeric:tabular-nums}
+.quiet.hb-game-option[aria-pressed=true],.quiet.hb-no-games[aria-pressed=true] {border-color:var(--blue);background:var(--blue);color:var(--paper)}
+.hb-game-more summary {min-height:44px;padding:9px 0;color:var(--blue);cursor:pointer;font-size:13px}
+.hb-game-more input {min-height:44px;min-width:0;font-size:16px}
+.hb-no-games {min-height:44px;margin-top:6px}
+#entryGameFields,#savedReviewGameFields {margin-top:8px}
+#savedReviewEditGames {min-height:44px}
 .hb-score-warning {flex-basis:100%;margin:0}
 .hb-score-warning:empty {display:none}
 .hb-match-result .hb-match-preview {margin-top:2px;justify-self:start}
@@ -211,5 +218,5 @@
   .hb-match-heading h3 {font-size:17px}
   .hb-lane-head strong {white-space:nowrap}
   .hb-lane-id .hb-tag {font-size:11px}
-  .hb-game-counts input {font-size:16px}
+  .hb-game-options {grid-template-columns:repeat(2,minmax(0,1fr))}
 }

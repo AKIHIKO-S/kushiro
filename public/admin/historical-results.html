@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>過去結果の確認・入力 | KTTA</title>
-  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261215b-score">
+  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261215c-game-buttons">
   <style>
     :root { --ink:#17253a; --muted:#5c6572; --line:#d9e0e6; --blue:#1f5d91; --pale:#ecf3f8; --warn:#fff1ca; --red:#a63e36; --paper:#fff; --base:#f4f6f7; }
     * { box-sizing:border-box; }
@@ -241,7 +241,7 @@
           <label id="loserField"><span id="loserLabel">敗者（対戦相手）</span><select id="loser" required></select></label>
           <label id="kindField">種別<select id="kind" required><option value="played">試合</option><option value="walkover">不戦勝</option><option value="" hidden>原本で確認して選択</option></select></label>
           <label id="bracketLineField" class="create-player"><input id="bracketLine" type="checkbox">原本の勝ち上がり線で試合と勝敗を確認</label>
-          <details id="scoreFields"><summary>ゲーム数（任意）</summary><div class="two"><label>勝者<input id="winnerSets" type="number" min="1" inputmode="numeric"></label><label>敗者<input id="loserSets" type="number" min="0" inputmode="numeric"></label></div></details>
+          <details id="scoreFields"><summary>ゲーム数（任意）</summary><div class="hb-game-counts" id="entryGameFields"></div></details>
           <label><span id="evidenceLabel">確認根拠</span><textarea id="evidence" required maxlength="400" placeholder="資料名とページ、または運営確認の内容"></textarea></label>
           <div id="identityLinks" class="identity-links"></div>
           <p id="entryMessage" class="form-status" role="status"></p>
@@ -314,11 +314,8 @@
       <label id="savedReviewWinnerField"><span id="savedReviewWinnerLabel">原本で確認した勝者</span><select id="savedReviewWinner" aria-labelledby="savedReviewWinnerLabel"></select></label>
       <label id="savedReviewEvidenceField" hidden>不戦勝の確認根拠<textarea id="savedReviewEvidence" maxlength="400" placeholder="例：原本p.1に枠12は棄権と記載"></textarea></label>
       <div id="savedReviewGames">
-        <label class="create-player"><input id="savedReviewEditGames" type="checkbox">ゲーム数を訂正する</label>
-        <div id="savedReviewGameFields" class="two" hidden>
-          <label>勝者のゲーム数<input id="savedReviewWon" type="number" min="1" max="9" inputmode="numeric"></label>
-          <label>敗者のゲーム数<input id="savedReviewLost" type="number" min="0" max="8" inputmode="numeric"></label>
-        </div>
+        <button class="quiet" type="button" id="savedReviewEditGames" aria-expanded="false" aria-controls="savedReviewGameFields">ゲーム数を訂正する</button>
+        <div id="savedReviewGameFields" class="hb-game-counts" hidden></div>
       </div>
       <div id="savedReviewPeople" class="two"></div>
       <div id="savedReviewPlan" hidden>
@@ -348,10 +345,10 @@
   <dialog class="save-preview" id="batchReview" aria-labelledby="batchReviewTitle">
     <h2 id="batchReviewTitle">登録内容の確認</h2>
     <div id="batchReviewItems"></div>
-    <label id="batchAttestField" class="create-player"><input type="checkbox" id="batchAttest">原本で対戦相手・勝敗・試合の種別・ゲーム数を確認した</label>
+    <p id="batchReviewGuide" class="sub" hidden>原本で対戦相手・勝敗・試合の種別・ゲーム数を確認してください。</p>
     <p id="batchWalkoverHint" class="sub" hidden>原本の取り消し線と、不戦勝・棄権の選手を確認してください。</p>
     <p id="batchSaveMessage" role="alert"></p>
-    <form method="dialog" class="preview-actions"><button class="quiet" autofocus>入力に戻る</button><button class="primary" type="button" id="batchCommit">この内容で保存</button></form>
+    <form method="dialog" class="preview-actions"><button class="quiet" autofocus>入力に戻る</button><button class="primary" type="button" id="batchCommit" disabled>原本を確認して登録</button></form>
   </dialog>
   <dialog class="save-preview" id="matchPreview" aria-labelledby="matchPreviewTitle">
     <h2 id="matchPreviewTitle">試合結果の登録確認</h2>
@@ -383,13 +380,24 @@
       <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261215b-score"></script>
+  <script src="/admin/historical-batch.js?v=20261215c-game-buttons"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
     const event = params.get("event") || "";
     const base = "/api/admin/historical-ledgers/" + encodeURIComponent(tid);
     const $ = id => document.getElementById(id);
+    const gameCount=window.HistoricalBatch.gameCount;
+    const entryGameCounts=[
+      gameCount("winnerSets","勝者のゲーム数",{max:null}),
+      gameCount("loserSets","敗者のゲーム数",{max:null}),
+    ];
+    const savedGameCounts=[
+      gameCount("savedReviewWon","勝者のゲーム数",{onSelect:savedReviewReset}),
+      gameCount("savedReviewLost","敗者のゲーム数",{onSelect:savedReviewReset,max:8}),
+    ];
+    $("entryGameFields").append(...entryGameCounts.map(input=>input.element));
+    $("savedReviewGameFields").append(...savedGameCounts.map(input=>input.element));
     let ledger = null, mode = "match", candidate = null;
     const roundLabel=round=>ledger?.round_labels?.[round] || round;
     function notifyHistoryChanged() {
@@ -653,7 +661,7 @@
       const show=mode==="match" && $("kind").value==="played";
       const allowBracketLine=show && !candidate?.result_kind_pending;
       $("scoreFields").classList.toggle("hidden",!show);
-      for (const id of ["winnerSets","loserSets"]) $(id).disabled=!show || !$("scoreFields").open;
+      for(const input of entryGameCounts)input.setDisabled(!show || !$("scoreFields").open);
       $("bracketLineField").classList.toggle("hidden",!allowBracketLine);
       if (!allowBracketLine) $("bracketLine").checked=false;
       if(mode==="match")$("saveButton").textContent=$("kind").value==="walkover"?"不戦勝の内容を確認":"登録内容を確認";
@@ -681,7 +689,7 @@
       $("kind").value=walkover?"walkover":"played";
       $("bracketLine").checked=false;
       $("scoreFields").open=false;
-      $("winnerSets").value=$("loserSets").value="";
+      for(const input of entryGameCounts)input.setValue("");
       updateScoreFields();
       for(const id of ["roundField","winnerField"]) $(id).classList.add("hidden");
       $("round").required=$("winner").required=false;
@@ -913,10 +921,8 @@
       $("savedReviewKind").disabled=true;
       $("savedReviewEvidenceField").hidden=true;
       $("savedReviewEvidence").value="";
-      $("savedReviewEditGames").checked=false;$("savedReviewGameFields").hidden=true;
-      for(const id of ["savedReviewWon","savedReviewLost"]) {
-        $(id).value="";$(id).disabled=true;
-      }
+      setSavedGameEditing(false);
+      for(const input of savedGameCounts)input.setValue("");
       $("savedReviewPreview").disabled=true;
       if(inline) {
         placeInline("savedReview");
@@ -942,8 +948,7 @@
         $("savedReviewKind").required=!key.bulkOnly && !key.matchIdentity;
         $("savedReviewKind").disabled=key.bulkOnly;
         $("savedReviewRound").textContent=`${recheck?"再入力":"登録時"}：${roundLabel(info.round) || "回戦未記録"}${recheck?"":` ／ ${savedGameLabel(info.games,info.walkover)}`}`;
-        $("savedReviewWon").value=info.games?.[0] ?? "";
-        $("savedReviewLost").value=info.games?.[1] ?? "";
+        for(const [index,input] of savedGameCounts.entries())input.setValue(info.games?.[index]);
         const rounds=info.rounds.includes(info.round) ? info.rounds : [info.round,...info.rounds];
         for(const round of rounds) {
           const label=roundLabel(round);
@@ -1188,10 +1193,7 @@
       $("savedReviewEvidence").disabled=$("savedReviewEvidenceField").hidden;
       $("savedReviewWinnerLabel").textContent=walkover?"不戦勝の選手（相手は不戦敗）":"原本で確認した勝者";
       $("savedReviewGames").hidden=review.bulkOnly || review.matchIdentity || walkover;
-      if(walkover) {
-        $("savedReviewEditGames").checked=false;
-        $("savedReviewEditGames").onchange();
-      }
+      if(walkover)setSavedGameEditing(false);
       for(const side of savedSide) {
         for(const option of review.slots[side].options) {
           if(option.dataset.absent==="true")option.disabled=!walkover || side===$("savedReviewWinner").value;
@@ -1200,13 +1202,20 @@
     }
     $("savedReviewKind").onchange=refreshSavedReviewKind;
     $("savedReviewWinner").onchange=refreshSavedReviewKind;
-    $("savedReviewEditGames").onchange=()=>{
-      const enabled=$("savedReviewEditGames").checked;
+    function setSavedGameEditing(enabled) {
+      const button=$("savedReviewEditGames");
+      button.setAttribute("aria-expanded",String(enabled));
+      button.textContent=enabled?"ゲーム数の訂正をやめる":"ゲーム数を訂正する";
       $("savedReviewGameFields").hidden=!enabled;
-      for(const id of ["savedReviewWon","savedReviewLost"]) $(id).disabled=!enabled;
-      if(enabled) $("savedReviewWon").focus();
+      for(const input of savedGameCounts)input.setDisabled(!enabled);
+    }
+    $("savedReviewEditGames").onclick=()=>{
+      const enabled=$("savedReviewGameFields").hidden;
+      setSavedGameEditing(enabled);savedReviewReset();
+      if(enabled)savedGameCounts[0].focus();
     };
     $("savedReviewForm").addEventListener("input",e=>{
+      if($("savedReviewGameFields").contains(e.target))return;
       if(!identityBusy() && e.target!==$("savedReviewAttest") && !$("savedReviewAffiliations").contains(e.target)) savedReviewReset();
     });
     function updateSavedReviewCommit() {
@@ -1236,8 +1245,8 @@
           ...(f.editedName() ? {new_name:f.newName.value.trim()} : {})
         }));
       }
-      const ws=$("savedReviewWon").value,ls=$("savedReviewLost").value;
-      if($("savedReviewEditGames").checked){
+      if(!$("savedReviewGameFields").hidden){
+        const [ws,ls]=savedGameCounts.map(input=>input.value);
         if(ws==="" || ls===""){$("savedReviewStatus").textContent="勝者と敗者のゲーム数を両方入力してください。";return;}
         data.games=[Number(ws),Number(ls)];
       }
@@ -1767,6 +1776,7 @@
     $("kind").addEventListener("change",()=>{updateScoreFields();refreshEntry();});
     $("bracketLine").addEventListener("change",updateScoreFields);
     $("scoreFields").addEventListener("toggle",updateScoreFields);
+    $("entryForm").addEventListener("reset",()=>{for(const input of entryGameCounts)input.setValue("");});
     for(const id of ["winner","loser","round"]) $(id).addEventListener("change",()=>refreshEntry());
     $("candidateWinner").addEventListener("change",()=>refreshEntry(true));
     $("historySearch").addEventListener("input",()=>{if(ledger)renderHistory();});
@@ -1808,7 +1818,8 @@
           }
           const scored=$("kind").value==="played" && $("scoreFields").open;
           const corrected=!!candidate && ![candidate.slot_a,candidate.slot_b].includes(loserSlot);
-          const data={event,round,winner_slot:winnerSlot,loser_slot:loserSlot,kind:$("kind").value,winner_sets:scored?$("winnerSets").value:"",loser_sets:scored?$("loserSets").value:"",evidence,
+          const [winner_sets,loser_sets]=scored ? entryGameCounts.map(input=>input.value) : ["",""];
+          const data={event,round,winner_slot:winnerSlot,loser_slot:loserSlot,kind:$("kind").value,winner_sets,loser_sets,evidence,
             bracket_line:$("bracketLine").checked,...(candidate?{candidate_no:candidate.candidate_no}:{})};
           const preview=await request(`${base}/matches`,"POST",{...data,preview:true});
           const nameOf=slot=>names(ledger.slots.find(s=>s.slot===slot));

@@ -2,6 +2,61 @@
   "use strict";
   const fallbackOrder = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","5回戦","準々決勝","準決勝","決勝"];
 
+  function gameCount(id,caption,{onSelect,disabled=false,max=9}={}) {
+    const element=document.createElement("div"), label=document.createElement("div");
+    const options=document.createElement("div"), more=document.createElement("details"), summary=document.createElement("summary");
+    const advanced=document.createElement("input"), buttons=new Map();
+    element.className="hb-game-count";element.id=id;
+    label.className="hb-game-label";label.id=id+"-label";label.textContent=caption;
+    element.setAttribute("role","group");element.setAttribute("aria-labelledby",label.id);
+    options.className="hb-game-options";
+    more.className="hb-game-more";
+    advanced.type="number";advanced.inputMode="numeric";advanced.min=0;
+    if(max!==null)advanced.max=max;
+    advanced.setAttribute("aria-label",caption+"（数字入力）");
+    let value="", unavailable=disabled;
+    const syncInput=()=>{advanced.disabled=unavailable || !more.open;};
+    function setDisabled(next) {
+      unavailable=next;
+      for(const choice of buttons.values())choice.disabled=unavailable;
+      more.inert=unavailable;syncInput();
+    }
+    function showValue() {
+      for(const [count,choice] of buttons)choice.setAttribute("aria-pressed",String(count===value));
+      summary.textContent=Number(value)>=4 ? "4以上（"+value+"）" : "4以上";
+    }
+    function setValue(next) {
+      const selected=String(next ?? "");
+      if(selected!==value) {
+        value=selected;
+        const extra=!!value && !buttons.has(value);
+        advanced.value=extra?value:"";
+        more.open=extra;
+        syncInput();
+      }
+      showValue();
+    }
+    for(let count=0;count<=3;count++) {
+      const choice=document.createElement("button"), number=String(count);
+      choice.type="button";choice.className="quiet hb-game-option";
+      choice.textContent=number;choice.dataset.hbFocus=id+"-"+number;
+      choice.onclick=()=>{
+        setValue(number);
+        advanced.value="";more.open=false;syncInput();
+        onSelect?.(value);
+      };
+      buttons.set(number,choice);options.append(choice);
+    }
+    advanced.oninput=()=>{value=advanced.value;showValue();onSelect?.(value);};
+    more.addEventListener("toggle",syncInput);
+    more.append(summary,advanced);
+    element.append(label,options,more);showValue();setDisabled(disabled);
+    return {element,setValue,setDisabled,get value(){return value;},focus(){
+      if(Number(value)>=4 && !unavailable){more.open=true;syncInput();advanced.focus();}
+      else (buttons.get(value) || buttons.get("0")).focus();
+    }};
+  }
+
   function readRedHints(image, calibration, pairs) {
     const {width,height,data}=image;
     const {first,last,start,end}=calibration;
@@ -320,7 +375,7 @@
       note.placeholder=value.kind==="walkover"?"例　原本2ページ、枠12に取り消し線あり":"原本で確認した勝者やゲーム数の記載";
       noteLabel.append(note);
       const inputs=new Map();
-      let swap;
+      let swap, omit;
       const preview=focused ? button("登録内容を確認",()=>{
         const {checked,needsMemo}=updateControls();
         if(checked.error)(inputs.get(checked.field) || inputs.values().next().value)?.focus();
@@ -340,8 +395,12 @@
           "原本メモのゲーム数（"+c.source_games.join("－")+"）と異なります。原本の確認メモを入力してください。" :
           "原本の確認メモを入力してください。") : "");
         warning.classList.toggle("error",!!checked.field || !!needsMemo);
-        for(const [field,input] of inputs)input.setAttribute("aria-invalid",String(checked.field===field));
+        for(const [field,input] of inputs) {
+          input.setValue(value.no_games?"":value[field]);
+          input.element.setAttribute("aria-invalid",String(checked.field===field));
+        }
         note.setAttribute("aria-invalid",String(!checked.error && needsMemo));
+        if(omit)omit.setAttribute("aria-pressed",String(value.no_games===true));
         if(swap)swap.hidden=!checked.reversed;
         return {checked,needsMemo};
       };
@@ -355,30 +414,25 @@
         for(const slot of order) {
           const winner=slot===value.winner_slot;
           const field=winner?"winner_sets":"loser_sets";
-          const label=make("label","",`枠${slot}（${winner?"勝者":"敗者"}）のゲーム数`),input=make("input");
-          input.type="number";input.inputMode="numeric";input.min=0;input.max=9;
-          input.value=value[field] ?? "";input.disabled=sending || value.no_games===true;
-          input.setAttribute("aria-describedby",warning.id);
-          input.dataset.hbFocus=field+"-"+no;
-          label.append(input);counts.append(label);inputs.set(field,input);
-          input.oninput=()=>{value[field]=input.value;saveScores();};
+          const input=gameCount(field+"-"+no,`枠${slot}（${winner?"勝者":"敗者"}）のゲーム数`,{
+            disabled:sending,onSelect:count=>{value[field]=count;value.no_games=false;saveScores();},
+          });
+          input.element.setAttribute("aria-describedby",warning.id);
+          counts.append(input.element);inputs.set(field,input);
         }
-        const absent=make("label","hb-no-games");
-        const none=make("input");none.type="checkbox";none.checked=value.no_games===true;none.disabled=sending;
-        absent.append(none,document.createTextNode("原本にゲーム数の記載なし"));
-        none.onchange=()=>{
-          value.no_games=none.checked;
-          for(const input of inputs.values())input.disabled=value.no_games;
+        omit=button("原本にゲーム数の記載なし",()=>{
+          value.no_games=!value.no_games;
           saveScores();
-        };
+        },"quiet hb-no-games");
+        omit.disabled=sending;
         swap=button("左右のゲーム数を入れ替える",()=>{
           [value.winner_sets,value.loser_sets]=[value.loser_sets,value.winner_sets];
-          for(const [field,input] of inputs)input.value=value[field];
           saveScores();
-          (preview || inputs.get("winner_sets")).focus({preventScroll:true});
+          if(preview)preview.focus({preventScroll:true});
+          else inputs.get("winner_sets").focus();
         });
         swap.disabled=sending;
-        games.append(counts,absent);
+        games.append(counts,omit);
         fields.append(games);
       }
       fields.append(noteLabel,warning);
@@ -753,10 +807,9 @@
           if(rows.length){const list=make("ul","");list.append(...rows.map(r=>make("li","hb-reviewed-match",format(r))));items.append(list);}
         }
         $("batchReviewTitle").textContent=singleWalkover?"不戦勝の登録確認":"登録内容の確認";
-        $("batchAttestField").classList.toggle("hidden",singleWalkover || !result.add.length);
-        $("batchAttest").checked=false;
-        $("batchCommit").textContent=singleWalkover?"この不戦勝を登録":"この内容で保存";
-        $("batchCommit").disabled=!singleWalkover || !result.add.length;
+        $("batchReviewGuide").hidden=singleWalkover || !result.add.length;
+        $("batchCommit").textContent=singleWalkover?"この不戦勝を登録":"原本を確認して登録";
+        $("batchCommit").disabled=!result.add.length;
         $("batchWalkoverHint").hidden=!singleWalkover || !result.add.length;
         $("batchSaveMessage").textContent="";
         previewReturn={focused:focusMode(),key:previous};
@@ -786,9 +839,8 @@
         notice("第"+holds[0].candidate_no+"試合　"+holds[0].reason,true);render();
       }
     };
-    $("batchAttest").onchange=()=>{$("batchCommit").disabled=!$("batchAttest").checked||!pending?.result.add.length;};
     $("batchCommit").onclick=async()=>{
-      if(!pending?.result.add.length || sending || (!pending.singleWalkover && !$("batchAttest").checked))return;
+      if(!$("batchReview").open || !pending?.result.add.length || sending)return;
       sending=true;$("batchCommit").disabled=true;
       try{
         const out=await review({batch:pending.batch,batch_token:pending.result.batch_token,source_confirmed:true});
@@ -936,5 +988,5 @@
     }};
   }
   if(typeof module==="object"&&module.exports)module.exports={readRedHints};
-  else root.HistoricalBatch={create,showQueue};
+  else root.HistoricalBatch={create,showQueue,gameCount};
 })(globalThis);

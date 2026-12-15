@@ -203,32 +203,57 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     assert.ok(winnerLabel.includes(b.first.name) && winnerLabel.includes(b.partner.name), winnerLabel);
     await winner.click();
     assert.equal(await winner.getAttribute("aria-pressed"), "true");
-    const leftGames = row.getByLabel("枠1（敗者）のゲーム数", { exact: true });
-    const rightGames = row.getByLabel("枠2（勝者）のゲーム数", { exact: true });
-    assert.deepEqual(await row.locator(".hb-game-counts label").allTextContents(),
+    const leftGames = row.getByRole("group", { name: "枠1（敗者）のゲーム数", exact: true });
+    const rightGames = row.getByRole("group", { name: "枠2（勝者）のゲーム数", exact: true });
+    const score = (group,count)=>group.getByRole("button",{name:String(count),exact:true});
+    const selected = (group,count)=>score(group,count).getAttribute("aria-pressed");
+    assert.deepEqual(await row.locator(".hb-game-label").allTextContents(),
       ["枠1（敗者）のゲーム数", "枠2（勝者）のゲーム数"]);
+    assert.deepEqual(await leftGames.getByRole("button").allTextContents(),["0","1","2","3"]);
+    assert.deepEqual(await rightGames.getByRole("button").allTextContents(),["0","1","2","3"]);
     const checkResult = row.getByRole("button", { name: "登録内容を確認", exact: true });
     const review = page.locator("#batchReview[open]");
-    // 旧画面で勝者0・敗者3と入れた下書きを開き直し、再入力せず訂正できる。
-    await leftGames.fill("3");
-    await rightGames.fill("0");
+    // 勝者0・敗者3の下書きも開き直して訂正できる。
+    await score(leftGames,3).click();
+    await score(rightGames,0).click();
     await page.reload();
     await candidateQueue.click();
-    assert.equal(await leftGames.inputValue(), "3");
-    assert.equal(await rightGames.inputValue(), "0");
+    assert.equal(await selected(leftGames,3),"true");
+    assert.equal(await selected(rightGames,0),"true");
     await checkResult.click();
     assert.equal(await review.count(), 0);
     assert.match(await row.locator(".hb-score-warning").innerText(), /勝者に選んだ枠2/u);
     assert.equal(await rightGames.getAttribute("aria-invalid"), "true");
     await row.getByRole("button", { name: "左右のゲーム数を入れ替える", exact: true }).click();
-    assert.equal(await leftGames.inputValue(), "0");
-    assert.equal(await rightGames.inputValue(), "3");
+    assert.equal(await selected(leftGames,0),"true");
+    assert.equal(await selected(rightGames,3),"true");
     assert.equal(await winner.getAttribute("aria-pressed"), "true");
     assert.equal(await rightGames.getAttribute("aria-invalid"), "false");
-    const omitGames = row.getByLabel("原本にゲーム数の記載なし", { exact: true });
-    await omitGames.check();
-    assert.equal(await leftGames.isEnabled(), false);
-    await omitGames.uncheck();
+    const omitGames = row.getByRole("button",{name:"原本にゲーム数の記載なし",exact:true});
+    await omitGames.click();
+    assert.equal(await omitGames.getAttribute("aria-pressed"),"true");
+    assert.equal(await selected(leftGames,0),"false");
+    await checkResult.click();
+    await review.getByText(/ゲーム数の記載なし/u).waitFor();
+    assert.equal((await readLedger(page)).matches.length,1);
+    await review.getByRole("button",{name:"入力に戻る",exact:true}).click();
+    await score(rightGames,3).click();
+    assert.equal(await omitGames.getAttribute("aria-pressed"),"false");
+    await rightGames.getByText("4以上",{exact:true}).click();
+    await rightGames.getByRole("spinbutton").fill("4");
+    await checkResult.click();
+    await review.getByText(/ゲーム数 4－0/u).waitFor();
+    await review.getByRole("button",{name:"入力に戻る",exact:true}).click();
+    await score(rightGames,3).click();
+    assert.equal(await rightGames.getByRole("spinbutton").count(),0);
+    for (const group of [leftGames,rightGames]) {
+      const sizes = await group.getByRole("button").evaluateAll(buttons => buttons.map(button => {
+        const {width,height} = button.getBoundingClientRect();
+        return Math.min(width,height);
+      }));
+      assert.equal(sizes.length,4);
+      assert.ok(sizes.every(size => size>=44));
+    }
     await assertMobileWidth(page, "左右のゲーム数入力");
     await capture(page, "修正後のゲーム数0対3");
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -237,6 +262,10 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
       const field = await input.boundingBox();
       assert.ok(lane && field && field.x >= lane.x && field.x + field.width <= lane.x + lane.width);
     }
+    await score(rightGames,3).hover();
+    const background = button => button.evaluate(element => getComputedStyle(element).backgroundColor);
+    assert.equal(await background(score(rightGames,3)),await background(score(leftGames,0)));
+    assert.notEqual(await background(score(rightGames,3)),await background(score(rightGames,2)));
     await capture(page, "修正後のゲーム数0対3");
     await page.setViewportSize(viewport);
 
@@ -255,12 +284,12 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
     assert.ok(preview.includes(`勝 ${b.first.name}・${b.partner.name}（枠2）`), preview);
     assert.ok(preview.includes(`敗 ${a.first.name}・${a.partner.name}（枠1）`), preview);
     assert.match(preview, /ゲーム数\s*3\s*[－−–-]\s*0/u);
-    const commit = review.locator("#batchCommit");
-    assert.equal(await commit.isEnabled(), false);
+    const commit = review.getByRole("button",{name:"原本を確認して登録",exact:true});
+    assert.equal(await commit.isEnabled(),true);
+    assert.equal(await review.getByRole("checkbox").count(),0);
     assert.equal((await readLedger(page)).matches.length, 1);
     await assertMobileWidth(page, "登録前の原本確認");
     await capture(page, "A案の登録前確認");
-    await review.locator("#batchAttest").and(review.getByRole("checkbox", { name: /原本.*ゲーム数/u })).check();
     await commit.click();
     await review.waitFor({ state: "hidden" });
 
