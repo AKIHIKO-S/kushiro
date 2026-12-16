@@ -2573,14 +2573,16 @@ function gatherFormData(duplicateTargets) {
 }
 
 // 申込内容を平文サマリーに変換 (LINE共有・コピー用)
-function buildSummaryText(data) {
+function buildSummaryText(data, share = false) {
   const lines = [];
   lines.push("【" + TOURNAMENT_NAME + "】 申込内容");
   lines.push("━━━━━━━━━━━━━━━━━━");
   lines.push("団体: " + (data.team_name || ""));
-  lines.push("担当: " + (data.contact_name || ""));
-  if (data.contact_tel) lines.push("電話: " + data.contact_tel);
-  if (data.contact_email) lines.push("メール: " + data.contact_email);
+  if (!share) {
+    lines.push("担当: " + (data.contact_name || ""));
+    if (data.contact_tel) lines.push("電話: " + data.contact_tel);
+    if (data.contact_email) lines.push("メール: " + data.contact_email);
+  }
   lines.push("");
   lines.push("【申込内容】");
   data.entries.forEach((e, i) => {
@@ -3186,7 +3188,7 @@ async function submitForm(e) {
       // ★ 送信成功 → LINE 共有用コピーカードを表示
       const summary = buildSummaryText(result.created_entries?.length ? {
         ...data, entries: result.created_entries, total_amount: result.total_amount, pricedOptions: result.options,
-      } : data);
+      } : data, true);
       // Phase4: 申込番号(トークン)。本人が後から /entry/status で申込内容を確認できる。
       const token = result.applicant_token || "";
       let appOrigin = ""; try { appOrigin = new URL(SUBMIT_URL).origin; } catch (_) {}
@@ -3196,7 +3198,7 @@ async function submitForm(e) {
         '<div class="ticket">' +
           '<div class="ticket-label">申込番号</div>' +
           '<div class="ticket-code">' + escapeHtml(token) + '</div>' +
-          '<div class="ticket-note">申込内容の確認・修正・種目の追加には、この申込番号が必要です。修正内容はこの申込に上書きされます。' +
+          '<div class="ticket-note">申込内容の確認・修正に必要な番号です。第三者に伝えないでください。控えメールが届かなくても再申込は不要です。' +
             (statusUrl ? '' : '控えメールにも記載しています。') + '</div>' +
           (statusUrl ? '<a class="ticket-link" href="' + statusUrl + '" target="_blank" rel="noopener">申込内容を確認する →</a>' : '') +
         '</div>'
@@ -4806,7 +4808,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
     <div class="sub">申込番号を入力すると、前回の申込を確認し、出場種目の追加や内容の修正ができます。</div>
   </div>
 
-  <div class="card">
+  <div class="card" id="lookupCard">
     <label for="tokenInput"><strong>申込番号</strong></label>
     <p id="tokenHelp">控えメール本文の「申込番号」欄に記載されています。</p>
     <form id="lookupForm" class="lookup">
@@ -4835,17 +4837,20 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
     <div class="sgrid">
       <aside class="side">
         <div class="card">
-          <div class="kicker" style="text-align:center;">申込番号</div>
+          <div class="kicker" style="text-align:center;">申込番号（末尾4文字）</div>
           <div class="ticket-code" id="rToken"></div>
           <dl class="meta">
             <dt>大会</dt><dd id="rTournament"></dd>
             <dt>申込団体</dt><dd id="rTeam"></dd>
             <dt>申込者</dt><dd id="rContact"></dd>
             <dt>申込日時</dt><dd id="rDate"></dd>
+            <dt>最終保存</dt><dd id="rSaved"></dd>
           </dl>
+          <p class="sub" id="rMail" role="status" style="white-space:pre-line;font-size:14px;line-height:1.65"></p>
           <div class="total"><span>合計参加料</span><b id="rTotal"></b></div>
           <div class="total-sub" id="rTotalSub"></div>
           <div style="margin-top:14px;"><button type="button" class="btn" id="editOpen" style="width:100%">申込内容を追加・修正する</button></div>
+          <button type="button" class="btn ghost" id="endLookup" style="margin-top:10px;width:100%">確認を終了する</button>
         </div>
         <div class="card note">
           <b>状態について：</b> <span class="badge b-ok">受付済</span> = 受付完了 ／
@@ -4914,9 +4919,18 @@ ${renderParticipantFees.toString()}
     setMsg(html);input.focus();
   }
 
+  function receiptNotice(mail){
+    if(!mail)return;
+    var state={sent:"メールサーバー受付済み（受信箱への到着は未確認）",pending:"送信待ち",sending:"送信中",
+      failed:"未送信です。事務局へご連絡ください。",restore_hold:"送信結果を事務局で確認中です。"};
+    document.getElementById("rMail").textContent="申込は保存済みです。再申込は不要です。\\n"+
+      (mail.kind==="change"?"修正後の控え：":"申込時の控え：")+(state[mail.state]||"送信記録なし");
+  }
   function render(d){
     setMsg("");
-    document.getElementById("rToken").textContent=document.getElementById("tokenInput").value.normalize("NFKC").replace(/[\\s\\u3000-]/g,"").toUpperCase();
+    show("lookupCard",false);
+    receiptNotice(d.receipt_mail);
+    document.getElementById("rSaved").textContent=d.updated_at||d.created_at||"";
     document.getElementById("rTournament").textContent=(d.tournament&&d.tournament.name||"")+(d.tournament&&d.tournament.date?(" ("+d.tournament.date+")"):"");
     document.getElementById("rTeam").textContent=d.team_name||"未登録";
     document.getElementById("rContact").textContent=d.contact_name||"未登録";
@@ -5098,6 +5112,10 @@ ${renderParticipantFees.toString()}
     var input=document.getElementById("tokenInput");
     input.removeAttribute("aria-invalid");input.setAttribute("aria-describedby","tokenHelp");
     if(!token){tokenError("申込番号を入力してください。");return;}
+    var button=document.querySelector("#lookupForm button");
+    if(button.disabled)return;
+    button.disabled=true; input.readOnly=true;
+    var target;
     show("result",false);
     setMsg("");
     var tournamentId=new URLSearchParams(location.search).get("tournament")||"";
@@ -5105,13 +5123,19 @@ ${renderParticipantFees.toString()}
       .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
       .then(function(x){
         if(!x.ok||x.j.error){tokenError(esc(x.j.error||"申込が見つかりませんでした。番号をご確認ください。"));return;}
+        target=x.j.submission_id;
         return fetch("/api/applicant/me").then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});});
       }).then(function(x){
         if(!x)return;
         if(!x.ok||x.j.error){setMsg(esc(x.j.error||"申込内容を読み込めませんでした。"));return;}
+        if(!target||target!==x.j.submission_id){tokenError("確認中の申込が切り替わりました。申込番号を再度ご確認ください。");return;}
+        document.getElementById("rToken").textContent=token.normalize("NFKC").replace(/[^A-Za-z0-9]/g,"").slice(-4).toUpperCase();
+        input.value="";
+        document.getElementById("recoveryForm").reset();
         render(x.j);
       })
-      .catch(function(){setMsg("通信エラーが発生しました。時間をおいて再度お試しください。");});
+      .catch(function(){setMsg("通信エラーが発生しました。時間をおいて再度お試しください。");})
+      .finally(function(){button.disabled=false;input.readOnly=false;});
   }
 
   // ── 申込全体の修正(連絡先・種目・選手・オプション) ──────────────
@@ -5119,6 +5143,7 @@ ${renderParticipantFees.toString()}
   function showOfficeNotice(el,job,tries){
     if(!el.isConnected)return;
     var office=job.office_state||job.state, applicant=job.applicant_state||job.state;
+    receiptNotice({kind:"change",state:applicant});
     el.textContent=office==="sent"?"事務局へ送信しました。":office==="failed"?"事務局へのメールは未送信です。修正は保存されています。":office==="restore_hold"?"事務局へのメールは送信状況を確認中です。修正は保存されています。":"事務局へのメールは送信待ちです。";
     el.textContent+=applicant==="not_requested"?" この修正はPDF添付開始前の通知です。":applicant==="sent"?" 申込先のメールアドレスへPDFの控えを送信しました。":applicant==="failed"?" PDFの控えは未送信です。事務局で再送できます。":applicant==="restore_hold"?" PDFの控えは送信状況を確認中です。":" PDFの控えは送信待ちです。";
     if(job.state==="sent"||job.state==="failed"||job.state==="restore_hold")return;
@@ -5196,6 +5221,21 @@ ${renderParticipantFees.toString()}
   document.getElementById("lookupForm").addEventListener("submit",function(e){
     e.preventDefault();lookup(document.getElementById("tokenInput").value);
   });
+  document.getElementById("endLookup").addEventListener("click",async function(){
+    if(!LAST?.submission_id||this.disabled)return;
+    this.disabled=true;
+    try {
+      var r=await fetch("/api/auth/session",{method:"DELETE",headers:{"X-Applicant-Submission":LAST.submission_id}});
+      if(!r.ok&&r.status!==401&&r.status!==409)throw new Error();
+      LAST=null;
+      show("result",false);
+      location.reload();
+    } catch(e) {
+      this.disabled=false;
+      setMsg("確認を終了できませんでした。通信状態を確認して、再度お試しください。");
+    }
+  });
+  window.addEventListener("pageshow",function(e){if(e.persisted&&LAST)location.reload();});
   var recoveryForm=document.getElementById("recoveryForm");
   recoveryForm.addEventListener("submit",async function(e){
     e.preventDefault();

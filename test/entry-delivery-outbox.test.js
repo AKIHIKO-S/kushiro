@@ -128,6 +128,42 @@ test("Sheets待ちINSERT失敗で申込・出場・番号・receipt・通知を�
   } finally { raw.exec("DROP TRIGGER fail_outbox"); }
 });
 
+test("例外なしに明細・配送予約・確認控えが欠けても新規受付を確定しない", () => {
+  const t = fixture(), body = form();
+  const tables = ["entrants", "entry_submissions", "submission_tokens", "entry_receipts", "entry_mail_jobs", "sheet_backup_log"];
+  const before = tables.map(count);
+  for (const sql of [
+    "BEFORE INSERT ON entry_mail_jobs WHEN NEW.recipient='applicant' BEGIN SELECT RAISE(IGNORE); END",
+    "BEFORE INSERT ON entry_receipts BEGIN SELECT RAISE(IGNORE); END",
+    "AFTER INSERT ON entry_submissions BEGIN DELETE FROM entrants WHERE submission_id=NEW.id; END",
+    "AFTER INSERT ON entry_submissions BEGIN UPDATE entrants SET fee=fee+10 WHERE submission_id=NEW.id; END",
+  ]) {
+    raw.exec("CREATE TRIGGER incomplete_entry " + sql);
+    try {
+      assert.throws(() => db.createTeamEntry(t.id, body, crypto.randomUUID(), { queue_mail: true,
+        receipt: { key: "c".repeat(64), digest: db.entryReceiptDigest(body) } }), /保存内容を照合/);
+      assert.deepEqual(tables.map(count), before);
+    } finally { raw.exec("DROP TRIGGER incomplete_entry"); }
+  }
+});
+
+test("修正の確認記録・変更履歴・メール予約が欠ければ元の申込を維持する", () => {
+  const r = save(), sid = r.submission_id;
+  const view = db.getSubmissionById(sid);
+  const tables = ["entry_edit_receipts", "entry_changes", "entry_change_mail_jobs", "sheet_backup_log"];
+  const before = tables.map(count);
+  for (const operation of [...tables.slice(0,3).map(table => "INSERT ON " + table),
+    "UPDATE OF contact_name ON entry_submissions", "UPDATE OF contact_name ON entrants", "UPDATE OF total_amount ON entry_submissions"]) {
+    raw.exec("CREATE TRIGGER incomplete_edit BEFORE " + operation + " BEGIN SELECT RAISE(IGNORE); END");
+    try {
+      assert.throws(() => db.editSubmission(sid, { contact: { contact_name: "合成 変更後" } },
+        { requestId: "e".repeat(32), revision: "", actor: "applicant", notifyOffice: "enabled" }), /保存内容を照合/);
+      assert.deepEqual(tables.map(count), before);
+      assert.deepEqual(db.getSubmissionById(sid), view);
+    } finally { raw.exec("DROP TRIGGER incomplete_edit"); }
+  }
+});
+
 test("Sheets待ちINSERT失敗で編集・追加・履歴・変更通知も全てロールバックする", () => {
   const r = save(), tables = ["entrants", "entry_changes", "entry_change_mail_jobs", "sheet_backup_log"];
   const before = tables.map(count), view = db.getSubmissionById(r.submission_id);

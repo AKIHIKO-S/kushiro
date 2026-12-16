@@ -4115,7 +4115,7 @@ function updateEntrant(id, data) {
     is_doubles: data.is_doubles !== undefined ? data.is_doubles : existing.is_doubles,
   };
   const names = buildEntrantNames(merged);
-  entrantStmts.update.run({
+  const saved = entrantStmts.update.run({
     id,
     event: data.event !== undefined ? data.event : existing.event,
     seed: data.seed !== undefined ? Math.max(0, Math.min(9999, parseInt(data.seed) || 0)) : existing.seed,
@@ -4161,6 +4161,7 @@ function updateEntrant(id, data) {
     status: data.status !== undefined ? data.status : existing.status,
     note: data.note !== undefined ? data.note : existing.note,
   });
+  if (existing.submission_id) requireEntryWrite(saved.changes === 1);
   return entrantStmts.get.get(id);
 }
 
@@ -10281,17 +10282,27 @@ function getSubmissionByToken(token) {
   return _submissionView(sub);
 }
 
-// URL上の申込番号をセッションへ交換した後は、このID経路だけを使う。
+function applicantReceiptStatus(submissionId) {
+  // 申込者に返すのは本人宛ての状態だけ。事務局の配送記録・宛先・照合番号は含めない。
+  const latest = sqlite.prepare("SELECT id FROM entry_change_mail_jobs WHERE submission_id=? ORDER BY rowid DESC LIMIT 1").get(submissionId);
+  if (latest) return { kind: "change", state: entryChangeMailStatus(submissionId,latest.id).applicant_state };
+  const initial = sqlite.prepare("SELECT state FROM entry_mail_jobs WHERE submission_id=? AND recipient='applicant'").get(submissionId);
+  const held = entryMailDeliveryRule("entry",submissionId,"applicant") === "held";
+  return { kind: "entry", state: held ? "restore_hold" : initial?.state || "not_requested" };
+}
+
+// 申込番号をセッションへ交換した後は、このID経路だけを使う。
 function getSubmissionById(submissionId) {
   const sub = submissionStmts.getById.get(String(submissionId || ""));
   if (!sub) return { error: "申込が見つかりません" };
-  return _submissionView(sub);
+  return { ..._submissionView(sub), updated_at: sub.updated_at || sub.created_at, receipt_mail: applicantReceiptStatus(sub.id) };
 }
 
 function queueEntryChangeMail(id, submissionId, lines, mode) {
   if (!mode) return;
-  sqlite.prepare("INSERT INTO entry_change_mail_jobs(id,submission_id,lines_json,state) VALUES (?,?,?,?)")
+  const job = sqlite.prepare("INSERT INTO entry_change_mail_jobs(id,submission_id,lines_json,state) VALUES (?,?,?,?)")
     .run(id, submissionId, JSON.stringify(lines), mode === "disabled" ? "failed" : "pending");
+  requireEntryWrite(job.changes === 1);
 }
 
 function claimEntryChangeMail(now = Date.now()) {
@@ -10362,7 +10373,22 @@ function claimEntryMail(submissionId = null, now = Date.now()) {
     .all({ id: submissionId, now, lease: now + 300000, token: crypto.randomUUID() });
 }
 
-function finishEntryMail(job, ok, now = Date.now(), skipped = false, sentAt = now, recoveryApproved = false) {
+function holdEntryMail(kind, id, submissionId, recipient) {
+  sqlite.prepare(`INSERT INTO entry_mail_recovery(kind,job_id,submission_id,recipient,status,restored_at)
+    VALUES(?,?,?,?,'held',?) ON CONFLICT(kind,job_id,recipient) DO UPDATE SET status='held' WHERE status='queued'`)
+    .run(kind, id, submissionId, recipient, Date.now());
+}
+
+function holdEntryChangeMail(job, recipient) {
+  if (!["applicant","admin"].includes(recipient)) return;
+  sqlite.transaction(() => {
+    const current = sqlite.prepare(`SELECT id FROM entry_change_mail_jobs WHERE id=? AND submission_id=?
+      AND state='sending' AND lease_token=? AND ${recipient}_sent=0`).get(job.id, job.submission_id, job.lease_token);
+    if (current) holdEntryMail("change", job.id, job.submission_id, recipient);
+  }).immediate();
+}
+
+function finishEntryMail(job, ok, now = Date.now(), skipped = false, sentAt = now, recoveryApproved = false, hold = false) {
   const state = skipped ? "skipped" : ok ? "sent" : job.attempts >= 3 ? "failed" : "pending";
   return sqlite.transaction(() => {
     const saved = sqlite.prepare(`UPDATE entry_mail_jobs SET state=?, due_at=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END,
@@ -10370,7 +10396,8 @@ function finishEntryMail(job, ok, now = Date.now(), skipped = false, sentAt = no
       WHERE submission_id=? AND recipient=? AND state='sending' AND attempts=? AND due_at=? AND due_at>? AND lease_token=?`)
       .run(state, state === "pending" ? now + job.attempts * 60000 : 0, state, sentAt,
         job.submission_id, job.recipient, job.attempts, job.due_at, now, job.lease_token).changes;
-    if (saved && recoveryApproved) recordEntryMailRecoveryAttempt("entry", job.submission_id, job.recipient, ok);
+    if (saved && hold && !ok) holdEntryMail("entry", job.submission_id, job.submission_id, job.recipient);
+    else if (saved && recoveryApproved) recordEntryMailRecoveryAttempt("entry", job.submission_id, job.recipient, ok);
     return saved;
   })();
 }
@@ -10495,7 +10522,9 @@ function getEntryMailContent(id, recipient) {
   const token = recipient === "applicant" ? _genApplicantToken() : "";
   if (token) submissionStmts.addToken.run(_hashToken(token), id);
   const options = _parseObj(sub.options_json);
-  return { tournament, formData, fields, result: { submission_id: id, applicant_token: token, entry_count: entries.length,
+  // 同じ操作で複数の明細を変更しても版は一つ。再送では版を進めない。
+  const { edition } = sqlite.prepare("SELECT 1 + COUNT(DISTINCT NULLIF(change_group,'')) AS edition FROM entry_changes WHERE submission_id=?").get(id);
+  return { tournament, formData, fields, result: { submission_id: id, applicant_token: token, edition, entry_count: entries.length,
     created_entries: entries, document_entries: documentEntries, total_amount: sub.total_amount,
     updated_at: sub.updated_at || sub.created_at, options: Array.isArray(options) ? options : [] } };
 }
@@ -10697,8 +10726,12 @@ function pruneEntryReceipts() {
   return sqlite.prepare("DELETE FROM entry_receipts WHERE created_at<?").run(Date.now() - 24 * 60 * 60_000).changes;
 }
 
+function requireEntryWrite(ok) {
+  if (!ok) throw new Error("申込の保存内容を照合できませんでした。");
+}
+
 function _recordEntryChange(row) {
-  sqlite.prepare(`INSERT INTO entry_changes
+  const saved = sqlite.prepare(`INSERT INTO entry_changes
       (id, tournament_id, submission_id, entrant_id, event, kind, before_json, after_json, reason, actor, change_group)
       VALUES (@id, @tournament_id, @submission_id, @entrant_id, @event, @kind, @before_json, @after_json, @reason, @actor, @change_group)`)
     .run({
@@ -10711,6 +10744,7 @@ function _recordEntryChange(row) {
       actor: row.actor === "admin" ? "admin" : "applicant",
       change_group: row.change_group || "",
     });
+  requireEntryWrite(saved.changes === 1);
 }
 
 // 受付を返す前に確定分を書き出す。大量の試合操作など、他の書込みの設定は変えない。
@@ -10738,7 +10772,7 @@ function _recalcSubmissionTotal(submissionId) {
     optTotal = items.reduce((s, o) => s + (parseInt(o.amount) || 0), 0);
   } catch (_) { optTotal = 0; }
   const total = fees + optTotal;
-  sqlite.prepare(`UPDATE entry_submissions SET total_amount=? WHERE id=?`).run(total, submissionId);
+  requireEntryWrite(sqlite.prepare(`UPDATE entry_submissions SET total_amount=? WHERE id=?`).run(total, submissionId).changes === 1);
   return total;
 }
 
@@ -10837,7 +10871,7 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
     if (amsg) return { error: amsg, validation: true };
   }
 
-  return sqlite.transaction(() => {
+  return withDurableEntryWrite(() => sqlite.transaction(() => {
     const updated = updateEntrant(ent.id, patch);
     if (!updated) return { error: "変更に失敗しました" };
     const after = {
@@ -10851,9 +10885,10 @@ function applicantReplaceEntrant(token, entrantId, args, submissionId) {
       kind: "replace", before, after, reason: args.reason, actor: "applicant", change_group: group,
     });
     queueEntryChangeMail(group, sub.id, [`${ent.event}: ${before.target || before.name} → ${after.target || after.name}`], args.notifyOffice);
+    sqlite.prepare("UPDATE entry_submissions SET updated_at=datetime('now','localtime') WHERE id=?").run(sub.id);
     queueSubmissionBackup(sub.id, "変更", { dedupe_key: group });
     return { ok: true, group, entrant_id: ent.id, before, after, tournament: t };
-  })();
+  }).immediate());
 }
 
 function applicantReplaceEntrantBySubmission(submissionId, entrantId, args) {
@@ -10866,7 +10901,7 @@ function applicantCancelEntrant(token, entrantId, reason, submissionId, opts = {
   if (chk.error) return chk;
   const { sub, ent, t } = chk;
   const before = { event: ent.event, name: ent.display_name || ent.name, team: ent.team || "", fee: ent.fee || 0 };
-  return sqlite.transaction(() => {
+  return withDurableEntryWrite(() => sqlite.transaction(() => {
     const updated = updateEntrant(ent.id, { status: "cancelled" });
     if (!updated) return { error: "取消に失敗しました" };
     const total = _recalcSubmissionTotal(sub.id);
@@ -10876,9 +10911,10 @@ function applicantCancelEntrant(token, entrantId, reason, submissionId, opts = {
       kind: "cancel", before, after: null, reason, actor: "applicant", change_group: group,
     });
     queueEntryChangeMail(group, sub.id, [`${ent.event}: ${before.name} の出場を取消`], opts.notifyOffice);
+    sqlite.prepare("UPDATE entry_submissions SET updated_at=datetime('now','localtime') WHERE id=?").run(sub.id);
     queueSubmissionBackup(sub.id, "取消", { dedupe_key: group });
     return { ok: true, group, entrant_id: ent.id, before, total_amount: total, tournament: t };
-  })();
+  }).immediate());
 }
 
 function applicantCancelEntrantBySubmission(submissionId, entrantId, reason, opts) {
@@ -11424,6 +11460,8 @@ function editSubmission(submissionId, patch = {}, opts = {}) {
     if (requestId && result.ok) {
       sqlite.prepare("INSERT INTO entry_edit_receipts(submission_id,actor,request_id,body_hash,change_group) VALUES(?,?,?,?,?)")
         .run(submissionId, actor, requestId, hash, result.group || "");
+      const check = lookup();
+      requireEntryWrite(check?.ok && check.group === (result.group || "") && check.changes.length === (result.changes?.length || 0));
     }
     return result;
   });
@@ -11603,19 +11641,22 @@ function _applySubmissionEdit(submissionId, patch, opts) {
       const newExtra = { ...subExtra };
       ["supervisor", "advisor", "coach"].forEach(k => { if (nx[k]) newExtra[k] = nx[k]; else delete newExtra[k]; });
       if (Object.keys(nx.answers || {}).length) newExtra.answers = nx.answers; else delete newExtra.answers;
-      sqlite.prepare(`UPDATE entry_submissions SET team_name=?, contact_name=?, contact_tel=?, contact_email=?, extra_json=? WHERE id=?`)
+      const contactWrite = sqlite.prepare(`UPDATE entry_submissions SET team_name=?, contact_name=?, contact_tel=?, contact_email=?, extra_json=? WHERE id=?`)
         .run(nx.team_name, nx.contact_name, nx.contact_tel, nx.contact_email,
           Object.keys(newExtra).length ? JSON.stringify(newExtra) : "", sub.id);
+      requireEntryWrite(contactWrite.changes === 1);
       // entrants 側にも連絡先の写しがあるので揃える(名簿・受付帳票はそちらを読む)
-      sqlite.prepare(`UPDATE entrants SET contact_name=?, contact_tel=?, contact_email=? WHERE submission_id=?`)
+      const copyWrite = sqlite.prepare(`UPDATE entrants SET contact_name=?, contact_tel=?, contact_email=? WHERE submission_id=?`)
         .run(nx.contact_name, nx.contact_tel, nx.contact_email, sub.id);
+      requireEntryWrite(copyWrite.changes === ents.length);
       // 履歴には「どの項目を変えたか」だけを残す(連絡先の値そのものは残さない)
       changes.push({ kind: "contact", entrant_id: "", event: "", before: null,
         after: { fields: contactChanged }, summary: `${contactChanged.join("・")}を変更` });
     }
     if (optNext) {
-      sqlite.prepare(`UPDATE entry_submissions SET options_json=? WHERE id=?`)
+      const optionWrite = sqlite.prepare(`UPDATE entry_submissions SET options_json=? WHERE id=?`)
         .run(optNext.length ? JSON.stringify(optNext) : "", sub.id);
+      requireEntryWrite(optionWrite.changes === 1);
       changes.push({ kind: "options", entrant_id: "", event: "", before: null, after: { summary: optSummary },
         summary: optSummary });
     }
@@ -12172,7 +12213,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
       ...job, state: "restore_hold", wait_reason: "",
     } : job);
     if (recovery.some(row => row.status === "held")) {
-      issues.push({ key: "mail:restore", type: "mail_recovery", title: "復元後のメール照合",
+      issues.push({ key: "mail:restore", type: "mail_recovery", title: "メール送信状況の照合",
         detail: "送信記録を確認するまで再送しません。" });
     }
     for (const job of mail) if (job.state === "failed" || (job.state === "pending" && job.attempts)) {
@@ -13822,6 +13863,25 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       sqlite.prepare(`INSERT INTO entry_receipts(tournament_id,op_id,submission_id,key_hash,body_hash,result_json,created_at)
         VALUES(?,?,?,?,?,?,?)`).run(tournamentId, opId, result.submission_id,
           crypto.createHash("sha256").update(opts.receipt.key).digest("hex"), opts.receipt.digest, JSON.stringify(result), acceptedAt);
+    }
+    // 受付番号を返す前に、原本・出場明細・通知予約・再照会結果の一致を同じ取引内で確かめる。
+    if (strict && createdEntrants.length && !intoSub && !mergedInto) {
+      const saved = submissionStmts.getById.get(submissionId);
+      requireEntryWrite(saved?.tournament_id === tournamentId && saved.total_amount === computedTotal &&
+        saved.contact_email === contact.email && saved.entrant_ids === JSON.stringify(createdEntrants.map(e => e.id)));
+      const rows = sqlite.prepare(`SELECT id,event,fee,name,partner_name,team,partner_team,team_members,status,division,extra_json
+        FROM entrants WHERE submission_id=? AND tournament_id=?`).all(submissionId, tournamentId);
+      const byId = new Map(createdEntrants.map(e => [e.id, e]));
+      requireEntryWrite(rows.length === createdEntrants.length &&
+        rows.every(row => Object.keys(row).every(k => row[k] === byId.get(row.id)?.[k])));
+      if (opts.queue_mail) {
+        const jobs = sqlite.prepare("SELECT COUNT(DISTINCT recipient) AS n FROM entry_mail_jobs WHERE submission_id=? AND recipient IN ('applicant','admin') AND state='pending'").get(submissionId);
+        requireEntryWrite(jobs.n === 2);
+      }
+    }
+    if (opts.receipt && createdEntrants.length) {
+      const check = getPublicEntryReceipt(tournamentId, opId, opts.receipt.key, opts.receipt.digest);
+      requireEntryWrite(check?.submission_id === (mergedInto || submissionId) && check.entry_count === createdEntrants.length && check.total_amount === computedTotal);
     }
   });
   try {
@@ -18080,7 +18140,7 @@ module.exports = {
   configureEntryDelivery, withEntryChangeTransaction, queueSubmissionBackup, claimSheetBackups, finishSheetBackup, retrySheetBackups, queueMissingBackups,
   reserveBulkMailQuota, finishBulkMailQuota, deferEntryMail, deferEntryChangeMail,
   entryMailJournal, entryMailDeliveryRule, recordEntryMailRecoveryAttempt, reviewRestoredEntryMail,
-  claimEntryMail, finishEntryMail, retryEntryMail, getEntryMailContent,
+  claimEntryMail, finishEntryMail, retryEntryMail, getEntryMailContent, holdEntryChangeMail,
   claimEntryChangeMail, getEntryChangeMailContent, finishEntryChangeMail, finishEntryChangeRecipient, entryChangeMailStatus, retryEntryChangeMail,
   resolveEntryOptions, sanitizeEntryOptions, priceEntryOptions,
   findEntrantDataIssues, fixEntrant, bulkFixEntrantInference,

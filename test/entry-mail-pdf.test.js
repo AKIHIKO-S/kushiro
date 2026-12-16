@@ -53,6 +53,8 @@ async function extract(attachment) {
 
 test("2つのPDFをJST日付名で返し、保存済み申込詳細と参考徴収額を含む", async () => {
   const opts = fixture();
+  opts.formData.extra.mobile = "印刷対象外の連絡先";
+  opts.fields.submission.push({key:"mobile",label:"緊急連絡先"});
   const before = structuredClone(opts);
   const attachments = await buildEntryMailAttachments(opts);
   assert.equal(attachments.length, 2);
@@ -61,15 +63,16 @@ test("2つのPDFをJST日付名で返し、保存済み申込詳細と参考徴�
     "個人別参加費明細（参考）2026年12月20日架空検証大会_20261209_010203.pdf",
   ]);
   const [receipt, fees] = await Promise.all(attachments.map(extract));
-  for (const word of ["架空検証大会", "架空体育館", "受付台帳ID: 4321", "2026/12/09 01:02:03 JST", "2026/12/09 00:59:58 JST", "最新保存状態", "釧路卓球協会", "powerd by KTTA Platform"]) {
+  for (const word of ["架空検証大会", "架空体育館", "受付台帳ID: 4321", "2026/12/09 01:02:03 JST", "2026/12/09 00:59:58 JST", "最新保存状態", "釧路卓球協会", "取扱注意", "第1版", "Powered by KTTA Platform"]) {
     assert.ok(receipt.text.includes(word), word);
     assert.ok(fees.text.includes(word), word);
   }
-  for (const word of ["試験 甲", "試験 乙", "試験 丙", "試験 丁", "試験 戊", "架空西クラブ", "架空南クラブ", "しけん おつ", "しけん ぼ", "中2", "高1", "小6", "中学の部", "受付済", "昼食希望: はい", "昼食希望: いいえ", "同伴数: 0", "交通手段: 貸切バス", "合成通信欄末尾", "synthetic@example.invalid", "試験 引率", "試験 顧問", "試験 指導"]) {
+  for (const word of ["試験 甲", "試験 乙", "試験 丙", "試験 丁", "試験 戊", "架空西クラブ", "架空南クラブ", "しけん おつ", "しけん ぼ", "中2", "高1", "小6", "中学の部", "受付済", "昼食希望: はい", "昼食希望: いいえ", "同伴数: 0", "交通手段: 貸切バス", "合成通信欄末尾", "試験 引率", "試験 顧問", "試験 指導"]) {
     assert.ok(receipt.text.includes(word), word);
   }
   for (const word of ["参考", "領収書", "入金記録", "個人別の内訳", "ダブルスの分け方", "1,202円", "500円", "334円", "333円", "600円", "3,302円", "合成弁当"]) assert.ok(fees.text.includes(word), word);
   for (const doc of [receipt, fees]) {
+    for (const value of [opts.formData.contact_email,opts.formData.contact_tel,opts.formData.extra.mobile]) assert.ok(!doc.text.includes(value));
     for (const secret of ["2080-04-19", "2081-05-21", "INTERNAL-ID", "SECRET-TOKEN", "ANSWER-SECRET", "非選択回答", "99,999円"]) assert.ok(!doc.text.includes(secret), secret);
   }
   assert.ok(!fees.text.includes("synthetic@example.invalid"), "集金用PDFから連絡先を除く");
@@ -86,7 +89,9 @@ test("document_entriesを優先し取消・保留・却下を残すが徴収額�
   opts.result.total_amount = 701;
   opts.result.options = [];
   opts.kind = "edit";
+  opts.result.edition = 3;
   const [receipt, fees] = await Promise.all((await buildEntryMailAttachments(opts)).map(extract));
+  for (const doc of [receipt, fees]) assert.ok(doc.pages.every(p => p.text.includes("第3版（変更後）")));
   for (const word of ["取消", "承認待ち", "却下", "非徴収選手0", "非徴収選手1", "非徴収選手2", "9,876円", "変更後"]) assert.ok(receipt.text.includes(word), word);
   for (const name of ["非徴収選手0", "非徴収選手1", "非徴収選手2"]) assert.ok(!fees.text.includes(name), name);
   assert.ok(fees.text.includes("701円"));

@@ -33,7 +33,7 @@ test("申込保存・集計とメールを分離し、失敗した運営通知�
     return { sendMail: async message => {
       mail.push(message);
       if (message.to.address === "club@example.invalid") await gate;
-      if (message.to === "office@example.invalid" && failAdmin) throw new Error("fixture unavailable");
+      if (message.to === "office@example.invalid" && failAdmin) throw Object.assign(new Error("fixture unavailable"), {responseCode:451, command:"DATA"});
       return { messageId: "<fixture>", accepted: [message.to.address || message.to] };
     } };
   });

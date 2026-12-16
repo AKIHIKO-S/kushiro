@@ -83,7 +83,7 @@ async function until(check) {
   assert.ok(check(), "模擬通知が完了する");
 }
 
-test("実mailerの宛先不一致ok:falseを修正通知の送信済みにせず、同じ配送IDで再送できる", async () => {
+test("修正通知の宛先不一致を保留し、未送信と照合した後だけ同じ配送IDで再送できる", async () => {
   const f = fixture();
   smtpMode = "mismatch";
   try {
@@ -92,9 +92,9 @@ test("実mailerの宛先不一致ok:falseを修正通知の送信済みにせず
     const first = smtp.length;
     await __test__.deliverEntryChangeMail();
     const failed = db.entryChangeMailStatus(f.result.submission_id, change.group);
-    assert.equal(failed.state, "pending");
-    assert.equal(failed.applicant_state, "pending");
-    assert.equal(failed.office_state, "pending");
+    assert.equal(failed.state, "restore_hold");
+    assert.equal(failed.applicant_state, "restore_hold");
+    assert.equal(failed.office_state, "restore_hold");
     assert.deepEqual(raw.prepare("SELECT applicant_sent,admin_sent FROM entry_change_mail_jobs WHERE id=?").get(change.group),
       { applicant_sent: 0, admin_sent: 0 });
     assert.equal(smtp.length - first, 2);
@@ -102,7 +102,14 @@ test("実mailerの宛先不一致ok:falseを修正通知の送信済みにせず
       "送信不明の予約は実DBで保持する");
     assert.equal(db.getEntryDesk(f.tournament.id).totals.entries, 1);
     smtpMode = "valid";
-    assert.equal(db.retryEntryChangeMail(f.result.submission_id, change.group), true);
+    assert.equal(db.retryEntryChangeMail(f.result.submission_id, change.group), false);
+    await __test__.deliverEntryChangeMail();
+    assert.equal(smtp.length - first, 2);
+    for (const recipient of ["applicant","admin"]) {
+      const review = {kind:"change",job_id:change.group,recipient,decision:"resend",confirmed:true};
+      assert.equal(db.reviewRestoredEntryMail(f.result.submission_id,{...review,source:"record"},"fixture").status,409);
+      assert.equal(db.reviewRestoredEntryMail(f.result.submission_id,{...review,source:"provider",reference:"TEST-" + recipient},"fixture").queued,true);
+    }
     await __test__.deliverEntryChangeMail();
     assert.equal(db.entryChangeMailStatus(f.result.submission_id, change.group).state, "sent");
     assert.equal(smtp.length - first, 4);

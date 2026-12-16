@@ -667,7 +667,7 @@
           S.only = S.only === "mail_recovery" ? "all" : "mail_recovery";
           renderDesk();
           doc.querySelector(".ed-alerts button[aria-pressed]")?.focus({ preventScroll: true });
-        } }, "復元後のメール照合 " + recoveryCount + "件") : null,
+        } }, "メール送信状況の照合 " + recoveryCount + "件") : null,
         h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
       (d.tournament.kushiro || /(?:くしろ|釧路)リーグ/.test(d.tournament.name)) &&
         h("button", { type:"button", class:"ed-btn ed-btn--main", onclick: () => root.openKushiro(S.tid) }, "くしろリーグ　編成・結果"),
@@ -1146,7 +1146,7 @@
     const owner = app().session?.owner;
     const heldCount = r.mail_recovery.filter(row => row.status === "held").length;
     return h("details", { class: "ed-fold ed-recovery", open: true },
-      h("summary", {}, h("b", {}, "復元後のメール照合"), h("span", {}, heldCount + "通保留")),
+      h("summary", {}, h("b", {}, "メール送信状況の照合"), h("span", {}, heldCount + "通保留")),
       h("ul", { class: "ed-plist" }, r.mail_recovery.map(item => {
         const label = (item.kind === "change" ? "申込修正・" : "新規申込・") + (item.recipient === "admin" ? "事務局通知" : "申込者控え");
         const state = ({ sent: "受付済みの記録あり", unsent: "未送信の記録あり" })[item.evidence_state] || "送信状況不明";
@@ -1173,7 +1173,7 @@
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
         (m.state === "pending" && m.wait_reason === "quota"
           ? "送信枠の回復待ち" + (m.due_at ? "（再開予定 " + jpDateTime(m.due_at) + "）" : "")
-          : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外", restore_hold: "復元後の照合対象" }[m.state] || "未確認")) +
+          : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外", restore_hold: "送信結果の確認待ち" }[m.state] || "未確認")) +
         mailDateText(m))),
       restoredMail(r),
       r.issues.filter(i => i.type !== "mail_recovery").map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },

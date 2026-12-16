@@ -82,13 +82,13 @@ function bulkTransporter(key, verifiedOnly) {
       const unsent = definitelyUnsent(error);
       try { journal.finish(key, reservation, unsent ? "unsent" : "unknown"); }
       catch (_) { /* 記録できなければ不明のまま。 */ }
-      if (verifiedOnly && !unsent) throw deliveryStop("held", false);
+      if (!unsent) throw deliveryStop("held", false);
       throw error;
     }
     const outcome = recipientOutcome(message.to, info);
     try { journal.finish(key, reservation, outcome); }
     catch (_) { /* 受理応答は申込DBにも残し、別台帳は結果不明のままにする。 */ }
-    if (verifiedOnly && outcome === "unknown") throw deliveryStop("held", false);
+    if (outcome === "unknown") throw deliveryStop("held", false);
     return info;
   } };
   return {

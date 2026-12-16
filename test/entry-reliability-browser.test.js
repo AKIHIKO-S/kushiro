@@ -75,6 +75,33 @@ test("大会一覧は375pxと1440pxで日、受付状態、締切を読み取れ
   assert.deepEqual(errors, []);
 });
 
+test("受付の保存とメールの状態を分けて表示し、確認終了時に本人用の画面を閉じる", browserTest, async t => {
+  const { browser, db, base } = await launch(t);
+  const tour = db.createTournament({ name: "合成 受付確認大会", date: "2099-08-01" });
+  db.updateEntrySettings(tour.id, {entries_open:true,event_config:[{name:event,fee:700,type:"singles"}]});
+  const claim = db.createTeamEntry(tour.id,structuredClone(form),crypto.randomUUID(),{queue_mail:true});
+  for (const job of db.claimEntryMail(claim.submission_id)) db.finishEntryMail(job,true);
+  for (const width of [375,1440]) {
+    const page = await browser.newPage({viewport:{width,height:width === 375 ? 812 : 900}});
+    await page.goto(base + "/entry/status?tournament=" + tour.id);
+    await page.locator("#tokenInput").fill(claim.applicant_token);
+    const response = page.waitForResponse(base + "/api/auth/applicant/session");
+    await page.locator("#lookupForm button").click();
+    assert.equal((await response).headers()["cache-control"],"no-store");
+    await page.locator("#endLookup").waitFor();
+    assert.equal(await page.locator("#tokenInput").inputValue(),"");
+    assert.equal(await page.locator("#rToken").innerText(),claim.applicant_token.slice(-4));
+    assert.match(await page.locator("#rMail").innerText(),/保存済み.*\n申込時の控え：メールサーバー受付済み.*到着は未確認/);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    if (process.env.KTTA_RECEIPT_SCREENSHOTS) await page.screenshot({
+      path:path.join(process.env.KTTA_RECEIPT_SCREENSHOTS,"20261217_受付確認_"+width+"px.png"),fullPage:true});
+    await page.locator("#endLookup").click();
+    await page.locator("#tokenInput").waitFor();
+    assert.equal((await page.request.get(base+"/api/applicant/me")).status(),401);
+    await page.close();
+  }
+});
+
 test("通信断で申込の修正結果が不明でも入力を残し、保存済みなら再試行で二重に編集しない", browserTest, async t => {
   const { browser, db, base } = await launch(t);
   const tour = db.createTournament({ name: "合成 受付の修正", date: "2099-08-01" });
@@ -161,6 +188,9 @@ test("新規申込で所属だけ書いた行を止め、全員を入力した�
   await page.getByRole("button", { name: "この内容で送信する", exact: true }).click();
   await page.getByRole("heading", { name: "申込を受け付けました" }).waitFor();
   const token = await page.locator(".ticket-code").innerText();
+  const share = await page.locator("#ttSummaryText").innerText();
+  assert.doesNotMatch(share,/担当:|電話:|メール:|@/);
+  assert.ok(!share.includes(token));
   assert.equal(db.getSubmissionByToken(token).total_amount, 1400);
   assert.deepEqual(db.getEntrants(tour.id).map(e => e.name).sort(), ["合成 最初", "合成 最後"].sort());
   assert.equal(writes, 1);

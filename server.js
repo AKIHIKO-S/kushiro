@@ -550,7 +550,7 @@ function setSessionCookie(res, token, expiresAt) {
     secure: IS_PROD,
     sameSite: "strict",
     path: "/",
-    expires: new Date(expiresAt),
+    ...(expiresAt ? { expires: new Date(expiresAt) } : {}),
   });
 }
 function clearSessionCookie(res) {
@@ -876,7 +876,7 @@ const publicSearchRateLimit = rateLimit({ windowMs: 60000, max: parseInt(process
 function createBrowserSession(req, res, principalType, principalId, scope, ttlSeconds) {
   const made = db.createAuthSession({ principal_type: principalType, principal_id: principalId, scope, ttl_seconds: ttlSeconds });
   if (made.error) return null;
-  setSessionCookie(res, made.token, made.expires_at);
+  setSessionCookie(res, made.token, principalType === "applicant" ? null : made.expires_at);
   setPrincipal(req, principalType, principalId, scope);
   return made;
 }
@@ -889,6 +889,10 @@ function plainActor(value, fallback) {
 // 申込集計モード: 残す入口以外を閉じる。認証より前で判定し、誰が来ても同じ応答にする。
 function currentAppMode() { return appMode.resolveMode(process.env.KTTA_APP_MODE, db.kvGet(appMode.KV_KEY)); }
 const ENTRY_LANDING = "/entry";
+app.use(["/api/applicant", "/api/auth/applicant", "/entry/status"], (req, res, next) => {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" });
+  next();
+});
 app.use((req, res, next) => {
   // 大会運営モードでは、組合せの配置・自動生成・画面編集の入口を閉じる(組合せはJSON取り込みで入れる)。
   // 既存の回帰テストは旧経路を検査するので、KTTA_FULL_LEGACY=1(test/_setup.js)のときだけ素通しにする。
@@ -934,6 +938,9 @@ app.get("/api/auth/session", (req, res) => {
   res.json({ authenticated: true, principal_type: s.principal_type, principal_id: s.principal_id, expires_at: s.expires_at, kind, label: label.slice(0, 120), ...flags });
 });
 app.delete("/api/auth/session", requireSession(["admin", "owner", "coach", "applicant", "player", "referee", "operator_setup"]), (req, res) => {
+  const target = req.get("X-Applicant-Submission");
+  if (target && (req.auth.principal_type !== "applicant" || req.auth.principal_id !== target))
+    return res.status(409).json({ error: "確認中の申込が切り替わりました。" });
   const token = cookieValue(req, SESSION_COOKIE);
   if (sessionOf(req).id) db.destroyAuthSession(token);
   else db.operatorAccounts.logout(token);
@@ -1405,6 +1412,7 @@ async function loginCoach(req, res, next) {
 }
 app.post("/api/auth/coach/session", loginCoach);
 app.post("/api/auth/applicant/session", applicantLookupRateLimit, (req, res) => {
+  if (req.get("Origin") && req.get("Origin") !== appOriginOf(req)) return res.status(403).json({ error: "申込確認ページからお手続きください。" });
   const body = req.body || {};
   const sub = db.getSubmissionByToken(String(body.token || ""));
   if (sub.error || !sub.ok || !sub.tournament || (body.tournament_id && body.tournament_id !== sub.tournament.id)) {
@@ -1414,8 +1422,9 @@ app.post("/api/auth/applicant/session", applicantLookupRateLimit, (req, res) => 
   // entry_idからは所有性を復元できないため、DB側でトークン照合したIDを返す小さな経路を利用する。
   const source = db.resolveSubmissionToken(String((req.body || {}).token || ""));
   if (!source) return res.status(404).json({ error: "申込が見つかりません" });
-  createBrowserSession(req, res, "applicant", source.id, { tournament_id: source.tournament_id }, 60 * 60 * 24 * 14);
-  res.json({ ok: true, tournament: sub.tournament });
+  const session = createBrowserSession(req, res, "applicant", source.id, { tournament_id: source.tournament_id }, 60 * 60 * 2);
+  if (!session) return res.status(503).json({ error: "確認を開始できませんでした。時間をおいて再度お試しください。" });
+  res.json({ ok: true, tournament: sub.tournament, submission_id: source.id });
 });
 
 const applicantRecoveryIpLimit = rateLimit({ windowMs: 15 * 60_000, max: 8 });
@@ -1671,6 +1680,7 @@ async function deliverEntryMail(submissionId = null) {
     const rule = db.entryMailDeliveryRule("entry", job.submission_id, job.recipient);
     if (rule && rule !== "queued") return;
     let ok = false;
+    let hold = false;
     let skipped = false;
     let sentAt;
     try {
@@ -1684,11 +1694,12 @@ async function deliverEntryMail(submissionId = null) {
           recoveryApproved: rule === "queued",
           adminUrl: origin ? `${origin}/admin#tournament/${encodeURIComponent(data.tournament.id)}` : "" });
         if (result?.deferred) { db.deferEntryMail(job, result.retry_at); return; }
+        hold = !!result?.recoveryHold;
         ok = !!result?.ok;
         sentAt = result?.recordedAt;
       }
     } catch (_) { /* SMTPエラーには宛先が含まれ得るためログに残さない。 */ }
-    db.finishEntryMail(job, ok, Date.now(), skipped, sentAt, rule === "queued");
+    db.finishEntryMail(job, ok, Date.now(), skipped, sentAt, rule === "queued", hold);
   }));
 }
 async function deliverEntryChangeMail() {
@@ -1712,6 +1723,7 @@ async function deliverEntryChangeMail() {
             if (result?.ok === true) {
               job[recipient+"_sent"] = db.finishEntryChangeRecipient(job, recipient, Date.now(), result.recordedAt, rule === "queued") ? 1 : 0;
             }
+            if (result?.recoveryHold) db.holdEntryChangeMail(job, recipient);
             if (result?.deferred) retryAt=Math.max(retryAt,Number(result.retry_at) || Date.now()+60000);
           } catch (_) { /* 成功済みの宛先は再送せず、失敗した宛先だけを残す。 */ }
           if (rule === "queued" && !result?.deferred && !job[recipient+"_sent"]) {
@@ -1927,7 +1939,7 @@ app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), a
   if (r.error) return res.status(400).json({ error: r.error });
   if (r.group && mailer.isEnabled()) scheduleEntryChangeMail();
   backupSubmission(req.auth.principal_id, "修正");
-  res.json(db.getSubmissionById(req.auth.principal_id));
+  res.json({ ...db.getSubmissionById(req.auth.principal_id), submission_id: req.auth.principal_id });
 });
 
 app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), async (req, res) => {
@@ -1938,7 +1950,7 @@ app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), as
   if (r.error) return res.status(400).json({ error: r.error });
   if (r.group && mailer.isEnabled()) scheduleEntryChangeMail();
   backupSubmission(req.auth.principal_id, "取消");
-  res.json(db.getSubmissionById(req.auth.principal_id));
+  res.json({ ...db.getSubmissionById(req.auth.principal_id), submission_id: req.auth.principal_id });
 });
 
 // ── 申込後の修正(申込者・本部共通) ─────────────────────────────

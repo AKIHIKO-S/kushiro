@@ -9,9 +9,11 @@ process.env.ADMIN_EMAIL = "office@example.invalid";
 const nodemailer = require("nodemailer");
 const messages = [];
 let officeFails = false;
+let applicantUnknown = false;
 nodemailer.createTransport = () => ({sendMail: async message => {
   messages.push(message);
-  if (officeFails && message.to === process.env.ADMIN_EMAIL) throw new Error("fixture office unavailable");
+  if (officeFails && message.to === process.env.ADMIN_EMAIL) throw Object.assign(new Error("fixture office unavailable"), {responseCode:451,command:"DATA"});
+  if (applicantUnknown && message.to.address) throw Object.assign(new Error("送信後に応答が途絶"), {code:"ESOCKET"});
   return {accepted:[typeof message.to === "string" ? message.to : message.to.address]};
 }});
 const db = require("../db");
@@ -38,9 +40,46 @@ function attached(message) {
   }
 }
 
+test("配送中断から翌日になっても自動で未送信扱いにせず、未送信確認後だけ再開する", ctx => {
+  const journal = require("../lib/entry-mail-recovery").createJournal(":memory:");
+  const key = "entry:fixture:applicant";
+  const now = Date.now();
+  assert.ok(journal.begin(key,false).attempt);
+  ctx.mock.method(Date,"now",() => now+86400000);
+  assert.equal(journal.begin(key,false).stopped,true);
+  assert.equal(journal.verify(key,"unsent"),true);
+  const retry = journal.begin(key,true);
+  assert.ok(retry.attempt);
+  journal.finish(key,retry,"sent");
+  assert.equal(journal.begin(key,false).state,"sent");
+});
+
+test("通常時も応答不明の控えだけを保留し、事務局への配送と申込の保存は継続する", async ctx => {
+  const {r,t} = receipt(true);
+  const id = r.submission_id;
+  applicantUnknown = true;
+  ctx.after(() => { applicantUnknown = false; });
+  await __test__.deliverEntryMail(id);
+  const change = db.editSubmission(id,{contact:{contact_name:"更新 担当"}},{actor:"applicant",notifyOffice:"enabled"});
+  await __test__.deliverEntryChangeMail();
+  const row = db.getEntryDesk(t.id,{submissionId:id}).row;
+  assert.equal(row.mail_recovery.length,2);
+  assert.ok(row.mail_recovery.every(m => m.recipient === "applicant" && m.status === "held" && m.evidence_state === "unknown"));
+  assert.equal(row.mail.find(m => m.recipient === "admin").state,"sent");
+  assert.equal(db.entryChangeMailStatus(id,change.group).office_state,"sent");
+  assert.equal(db.entryChangeMailStatus(id,change.group).applicant_state,"restore_hold");
+  assert.deepEqual(db.getSubmissionById(id).receipt_mail,{kind:"change",state:"restore_hold"});
+  assert.equal(db.retryEntryMail(id,"applicant"),false);
+  assert.equal(db.retryEntryChangeMail(id,change.group),false);
+  assert.equal(db.claimEntryMail(id,Date.now()+86400000).length,0);
+  assert.equal(db.claimEntryChangeMail(Date.now()+86400000).length,0);
+  assert.equal(db.getSubmissionById(id).total_amount,700);
+});
+
 test("新規のPDF生成失敗は受付を保持し、再送時に最新データから2PDFを添付する", async t => {
   const {r} = receipt(true);
   const failing=t.mock.method(pdf,"buildEntryMailAttachments",async()=>{throw new Error("fixture PDF generation failure");});
+  assert.equal(db.getEntryMailContent(r.submission_id,"admin").result.edition,1);
   const start=messages.length;
   await __test__.deliverEntryMail(r.submission_id);
   assert.equal(messages.length,start);
@@ -49,6 +88,7 @@ test("新規のPDF生成失敗は受付を保持し、再送時に最新デー�
   assert.ok(row.mail.every(m=>m.state==="pending"));
   failing.mock.restore();
   db.editSubmission(r.submission_id,{contact:{contact_name:"最新 担当"}},{actor:"admin"});
+  assert.equal(db.getEntryMailContent(r.submission_id,"admin").result.edition,2);
   for (const target of ["applicant","admin"]) assert.ok(db.retryEntryMail(r.submission_id,target));
   await __test__.deliverEntryMail(r.submission_id);
   const sent=messages.slice(start);

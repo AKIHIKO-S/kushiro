@@ -27,7 +27,7 @@ test("申込者と選手の所属を区別し、保存済み金額と申込番�
   for (const body of [text, html]) {
     for (const word of ["釧路卓球協会", "検証大会", "2026年12月6日（日）", "市民体育館", "本部席裏", "申込団体", "申込者",
       "架空申込クラブ", "架空所属クラブ", "別所属クラブ", "2,751円", "2,001円", "1,501円", "500円", "弁当", "750円",
-      "2026年11月30日（月） 17時", "ABCD-EFGH-JKLM", "当日のキャンセル・欠席による参加料の返金", "powerd by KTTA Platform"]) {
+      "2026年11月30日（月） 17時", "ABCD-EFGH-JKLM", "当日のキャンセル・欠席による参加料の返金", "Powered by KTTA Platform"]) {
       assert.ok(body.includes(word), word);
     }
     assert.ok(body.indexOf("申込合計") < body.indexOf("個人別参加費（参考）"));
