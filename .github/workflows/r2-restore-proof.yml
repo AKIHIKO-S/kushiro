@@ -1,0 +1,42 @@
+name: R2の復元訓練
+on:
+  push:
+    branches: [codex/r2-restore-proof]
+    paths:
+      - '.github/workflows/r2-restore-proof.yml'
+      - 'test/manual/r2-restore-proof.cjs'
+
+permissions:
+  contents: read
+concurrency:
+  group: ktta-r2-restore-proof-20261216
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'AKIHIKO-S/kushiro' && github.actor == 'AKIHIKO-S' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 検証コードを準備
+        run: |
+          printf 'KTTA_R2_PROOF=' >> "$GITHUB_ENV"
+          base64 --wrap=0 test/manual/r2-restore-proof.cjs >> "$GITHUB_ENV"
+          printf '\n' >> "$GITHUB_ENV"
+      - name: R2から隔離DBに復元（読み取りのみ・外部送信なし）
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: 22
+          command_timeout: 4m
+          envs: KTTA_R2_PROOF
+          script: |
+            set -eu
+            cd /opt/ktta
+            test "$(sudo -n -u ktta git rev-parse HEAD)" = "d12971323a605add35bb5f81c9d6a06d1d731eeb"
+            printf '%s' "$KTTA_R2_PROOF" | base64 -d | sudo -n -H -u ktta /usr/bin/node - r2
