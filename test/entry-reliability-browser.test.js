@@ -60,6 +60,9 @@ test("大会一覧は375pxと1440pxで日、受付状態、締切を読み取れ
     assert.ok(title.y + title.height <= meta.y);
     assert.ok(count.x + count.width <= bounds.x + bounds.width);
     assert.ok(width === 375 ? meta.y + meta.height <= count.y : title.x + title.width < count.x);
+    const countNumber = row.locator(".ed-tl__count > .ed-num");
+    assert.equal(await countNumber.innerText(), "0");
+    assert.equal(await countNumber.evaluate(el => getComputedStyle(el).fontSize), width === 375 ? "22px" : "24px");
     if (process.env.KTTA_UI_SCREENSHOTS) await page.screenshot({
       path: path.join(process.env.KTTA_UI_SCREENSHOTS, `20261216_大会一覧_${width}px.png`),
     });
