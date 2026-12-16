@@ -26,8 +26,9 @@ install -d -m 0700 -o ktta -g "$group" "$data"
 chmod 0755 "$work/r2-mail-proof-rclone.cjs"
 unit_props=(
   --property=User=ktta --property=Type=oneshot --property=PrivateTmp=yes --property=NoNewPrivileges=yes
+  # 既存のR2設定はアプリ利用者のホームにあり、読み取りだけ許す。
   --property=ProtectSystem=strict --property=ProtectHome=read-only
-  "--property=ReadWritePaths=$data" "--property=InaccessiblePaths=/var/data /etc/ktta.env $live"
+  "--property=ReadWritePaths=$data" "--property=InaccessiblePaths=/var/data /etc/ktta.env"
   "--setenv=HOME=$home" --property=UMask=0077 --property=TimeoutStartSec=110s
 )
 phase() {
