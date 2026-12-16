@@ -74,6 +74,26 @@ test("dry_run: 何も書き込まずに、決められない人・申込のな�
   assert.ok(!/himitsu|000-1111-2222|連絡 担当/.test(r.raw), "申込者の連絡先は含めない");
 });
 
+test("dry_run: 番号の書き間違い・承認待ち・選手DBとの照合がまだの人を、印を付けて返す", async () => {
+  const { tid } = five();
+  const p = db.getPlayer(db.createPlayer({ name: "例示 別人", team: "遠方クラブ", gender: "male", furigana: "れいじ べつじん" }).id);
+  const q = db.getPlayer(db.createPlayer({ name: "見本 五郎", team: "架空クラブ", gender: "male", furigana: "てすと" }).id);
+  db.updateEntrant(idOf(tid, "架空 二郎"), { status: "pending" });
+  assert.ok(!db.resolveEntrantPlayerMatch(idOf(tid, "架空 三郎"), "p1", "create", {}).error);
+  const unused = ["999998", "999997", "999996"].find(no => !db.getPlayers().some(x => x.player_no === no));
+  const body = list(MS, NAMES.map(n => [n]));
+  Object.assign(body.players[0], { player_no: unused });
+  Object.assign(body.players[1], { player_no: p.player_no });
+  Object.assign(body.players[4], { player_no: q.player_no });
+  const ev = (await post(tid, { ...body, dry_run: true })).json.events[0];
+  assert.deepEqual(ev.linked.map(x => [x.label, x.notes, x.entry.status, x.entry.unset]), [
+    ["架空 一郎", [`選手番号 ${unused} は選手DBにありません`], "confirmed", true],
+    ["架空 二郎", [`選手番号 ${p.player_no} は、選手DBでは別の氏名です`], "pending", true],
+    ["架空 三郎", [], "confirmed", false],
+    ["架空 四郎", [], "confirmed", true],
+    ["見本 五郎", [], "confirmed", false]]);   // 照合はまだでも、組合せの番号で選手につながる
+});
+
 test("確かめていない取り込みは、force を付けても何も書き込まずに一覧を返す", async () => {
   const { tid } = five();
   const before = state(tid);

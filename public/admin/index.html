@@ -1484,10 +1484,10 @@ html body .bi-modal .modal-box { max-width: 860px; }
 .bi-event { margin-top: 20px; padding-top: 10px; border-top: var(--st-rule); }
 .bi-event h3 { margin: 0; font-size: 18px; font-weight: 700; }
 .bi-event h4, .bi-linked summary { margin: 18px 0 2px; font-size: 16px; font-weight: 700; }
-.bi-linked summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--st-navy); text-decoration: underline; text-underline-offset: 4px; }
 .bi .bi-sub { color: var(--st-mute); font-size: 14px; }
 .bi .bi-why { color: var(--st-warn); font-size: 14px; }
-.bi .bi-warn { margin: 8px 0; padding: 10px 12px; background: var(--st-warn-bg); font-weight: 700; }
+.bi .bi-warn { margin: 8px 0; padding: 10px 12px; background: var(--st-warn-bg); }
+.bi .bi-ask { margin-top: 10px; }
 .bi-ask > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 20px; align-items: center; padding: 10px 0; }
 .bi-names > li { padding: 6px 0; }
 .bi-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); column-gap: 20px; }
@@ -1500,7 +1500,7 @@ html body .bi-modal .modal-box { max-width: 860px; }
 @media (max-width: 640px) {
   .bi-ask > li { grid-template-columns: minmax(0, 1fr); }
   .bi-btns { flex: 1 1 100%; }
-  .bi-btns .btn { flex: 1; }
+  .bi-btns .btn:last-child { flex: 1; }
 }
 </style>
 <link rel="stylesheet" href="/shared/site-tokens.css">

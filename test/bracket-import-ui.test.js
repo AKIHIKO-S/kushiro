@@ -95,9 +95,9 @@ test("申込のある大会: 取り込む前に、選んでもらう人・申込
   assert.equal(heading(bg, "申込が見つからない"), "申込が見つからない人（1人）");
   assert.equal(heading(bg, "組合せにない"), "組合せにない申込（2人）");
   assert.equal(heading(bg, "申込が見つかった"), "申込が見つかった人（2人）");
-  assert.match(bg.textContent, /架空 三朗（架空クラブ）氏名が1文字違います/);
+  assert.match(bg.textContent, /架空 三朗（架空クラブ）氏名が1文字違います。申込では 架空 三郎（架空クラブ）/, "候補が1件なら、欄を開かなくても見える");
   assert.match(bg.textContent, /そのまま残り、取り消しにはなりません/);
-  assert.match(bg.textContent, /2人は、選手データベースとの照合がまだです/);
+  assert.match(bg.textContent, /選手DBとの照合がまだの申込が4件あります。.*「選手DBと照合・連携」/);
   assert.ok(!/ui\d+@example|連絡 担当|000-0000/.test(bg.textContent), "連絡先は出さない");
   assert.equal(state(tid), before, "見せただけでは何も書かない");
 
@@ -106,13 +106,12 @@ test("申込のある大会: 取り込む前に、選んでもらう人・申込
   assert.equal(s.sent.length, 1);
   assert.equal(El.focused, selectOf(bg, "架空 三朗"));
   assert.equal(selectOf(bg, "架空 三朗").attrs["aria-invalid"], "true");
-  assert.match(bg.foot.textContent, /あと1人、どの申込か選んでください/);
+  assert.match(bg.foot.textContent, /赤い枠の欄で、どの申込か選んでください（あと1人）/);
 
   // 選ぶと、その申込は「組合せにない申込」から外れ、ほかの人からは選べなくなる
   choose(bg, "架空 三朗", idOf(tid, "架空 三郎"));
   assert.equal(heading(bg, "組合せにない"), "組合せにない申込（1人）");
   assert.match(bg.foot.textContent, /申込のない人 1人・組合せにない申込 1人/);
-  assert.match(bg.textContent, /3人は、選手データベースとの照合がまだです/);
   const other = selectOf(bg, "例示 花子").all(e => e.tag === "option").find(o => o.value === idOf(tid, "架空 三郎"));
   assert.equal(other.disabled, true);
 
@@ -157,9 +156,28 @@ test("氏名が同じで所属だけが違う人は、まとめて選べる。�
   assert.equal(selectOf(bg, "架空 三朗").value, "", "1文字違いはまとめて選ばない");
   assert.equal(selectOf(bg, "見本 五郎（別").value, "");
   assert.equal(button(bg, "氏名が同じ"), undefined, "選び終えたらボタンを隠す");
+  assert.equal(El.focused, selectOf(bg, "架空 三朗"), "ボタンが消えても、次に選ぶ欄へ進める");
   ["架空 三朗", "見本 五郎（別", "見本 五郎（遠"].forEach(n => choose(bg, n, "-"));
   await press(bg, "この内容で取り込む");
   assert.deepEqual((await done).entry_counts, { applicants: 5, linked: 2, not_in_table: 3, no_entry: 3 });
+});
+
+test("団体: チーム名を2度書かない。学校名を略しただけのチームは結びつき、A・Bの書き忘れは選んでもらう", async () => {
+  const TEAM = "男子団体戦", t = db.createTournament({ name: "架空団体戦", date: "2099-03-07" });
+  db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: "", event_config: [{ name: TEAM, type: "team", fee: 3000 }] });
+  const r = db.createTeamEntry(t.id, { team_name: "例示中学校", contact_name: "連絡 担当", contact_email: "ui-team@example.com", contact_tel: "000-0000-0000",
+    entries: ["例示中学校A", "例示中学校B"].map(team_name => ({ event: TEAM, type: "team", team_name, members: ["例示 一太", "例示 二太", "例示 三太", "例示 四太"] })) }, "op-ui-team", { enforce: true });
+  assert.ok(r.ok, r.error);
+  const s = screen(t.id), done = s.ui.run(t.id, list([["例示中A", "例示中"], ["例示中学校", "例示中学校"]], { event: TEAM }));
+  await settle();
+  const bg = s.top();
+  assert.equal(heading(bg, "申込が見つかった"), "申込が見つかったチーム（1チーム・うち書き方の違うチーム 1チーム）");
+  assert.match(bg.textContent, /例示中学校A組合せでは 例示中A（例示中）/);
+  assert.match(bg.textContent, /例示中学校チームの区別\(A・Bなど\)が、どちらかに書かれていません。申込では 例示中学校B/);
+  assert.ok(!/例示中学校B（例示中学校B）|申込団体/.test(bg.textContent));
+  assert.ok(!/選手DBとの照合/.test(bg.textContent), "団体は選手DBとの照合の対象にしない");
+  await press(bg, "やめる");
+  assert.equal(await done, null);
 });
 
 test("開いている間に申込が変わったら、新しい一覧を出し直し、もう一度確かめてもらう", async () => {
@@ -184,13 +202,44 @@ test("全員の申込が見つかるときも、申込への影響を見せて�
   assert.equal(heading(s.top(), "全員"), "全員の申込が見つかりました（4人）");
   assert.match(s.top().textContent, /申込は消えません/);
   await press(s.top(), "この内容で取り込む");
-  assert.ok((await done).success);
+  const r = await done;
+  assert.ok(r.success);
+  assert.equal(s.ui.countsText(r.entry_counts), "（申込のある出場者 4）", "0人の項目は書かない");
+});
+
+test("承認待ち・番号の書き間違い・照合がまだの人数を知らせる。番号の書き間違いがあれば、はじめから開いておく", async () => {
+  const tid = tournament(NAMES);
+  db.updateEntrant(idOf(tid, "架空 二郎"), { status: "pending" });
+  assert.ok(!db.resolveEntrantPlayerMatch(idOf(tid, "架空 三郎"), "p1", "create", {}).error);
+  const table = list(NAMES.map(n => [n]));
+  const linked = (bg) => bg.all(e => e.tag === "details")[0];
+  const a = screen(tid), first = a.ui.run(tid, table);
+  await settle();
+  assert.match(a.top().textContent, /選手DBとの照合がまだの申込が3件あります。/);
+  assert.match(linked(a.top()).textContent, /架空 二郎（架空クラブ）・承認待ち/);
+  assert.equal(linked(a.top()).attrs.open, undefined);
+  await press(a.top(), "やめる");
+  assert.equal(await first, null);
+
+  const wrong = db.getPlayer(db.createPlayer({ name: "例示 別人", team: "遠方クラブ", gender: "male", furigana: "れいじ べつじん" }).id).player_no;
+  table.players[3].player_no = wrong;
+  const b = screen(tid), second = b.ui.run(tid, table);
+  await settle();
+  assert.equal(linked(b.top()).attrs.open, "");
+  assert.match(linked(b.top()).textContent, new RegExp(`で載ります。架空 四郎（架空クラブ）選手番号 ${wrong} は、選手DBでは別の氏名です架空 一郎`), "注意のある人を先に出す");
+  await press(b.top(), "やめる");
+  assert.equal(await second, null);
+
+  NAMES.forEach(n => { if (n !== "架空 三郎") assert.ok(!db.resolveEntrantPlayerMatch(idOf(tid, n), "p1", "create", {}).error); });
+  const c = screen(tid), third = c.ui.run(tid, list(NAMES.map(n => [n])));
+  await settle();
+  assert.ok(!/選手DBとの照合がまだ/.test(c.top().textContent), "全員の照合が済んでいれば知らせない");
+  await press(c.top(), "やめる");
+  assert.equal(await third, null);
 });
 
 test("申込のない大会: 一覧は出さず、今までどおり取り込む。確認文には申込への影響がないことまで書く", async () => {
-  const s = screen(tournament([]));
-  const tid = s.sent.length ? "" : tournament([]);
-  const q = screen(tid);
+  const tid = tournament([]), q = screen(tid);
   const r = await q.ui.run(tid, list(TABLE));
   assert.ok(r.success, r.error);
   assert.deepEqual([q.dialogs.length, q.asked.length], [0, 0]);

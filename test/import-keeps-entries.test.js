@@ -112,7 +112,7 @@ test("申込の内容(ふりがな・区分・連絡先・料金・状態)は取
   const before = Object.fromEntries(applied(tid, MS).map(e => [e.id, pick(e)]));
   const r = db.importBracket(tid, seedList(MS, SEVEN.map(p => ({ ...p, gender: "female", category: "high", furigana: "べつのよみ" }))));
   assert.ok(!r.error, r.error);
-  applied(tid, MS).forEach(e => assert.deepEqual(pick(e), before[e.id]));
+  assert.deepEqual(Object.fromEntries(applied(tid, MS).map(e => [e.id, pick(e)])), before);
   assert.equal(byName(tid, MS, "架空 三郎")[0].seed, 3);
 });
 
@@ -163,7 +163,7 @@ test("左右の指定(side)が申込の出場者に入り、前の左右は残�
   const { tid } = eight();
   const sided = SEVEN.map((p, i) => ({ ...p, seed: (i % 4) + 1, side: i < 4 ? "L" : "R" }));
   assert.ok(!db.importBracket(tid, seedList(MS, sided)).error);
-  assert.equal(byName(tid, MS, "見本 一郎")[0].bracket_side, "R");
+  assert.deepEqual(applied(tid, MS).map(e => [e.name, e.bracket_side]).sort(), [...SEVEN.map((p, i) => [p.name, i < 4 ? "L" : "R"]), ["見本 四郎", ""]].sort());
   // side のない取り込みに替えたら、前の R/L で並びが変わらないこと
   assert.ok(!db.importBracket(tid, seedList(MS, SEVEN)).error);
   assert.deepEqual(r1(tid, MS).flatMap(m => [m.player1_name, m.player2_name]), [...SEVEN.map(p => p.name), "BYE"]);
@@ -210,6 +210,27 @@ test("完成した表: 後の回戦の名前と結果も、同じ申込の出場
   assert.equal(feeOf(a, b), 5600);
 });
 
+test("結果を入力した種目: force なしでは何も変えず、force を付ければ入れ替わる。どちらでも申込は残る", () => {
+  for (const make of [(x) => seedList(MS, SEVEN, x), (x) => bracket(MS, SEVEN_SLOTS, x)]) {
+    const { tid, a, b } = eight();
+    assert.ok(!db.importBracket(tid, make()).error);
+    const m = r1(tid, MS).find(x => x.player1_entrant_id && x.player2_entrant_id);
+    assert.ok(!db.finishMatchOp(m.id, { winner_slot: 1, sets: [[11, 5], [11, 7], [11, 9]] }).error);
+    const before = JSON.stringify([rows(tid, MS), db.exportBracket(tid, MS).matches]);
+
+    const stopped = db.importBracket(tid, make());
+    assert.equal(stopped.needs_force, true);
+    assert.equal(JSON.stringify([rows(tid, MS), db.exportBracket(tid, MS).matches]), before);
+
+    const r = db.importBracket(tid, make({ force: true }));
+    assert.ok(!r.error, r.error);
+    assert.equal(placedIds(tid, MS).size, 7);
+    assert.ok(r1(tid, MS).every(x => x.player2_name === "BYE" || !(x.result && x.result.winner_name)), "前の結果は残らない");
+    assert.equal(applied(tid, MS).length, 8);
+    assert.equal(feeOf(a, b), 5600);
+  }
+});
+
 test("表の書き方が違っても(旧字・空白・全角・学校の略称)申込と結びつき、表には申込の書き方で出る", () => {
   const tid = open();
   const r0 = apply(tid, "架空中", [single("髙橋　一", "共栄中"), single("見本ＡＢ", "架空クラブ"), single("架空 三郎", "見本クラブ"), single("架空 四郎", "見本クラブ")]);
@@ -250,6 +271,42 @@ test("選手番号があれば優先する: 同じ氏名・所属の申込が2�
     assert.equal(applied(tid, MS).length, 3);
   }
   assert.ok(second && r0);
+});
+
+// 同姓同名・同所属の2人を選手DBに作り、番号を返す
+const twins = (name) => ["なまえ", "べつのよみ"].map(kana => db.getPlayer(db.createPlayer({ name, team: "架空クラブ", gender: "male", furigana: kana }).id));
+
+test("完成した表: 同姓同名の2人は番号で別の人になり、後の回戦の枠は前の試合でたどる", () => {
+  const P = twins("例示 双子");
+  const table = bracket(MS, [["例示 双子", "架空クラブ", { player_no: P[0].player_no }], ["見本 一郎", "架空クラブ"], ["見本 二郎", "架空クラブ"], ["例示 双子", "架空クラブ", { player_no: P[1].player_no }]]);
+  Object.assign(table.matches.find(m => m.bracket_round === 2), { player1_name: "例示 双子", player1_team: "架空クラブ", player2_name: "例示 双子", player2_team: "架空クラブ" });   // 決勝に番号はない
+  const ends = (tid) => { const m = r1(tid, MS); return [m[0].player1_entrant_id, m[1].player2_entrant_id]; };
+  const final = (tid) => { const m = db.exportBracket(tid, MS).matches.find(x => x.bracket_round === 2); return [m.player1_entrant_id, m.player2_entrant_id]; };
+
+  const tid = open();   // 申込のある大会: それぞれの申込につながる
+  apply(tid, "架空クラブ", [single("例示 双子", "架空クラブ"), single("見本 一郎", "架空クラブ"), single("見本 二郎", "架空クラブ")]);
+  db.createEntrant({ ...byName(tid, MS, "例示 双子")[0], id: undefined, player_match: undefined });   // 同じ申込に同姓同名をもう1人
+  const ids = byName(tid, MS, "例示 双子").map(e => e.id);
+  ids.forEach((id, i) => db.linkEntrantToPlayer(id, P[i].id, false));
+  const r = db.importBracket(tid, table);
+  assert.ok(!r.error, r.error);
+  assert.deepEqual(ends(tid), ids);
+  assert.deepEqual(final(tid), ids);
+
+  const none = open();   // 申込のない大会: 番号の選手につながる
+  const r2 = db.importBracket(none, table);
+  assert.ok(!r2.error, r2.error);
+  assert.deepEqual(ends(none).map(id => db.getEntrant(id).player_id), P.map(p => p.id));
+  assert.deepEqual(final(none), ends(none));
+});
+
+test("選手リスト: 申込のない人も、組合せに番号があればその番号の選手につながる", () => {
+  const P = twins("例示 番号"), tid = open();
+  const before = db.getPlayers().length;
+  const r = db.importBracket(tid, seedList(MS, [{ name: "例示 番号", team: "架空クラブ", player_no: P[1].player_no }, { name: "例示 番号", team: "架空クラブ", player_no: P[0].player_no }]));
+  assert.ok(!r.error, r.error);
+  assert.deepEqual(rows(tid, MS).sort((x, y) => x.seed - y.seed).map(e => e.player_id), [P[1].id, P[0].id]);
+  assert.equal(db.getPlayers().length, before, "選手DBに人を増やさない");
 });
 
 test("選手番号と氏名が食い違うときは、自動では結びつけない", () => {

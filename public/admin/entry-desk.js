@@ -284,14 +284,15 @@
       try { obj = JSON.parse(area.value); } catch (e) { note.textContent = "JSONとして読めません: " + String(e.message || e).slice(0, 120); return; }
       if (!obj || typeof obj !== "object") { note.textContent = "JSONの中身が空です。"; return; }
       if (force.checked) obj.force = true;
-      go.disabled = true; note.textContent = "取り込んでいます…";
+      go.disabled = true; note.textContent = "組合せを確かめています…";
       const res = await root.BracketImport.run(tid, obj);
       go.disabled = false;
+      if (doc.activeElement === doc.body) go.focus();   // 押せない間に外れたキーボードの位置を戻す
       if (!res) { note.textContent = "取り込みをやめました。何も変わっていません。"; return; }
       if (res.error) { note.textContent = "取り込めませんでした: " + res.error; return; }
       const counts = (r) => root.BracketImport.countsText(r.entry_counts);
       const parts = Array.isArray(res.imported) ? res.imported.map(r => (r.event || "") + (r.error ? "(失敗: " + r.error + ")" : counts(r))) : [(obj.event || "") + counts(res)];
-      note.textContent = "取り込みました: " + parts.filter(Boolean).join("、");
+      note.textContent = parts.length > 1 ? "取り込みました\n" + parts.join("\n") : "取り込みました: " + parts[0];
       toast("組合せを取り込みました", "ok");
     });
     S.main.textContent = "";

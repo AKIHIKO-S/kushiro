@@ -1,15 +1,18 @@
 // 組合せを取り込む前の確認(管理画面)。組合せの取り込みは、どの画面からも BracketImport.run を通す。
 // 申込のある大会では、書き込む前に「組合せの人 ↔ 申込」を種目ごとに見せ、1つに決められない人は運営に選んでもらう。
 // 照合と取り込みの決まりはサーバー(db.js の planBracketImport / importBracket)にある。ここは見せて、選んだ対応を送るだけ。
+// 言葉の使い分け: 「組合せ」=取り込むファイルの中身 / 「表」=取り込んだあとのトーナメント表
 (function (root) {
   "use strict";
   const T = root.TT, h = T.h;
   const UNIT = { single: "人", pair: "組", team: "チーム" };
   const NO_ENTRY = "-";   // 「申込のない人として載せる」を選んだ印
+  let ids = 0;
 
-  const named = (x) => x.label + (x.team ? "（" + x.team + "）" : "");
-  // 申込の人の書き方。同じ氏名の申込を見分けられるよう、所属と違う申込団体・承認待ち・相方未定を添える
-  const applicant = (e) => [named(e), e.org && e.org !== e.team && "申込団体 " + e.org,
+  // 団体は所属の欄にもチーム名が入っているので、同じ言葉は2度書かない
+  const named = (x) => x.label + (x.team && x.team !== x.label ? "（" + x.team + "）" : "");
+  // 申込の人の書き方。同じ氏名の申込を見分けられるよう、所属から分からない申込団体・承認待ち・相方未定を添える
+  const applicant = (e) => [named(e), e.org && !e.team.split(" / ").some(t => t.startsWith(e.org)) && "申込団体 " + e.org,
     e.status === "pending" && "承認待ち", e.alone && "相方未定"].filter(Boolean).join("・");
   const plain = (s) => String(s || "").normalize("NFKC").replace(/\s+/g, "");
   const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -20,13 +23,13 @@
     const n = UNIT[ev.kind] || "人";
     const el = h("section", { className: "bi-event" }, h("h3", {}, ev.event || "(種目名なし)"));
     if (ev.error) {
-      el.append(h("p", { className: "bi-warn" }, "この種目は取り込みません。",
+      el.append(h("p", { className: "bi-warn" }, h("b", {}, "この種目は取り込みません。"),
         ev.needs_force ? "結果を入力した試合が" + ev.played_count + "件あります。" : ev.error));
       return { el, waiting: () => [], answer: () => ({ event: ev.event }), none: () => 0, absent: () => 0 };
     }
     el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "・申込 " + ev.applicants + n));
     if (ev.entry_events) {
-      el.append(h("p", { className: "bi-warn" }, "この種目名の申込はありません。申込があるのは「" + ev.entry_events.join("」「")
+      el.append(h("p", { className: "bi-warn" }, h("b", {}, "この種目名の申込はありません。"), "申込があるのは「" + ev.entry_events.join("」「")
         + "」です。種目名が申込と違うと、申込とは別の種目になります。"));
     }
 
@@ -34,20 +37,25 @@
     const fields = [];
     const usable = (o) => o.candidates.filter(c => !c.blocked);
     const chosen = () => [...pick].filter(([, id]) => id !== NO_ENTRY);
+    // 書き方がまったく同じ申込が2件以上あるときは、申込の日時で見分けられるようにする
     const same = new Map();
     ev.not_in_table.forEach(e => same.set(applicant(e), (same.get(applicant(e)) || 0) + 1));
+    const entry = (e) => applicant(e) + (same.get(applicant(e)) > 1 && e.received_at ? "・" + e.received_at.slice(5, 16).replace("-", "/") + " の申込" : "");
 
     const field = (o) => {
-      const options = [];
-      const option = (e, why, blocked) => {
-        const at = same.get(applicant(e)) > 1 && e.received_at ? e.received_at.slice(5, 16).replace("-", "/") + " の申込" : "";
-        const op = h("option", { value: e.entrant_id }, [applicant(e), at, why].filter(Boolean).join("・"));
+      const options = [], like = usable(o), why = "bi-why-" + (++ids);
+      const option = (e, note, blocked) => {
+        const op = h("option", { value: e.entrant_id }, [entry(e), note].filter(Boolean).join("・"));
         options.push({ el: op, id: e.entrant_id, blocked: !!blocked });
         return op;
       };
+      const notes = [o.cancelled.length ? "同じ名前の申込がありますが、取り消されています" : "",
+        like.length ? o.why + (like.length === 1 ? "。申込では " + named(like[0]) : "") : "",
+        ...o.candidates.filter(c => c.blocked).map(c => "「" + named(c) + "」は相方のいない申込(ペア希望)です。申込に相方を入れてから取り込むと結びつきます"),
+        ...o.notes].filter(Boolean);
       const rest = ev.not_in_table.filter(e => !o.candidates.some(c => c.entrant_id === e.entrant_id));
-      const select = h("select", { className: "bi-select", "aria-label": named(o) + " の申込" },
-        usable(o).length ? h("option", { value: "" }, "選んでください") : null,
+      const select = h("select", { className: "bi-select", "aria-label": named(o) + " の申込", "aria-describedby": notes.length ? why : null },
+        like.length ? h("option", { value: "" }, "選んでください") : null,
         h("option", { value: NO_ENTRY }, "申込のない" + n + "として載せる"),
         o.candidates.length ? h("optgroup", { label: "似ている申込" }, ...o.candidates.map(c => option(c, c.why === o.why ? "" : c.why, c.blocked))) : null,
         rest.length ? h("optgroup", { label: "ほかの、組合せにない申込" }, ...rest.map(e => option(e, "", e.alone))) : null);
@@ -55,13 +63,10 @@
         if (select.value) pick.set(o.u, select.value); else pick.delete(o.u);
         sync();
       });
-      if (!usable(o).length) pick.set(o.u, NO_ENTRY);
+      if (!like.length) pick.set(o.u, NO_ENTRY);
       fields.push({ u: o.u, o, select, options });
-      const blocked = o.candidates.filter(c => c.blocked).map(c => "「" + named(c) + "」は相方のいない申込(ペア希望)です。申込に相方を入れてから取り込むと結びつきます");
-      const notes = [usable(o).length ? o.why : "", ...blocked, ...o.notes,
-        o.cancelled.length ? "同じ名前の申込がありますが、取り消されています" : ""].filter(Boolean);
-      return h("li", {}, h("div", {}, h("b", {}, o.label), o.team ? "（" + o.team + "）" : "",
-        ...notes.map(x => h("div", { className: "bi-why" }, x))), select);
+      return h("li", {}, h("div", {}, h("b", {}, o.label), named(o).slice(o.label.length),
+        h("div", { className: "bi-why", id: why }, ...notes.map(x => h("div", {}, x)))), select);
     };
 
     // 氏名が同じで所属だけが違う人は、まとめて選べる。同じ申込を2人で取り合うときは、1人ずつ選んでもらう
@@ -75,7 +80,11 @@
       return [...hits].filter(([, id]) => ids.indexOf(id) === ids.lastIndexOf(id));
     };
     const bulk = h("button", { type: "button", className: "btn btn-ghost" });
-    bulk.addEventListener("click", () => { easy().forEach(([u, id]) => pick.set(u, id)); sync(); });
+    bulk.addEventListener("click", () => {
+      easy().forEach(([u, id]) => pick.set(u, id));
+      sync();
+      (out.waiting()[0] || fields[0].select).focus();   // ボタンは消えるので、次に選ぶ欄へ移す
+    });
 
     const ask = ev.open.filter(o => usable(o).length), lost = ev.open.filter(o => !usable(o).length);
     if (ask.length) {
@@ -89,18 +98,18 @@
         h("ul", { className: "bi-ask" }, ...lost.map(field)));
     }
 
-    const absentHead = h("h4", {}), absentRows = ev.not_in_table.map(e => ({ id: e.entrant_id, li: h("li", {}, applicant(e)) }));
+    const absentHead = h("h4", {}), absentRows = ev.not_in_table.map(e => ({ id: e.entrant_id, li: h("li", {}, entry(e)) }));
     const absent = h("div", {}, absentHead,
-      h("p", { className: "bi-sub" }, "表には載りません。申込と参加料はそのまま残り、取り消しにはなりません。"),
+      h("p", { className: "bi-sub" }, "表には載りません。申込と参加料はそのまま残り、取り消しにはなりません。" + (ask.length ? "上で申込を選ぶと、ここから外れます。" : "")),
       h("ul", { className: "bi-names" }, ...absentRows.map(x => x.li)));
     if (absentRows.length) el.append(absent);
 
     if (ev.linked.length) {
-      const rows = ev.linked.map(x => ({ x, other: plain(x.label) !== plain(x.entry.label) || plain(x.team) !== plain(x.entry.team) }));
+      const rows = ev.linked.map(x => ({ x, other: plain(x.label) !== plain(x.entry.label) || (ev.kind !== "team" && plain(x.team) !== plain(x.entry.team)) }));
       const differ = rows.filter(r => r.other).length, noted = rows.some(r => r.x.notes.length);
       rows.sort((a, b) => b.x.notes.length - a.x.notes.length || b.other - a.other);
       const all = ev.linked.length === ev.total && !ev.not_in_table.length;
-      el.append(h("details", { className: "bi-linked", open: noted ? "" : null },
+      el.append(h("details", { className: "bi-linked ed-fold", open: noted ? "" : null },
         h("summary", {}, (all ? "全員の申込が見つかりました（" : "申込が見つかった" + n + "（") + ev.linked.length + n
           + (differ ? "・うち書き方の違う" + n + " " + differ + n : "") + "）"),
         h("p", { className: "bi-sub" }, "表には、申込に書かれた名前と所属で載ります。"),
@@ -108,8 +117,6 @@
           other ? h("div", { className: "bi-sub" }, "組合せでは " + named(x)) : null,
           ...x.notes.map(note => h("div", { className: "bi-why" }, note)))))));
     }
-    const unset = h("p", { className: "bi-sub bi-unset" });
-    el.append(unset);
 
     // 選んだ申込はほかの人から選べなくし、「組合せにない申込」からも外す
     const sync = (first) => {
@@ -125,12 +132,6 @@
       absentRows.forEach(x => { x.li.hidden = by.has(x.id); });
       absentHead.textContent = "組合せにない申込（" + out.absent() + n + "）";
       absent.hidden = !out.absent();
-      const left = ev.linked.filter(x => x.entry.unset).length + fields.filter(f => {
-        const id = pick.get(f.u), e = f.o.candidates.concat(ev.not_in_table).find(x => x.entrant_id === id);
-        return e && e.unset;
-      }).length;
-      unset.textContent = left + n + "は、選手データベースとの照合がまだです。試合の結果は選手の戦績に入りません。先に照合を済ませてから取り込むと入ります。";
-      unset.hidden = !left;
       if (!first) onChange();
     };
     const out = {
@@ -142,6 +143,13 @@
     };
     sync(true);
     return out;
+  }
+
+  // 照合の前に取り込むと、その人の試合の結果が戦績に入らない。取り込んでから気づくとやり直しになるので、選び始める前に知らせる
+  function unsetNote(events) {
+    const n = sum(events.filter(ev => !ev.error).map(ev => ev.linked.filter(x => x.entry.unset).length + ev.not_in_table.filter(e => e.unset).length));
+    return n ? h("p", { className: "bi-warn" }, h("b", {}, "選手DBとの照合がまだの申込が" + n + "件あります。"),
+      "その人の試合の結果は、選手の戦績に入りません。入れるときは、「申込集計」モードの「選手DBと照合・連携」を先に済ませてください。") : "";
   }
 
   // 一覧を開き、運営が「この内容で取り込む」を押したら send(対応) を呼ぶ。やめたときは null
@@ -166,9 +174,9 @@
         touched = false;
         sections = list.map(ev => eventSection(ev, () => { touched = true; show(); }));
         T.clear(body);
-        if (message) body.append(h("p", { className: "bi-warn", role: "alert" }, message));
+        if (message) body.append(h("p", { className: "bi-warn", role: "alert" }, h("b", {}, message)));
         body.append(h("p", {}, replace ? "取り込むと、今ある同じ種目のトーナメント表は消えて、この組合せに入れ替わります。" : "今あるトーナメント表は残したまま、この組合せを足します。",
-          h("b", {}, "申込は消えません。"), "申込の氏名・所属・参加料・連絡先も変わりません。"), ...sections.map(s => s.el));
+          h("b", {}, "申込は消えません。"), "申込の氏名・所属・参加料・連絡先も変わりません。"), unsetNote(list), ...sections.map(s => s.el));
         show();
       };
       const go = h("button", { type: "button", className: "btn" }, "この内容で取り込む");
@@ -176,14 +184,19 @@
         const waiting = sections.flatMap(s => s.waiting());
         if (waiting.length) {
           waiting.forEach(x => x.setAttribute("aria-invalid", "true"));
+          status.textContent = "赤い枠の欄で、どの申込か選んでください（あと" + waiting.length + unit + "）。";
           waiting[0].focus();
           return;
         }
         busy = true; go.disabled = true; go.textContent = "取り込んでいます…";
         const r = await send(sections.map(s => s.answer()));
         busy = false; go.disabled = false; go.textContent = "この内容で取り込む";
-        if (r.offline) { status.textContent = r.error; return; }   // 選んだ内容を残したまま、もう一度押せる
-        if (r.needs_entry_review) { draw(r.review.events, r.error); bg.querySelector(".modal-box").scrollTop = 0; return; }
+        if (r.offline) { status.textContent = r.error; go.focus(); return; }   // 選んだ内容を残したまま、もう一度押せる
+        if (r.needs_entry_review) {
+          const box = bg.querySelector(".modal-box");
+          draw(r.review.events, r.error); box.scrollTop = 0; box.focus();
+          return;
+        }
         close();
         resolve(r);
       });
@@ -222,7 +235,8 @@
 
   // 取り込んだあとに添える、申込との対応の人数(申込のない種目では空)
   function countsText(c) {
-    return c ? "（申込のある出場者 " + c.linked + "・申込のない出場者 " + c.no_entry + "・組合せにない申込 " + c.not_in_table + "）" : "";
+    return c ? "（" + ["申込のある出場者 " + c.linked, c.no_entry && "申込のない出場者 " + c.no_entry,
+      c.not_in_table && "組合せにない申込 " + c.not_in_table].filter(Boolean).join("・") + "）" : "";
   }
 
   // 複数種目のうち取り込めなかった種目と理由(なければ空)
