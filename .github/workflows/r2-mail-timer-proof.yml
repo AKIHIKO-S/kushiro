@@ -1,0 +1,50 @@
+name: 送信記録の実R2退避と隔離復旧の検証
+on:
+  push:
+    branches: [codex/r2-mail-timer-proof]
+    paths:
+      - ".github/workflows/r2-mail-timer-proof.yml"
+      - "test/manual/r2-mail-timer-proof.sh"
+      - "test/manual/r2-mail-timer-proof.cjs"
+      - "test/manual/r2-mail-proof-rclone.cjs"
+
+permissions:
+  contents: read
+concurrency:
+  group: ktta-mail-r2-timer-proof
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'AKIHIKO-S/kushiro' && github.actor == 'AKIHIKO-S' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 試験コードをまとめる
+        run: |
+          set -euo pipefail
+          printf 'KTTA_MAIL_PROOF_ID=%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'KTTA_MAIL_PROOF_BUNDLE=' >> "$GITHUB_ENV"
+          tar -C test/manual -czf - r2-mail-timer-proof.sh r2-mail-timer-proof.cjs r2-mail-proof-rclone.cjs | base64 --wrap=0 >> "$GITHUB_ENV"
+          printf '\n' >> "$GITHUB_ENV"
+      - name: 5分間隔で2回の実R2退避と隔離復旧を確認
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: 22
+          command_timeout: 14m
+          envs: KTTA_MAIL_PROOF_ID,KTTA_MAIL_PROOF_BUNDLE
+          script: |
+            set -euo pipefail
+            [[ "$KTTA_MAIL_PROOF_ID" =~ ^[0-9]{6,20}-[0-9]{1,3}$ ]]
+            scratch="$(sudo -n mktemp -d "/var/lib/ktta-r2-mail-proof-$KTTA_MAIL_PROOF_ID.XXXXXX")"
+            trap 'sudo -n rm -rf --one-file-system -- "$scratch"' EXIT
+            printf '%s' "$KTTA_MAIL_PROOF_BUNDLE" | base64 -d | sudo -n tar --no-same-owner --no-same-permissions -xzf - -C "$scratch"
+            sudo -n chgrp "$(id -gn ktta)" "$scratch"
+            sudo -n chmod 0750 "$scratch"
+            sudo -n bash "$scratch/r2-mail-timer-proof.sh" "$KTTA_MAIL_PROOF_ID"
