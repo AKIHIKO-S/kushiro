@@ -2922,19 +2922,17 @@ Object.assign(A, {
        head, ...events.map(buildCard));
      const foot = h("div", { className: "flex gap-2" },
        h("button", { className: "btn", onClick: async () => {
-         if (!confirm(`${events.length}種目を取り込みますか？\n(既存の同種目の試合は削除されます)`)) return;
-         const fails = [];
-         for (const ev of events) {
-           // 空氏名の行(未入力の追加枠)は送らない
-           const players = (ev.players || []).filter(p => (p.name || "").trim());
-           const r = await api.post(`/api/tournaments/${tournamentId}/bracket/import`, {
-             format: "tabletennis-seed-list-v1", event: ev.event, players,
-             regenerate: true, auto_link_to_players: true, auto_create_players: true, placement: "as_drawn",
-           });
-           if (r && r.error) fails.push(`${ev.event}: ${r.error}`);
-         }
+         // 全種目をまとめて渡し、申込との対応を1つの一覧で確かめる
+         const r = await BracketImport.run(tournamentId, { format: "tabletennis-tournament-v1", brackets: events.map(ev => ({
+           format: "tabletennis-seed-list-v1", event: ev.event,
+           players: (ev.players || []).filter(p => (p.name || "").trim()),   // 空氏名の行(未入力の追加枠)は送らない
+           regenerate: true, auto_link_to_players: true, auto_create_players: true, placement: "as_drawn",
+         })) }, `${events.length}種目を取り込みますか？`);
+         if (!r) return;
+         if (r.error) return toast(r.error, "err");
+         const fails = BracketImport.failedText(r);
          document.querySelector(".modal-bg")?.remove();
-         if (fails.length) toast("一部失敗: " + fails.join(" / "), "err");
+         if (fails) toast("一部失敗: " + fails, "err");
          else toast(`${events.length}種目を取込 - 出場選手DBに自動連携しました(読み取り違いは「表を確認・修正」から直せます)`, "ok");
          await A.openTournament(tournamentId);
        } }, "この内容で取込"),
@@ -3229,8 +3227,6 @@ Object.assign(A, {
  const foot = h("div", { className: "flex gap-2" },
  h("button", { className: "btn",
  onClick: async () => {
- if (!confirm("内容を確認しました。トーナメントへ取り込みますか?\n" +
- "(既存の同種目の試合は削除されます)")) return;
  // 編集された editablePlayers を反映
  // placement: as_drawn = 取り込んだ表通りに対戦を固定配置 (再シードしない)
  const payload = { ...preview, regenerate: true, auto_link_to_players: true, placement: "as_drawn" };
@@ -3246,7 +3242,8 @@ Object.assign(A, {
          byName[orig.name + "|" + (orig.team || "")] = updated;
        }
      });
-     payload.matches = payload.matches.map(m => {
+     payload.matches = payload.matches.map(m0 => {
+       const m = { ...m0 };   // 取り込みをやめて直し直せるよう、元の表は書き換えない
        const swap = (nk, tk) => {
          const k = (m[nk] || "") + "|" + (m[tk] || "");
          const upd = byName[k];
@@ -3259,7 +3256,8 @@ Object.assign(A, {
    }
  }
  delete payload._editablePlayers;
- const r = await api.post(`/api/tournaments/${tournamentId}/bracket/import`, payload);
+ const r = await BracketImport.run(tournamentId, payload, "この内容でトーナメントへ取り込みますか？");
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
  toast("取込完了 - 出場選手DBに自動連携しました(読み取り違いは「表を確認・修正」から直せます)", "ok");
  document.querySelector(".modal-bg")?.remove();
@@ -3616,7 +3614,7 @@ Object.assign(A, {
  h("div", { className: "field mt-2" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "xlsxReplace", checked: "" }),
- h("span", {}, "既存の出場選手を置き換える (同一種目をクリア)"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  )),
  h("div", { className: "field" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
@@ -13634,7 +13632,7 @@ const O = {
  ),
  h("label", { className: "flex gap-2 mt-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "impRegen", checked: "" }),
- h("span", {}, "既存ブラケットを上書き（同種目の試合を削除）"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  ),
  h("label", { className: "flex gap-2 mt-1", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "impAutoCreate", checked: "" }),
@@ -13655,12 +13653,14 @@ const O = {
  data.regenerate = document.getElementById("impRegen").checked;
  data.auto_create_players = document.getElementById("impAutoCreate").checked;
 
- const r = await api.post(`/api/tournaments/${O.tournamentId}/bracket/import`, data);
+ const r = await BracketImport.run(O.tournamentId, data);
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
+ const fails = BracketImport.failedText(r);
  const msg = r.imported
  ? `${r.imported.length}種目読み込み完了`
  : `${r.event} 読み込み完了（${r.total_matches}試合, ${r.new_players || 0}人新規）`;
- toast(msg, "ok");
+ if (fails) toast("一部失敗: " + fails, "err"); else toast(msg, "ok");
  document.querySelector(".modal-bg")?.remove();
  O.reload();
  } }, "読み込む");
@@ -14241,7 +14241,7 @@ const EnT = {
  h("div", { className: "field mt-2" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "enImpReplace", checked: "" }),
- h("span", {}, "既存の出場選手を置き換える (同一種目をクリア)"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  )),
  h("div", { className: "field" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
@@ -14266,13 +14266,14 @@ const EnT = {
  catch (e) { return toast("JSON 解析失敗: " + e.message, "err"); }
  data.regenerate = document.getElementById("enImpReplace").checked;
  data.auto_link_to_players = document.getElementById("enImpAutoLink").checked;
- const r = await api.post(
- `/api/tournaments/${EnT.tournamentId}/bracket/import`, data);
+ const r = await BracketImport.run(EnT.tournamentId, data);
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
+ const fails = BracketImport.failedText(r);
  const summary = r.imported
  ? r.imported.map(x => `${x.event}: ${x.entrants_created || 0}名`).join(", ")
  : `${r.entrants_created || 0}名取込`;
- toast("取込成功: " + summary, "ok");
+ if (fails) toast("一部失敗: " + fails, "err"); else toast("取込成功: " + summary, "ok");
  document.querySelector(".modal-bg")?.remove();
  EnT.reload();
  } }, "取込");

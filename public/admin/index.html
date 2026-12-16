@@ -58,10 +58,11 @@
       "/admin/player-ledger.js?v=20261215a",
       "/admin/kushiro.js",
       "/admin/admin-core.js",
-      "/admin/entry-desk.js?v=20261216-restore-mail",
+      "/admin/bracket-import.js?v=20261216",
+      "/admin/entry-desk.js?v=20261216-import",
       "/admin/entry-statistics.js?v=20261213s",
       "/admin/participation.js?v=20261203f",
-      "/admin/admin-app.js?v=20261216-receipt",
+      "/admin/admin-app.js?v=20261216-import",
     ]);
   });
 })();
@@ -1473,6 +1474,34 @@ html body .toast { z-index: 100001; }
 /* 短い列は折り返さず、狭い画面では枠の中で横に送る。最後の列(変更内容)だけ折り返す */
 .bulk-preview th, .bulk-preview td { white-space: nowrap; }
 .bulk-preview th:last-child, .bulk-preview td:last-child { white-space: normal; min-width: 11em; }
+/* 組合せを取り込む前の確認(bracket-import.js)。種目は太罫、人は細罫で区切る。人数とボタンは下に留めて、長い一覧でも見えるようにする */
+html body .bi-modal .modal-box { max-width: 860px; }
+.bi { font-size: 15px; line-height: 1.75; }
+.bi p { margin: 0 0 8px; }
+.bi [hidden] { display: none !important; }
+.bi ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.bi li { border-top: var(--st-hair); overflow-wrap: anywhere; }
+.bi-event { margin-top: 20px; padding-top: 10px; border-top: var(--st-rule); }
+.bi-event h3 { margin: 0; font-size: 18px; font-weight: 700; }
+.bi-event h4, .bi-linked summary { margin: 18px 0 2px; font-size: 16px; font-weight: 700; }
+.bi-linked summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--st-navy); text-decoration: underline; text-underline-offset: 4px; }
+.bi .bi-sub { color: var(--st-mute); font-size: 14px; }
+.bi .bi-why { color: var(--st-warn); font-size: 14px; }
+.bi .bi-warn { margin: 8px 0; padding: 10px 12px; background: var(--st-warn-bg); font-weight: 700; }
+.bi-ask > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 20px; align-items: center; padding: 10px 0; }
+.bi-names > li { padding: 6px 0; }
+.bi-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); column-gap: 20px; }
+.bi-select { width: 100%; min-width: 0; min-height: 46px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--st-radius); background: var(--st-white); color: var(--st-ink); font: inherit; }
+.bi-select[aria-invalid="true"] { border: 2px solid var(--st-red); }
+.bi-modal .modal-foot { position: sticky; bottom: 0; }
+.bi-foot { flex: 1; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.bi-status { margin: 0; font-weight: 700; }
+.bi-btns { display: flex; gap: 8px; }
+@media (max-width: 640px) {
+  .bi-ask > li { grid-template-columns: minmax(0, 1fr); }
+  .bi-btns { flex: 1 1 100%; }
+  .bi-btns .btn { flex: 1; }
+}
 </style>
 <link rel="stylesheet" href="/shared/site-tokens.css">
 <link rel="stylesheet" href="/shared/site-tone.css">

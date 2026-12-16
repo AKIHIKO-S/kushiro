@@ -285,11 +285,12 @@
       if (!obj || typeof obj !== "object") { note.textContent = "JSONの中身が空です。"; return; }
       if (force.checked) obj.force = true;
       go.disabled = true; note.textContent = "取り込んでいます…";
-      let res = null;
-      try { res = await api().post("/api/tournaments/" + encodeURIComponent(tid) + "/bracket/import", obj); } catch (_) {}
+      const res = await root.BracketImport.run(tid, obj);
       go.disabled = false;
-      if (!res || res.error) { note.textContent = "取り込めませんでした: " + ((res && res.error) || "通信できませんでした"); return; }
-      const parts = Array.isArray(res.imported) ? res.imported.map(r => (r.event || "") + (r.error ? "(失敗: " + r.error + ")" : "")) : [obj.event || ""];
+      if (!res) { note.textContent = "取り込みをやめました。何も変わっていません。"; return; }
+      if (res.error) { note.textContent = "取り込めませんでした: " + res.error; return; }
+      const counts = (r) => root.BracketImport.countsText(r.entry_counts);
+      const parts = Array.isArray(res.imported) ? res.imported.map(r => (r.event || "") + (r.error ? "(失敗: " + r.error + ")" : counts(r))) : [(obj.event || "") + counts(res)];
       note.textContent = "取り込みました: " + parts.filter(Boolean).join("、");
       toast("組合せを取り込みました", "ok");
     });
@@ -302,7 +303,7 @@
         historicalResultsLink(t)),
       h("section", { class: "ed-card" },
         h("h2", {}, "組合せを取り込む(JSON)"),
-        h("p", { class: "ed-sub", style: "margin:4px 0 10px" }, "組合せは、作ったJSONをここから取り込みます。取り込むと、その種目のトーナメント表が入れ替わります。"),
+        h("p", { class: "ed-sub", style: "margin:4px 0 10px" }, "組合せは、作ったJSONをここから取り込みます。取り込むと、その種目のトーナメント表が入れ替わります。申込は消えません。申込のある大会では、取り込む前に、組合せの人がどの申込かを一覧で確かめます。"),
         area,
         h("div", { class: "ed-btns", style: "margin-top:10px;align-items:center" }, file,
           h("label", { class: "ed-check" }, force, " 結果入力済みの種目でも取り込む")),

@@ -4938,8 +4938,10 @@ function rebuildSeededBracket(tournamentId, event, opts) {
   const g = _destructiveGuard(tournamentId, event, opts.force, "シード配置の再構築");
   if (g) return g;
   // 出場(entrant)を紙順(seed=取込時の登場番号)で安定整列。BYE は entrant ではないので対象外。
+  // entrant_ids を渡すと、その人だけを並べる(取込: 表にいない申込者を入れない)。
+  const only = opts.entrant_ids && new Set(opts.entrant_ids);
   const ents = entrantStmts.listByEvent.all(tournamentId, event)
-    .filter(e => !e.is_bye)
+    .filter(e => !e.is_bye && (!only || only.has(e.id)))
     .sort((a, b) => ((a.seed || 99999) - (b.seed || 99999)) || String(a.id).localeCompare(String(b.id)));
   if (ents.length < 2) return { error: "出場が2名未満です" };
   // 各出場の消費リーフ数 w=2^(R-1)(スーパーシードは大きい区画を専有)
@@ -4973,7 +4975,7 @@ function rebuildSeededBracket(tournamentId, event, opts) {
     leaves = Lh.concat(Rh);
   }
   // no_auto_advance は付けない=BYE自動進行でシードが登場回戦の枠まで上がる(表示が紙どおりになる)。
-  const _r = generateBracket(tournamentId, event, { regenerate: true, force: true, fixedLeaves: leaves });
+  const _r = generateBracket(tournamentId, event, { regenerate: true, force: true, fixedLeaves: leaves, entrant_ids: opts.entrant_ids });
   if (_r && !_r.error && !opts._fromSheet) markSheetDirty(tournamentId, event);   // 旧経路の再構築=シートとズレる
   return _r;
 }
@@ -16148,45 +16150,204 @@ function setEntrantMemberFromPlayer(entrantId, isPartner, playerId, opts) {
   return { ok: true, entrant: updated, propagated, name_matches: opts.applyNameMatches ? [] : nameMatches };
 }
 
-// インポート: 形式自動判別
-function importBracket(tournamentId, data) {
-  if (!data) return { error: "データが空です" };
+// ── 組合せの取り込みと申込 ─────────────────────────────────
+// 申込のある種目では、申込の出場者(submission_id あり)を消さずに使い回す。取り込みで変えるのは表の中の場所だけで、
+// 氏名・所属・参加料・連絡先・状態は申込のまま。だれの申込か1つに決められない人は結びつけず、取り込む前に
+// 一覧(planBracketImport)で見せて運営が選ぶ。申込のない出場者は、今までどおり消して作り直す。
+// 照合の決まりは lib/bracket-entry-match.js。
+const { matchEntries } = require("./lib/bracket-entry-match");
+const _isTeamEventName = (event) => /団体|チーム.?カップ|団体戦/.test(event || "");
+const _isLiveEntry = (e) => e.status !== "cancelled" && e.status !== "rejected";
+const _bracketEntryStmts = {
+  applicants: sqlite.prepare(`SELECT e.*, COALESCE(s.team_name,'') AS org_name, COALESCE(s.created_at, e.created_at) AS received_at
+    FROM entrants e LEFT JOIN entry_submissions s ON s.id=e.submission_id
+    WHERE e.tournament_id=? AND e.event=? AND COALESCE(e.submission_id,'')<>'' ORDER BY e.created_at, e.rowid`),
+  events: sqlite.prepare(`SELECT DISTINCT event FROM entrants WHERE tournament_id=? AND COALESCE(submission_id,'')<>''
+    AND COALESCE(status,'confirmed') NOT IN ('cancelled','rejected') ORDER BY event`),
+  clearOthers: sqlite.prepare("DELETE FROM entrants WHERE tournament_id=? AND event=? AND COALESCE(submission_id,'')=''"),
+  clearPlace: sqlite.prepare(`UPDATE entrants SET seed=0, block='', bracket_number=0, bracket_side='', entry_round=1, tiebreak_rank=0,
+    seed_source='', seed_reason='', seed_set_by='', seed_set_at='', updated_at=datetime('now','localtime') WHERE id=?`),
+  place: sqlite.prepare("UPDATE entrants SET seed=?, block=? WHERE id=?"),
+  playerByNo: sqlite.prepare("SELECT id, name, name_aliases FROM players WHERE player_no=?"),
+  playerNames: sqlite.prepare("SELECT id, name, name_aliases FROM players WHERE id=?"),
+};
 
-  // ── 全大会形式 (複数ブラケット) ──
-  if (data.format === "tabletennis-tournament-v1" || Array.isArray(data.brackets)) {
-    const results = [];
-    for (const b of (data.brackets || [])) {
-      // 親の auto_link_to_players / regenerate / auto_create_players を子に伝播
-      const merged = {
-        ...b,
-        auto_link_to_players: data.auto_link_to_players !== undefined
-          ? data.auto_link_to_players : b.auto_link_to_players,
-        regenerate: data.regenerate !== undefined ? data.regenerate : b.regenerate,
-        auto_create_players: data.auto_create_players !== undefined
-          ? data.auto_create_players : b.auto_create_players,
-        placement: data.placement !== undefined ? data.placement : b.placement,
-      };
-      const r = importBracket(tournamentId, merged);
-      results.push({ event: b.event, ...r });
+// 組合せに書かれた選手番号。JSONに数で書くと先頭の0が落ちるので、6桁に補って読む。
+function _bracketPlayerNo(raw) {
+  const s = String(raw == null ? "" : raw).normalize("NFKC").trim();
+  return /^\d{1,6}$/.test(s) ? s.padStart(6, "0") : s;
+}
+// 番号の選手と、その人の登録名(別名を含む)。統合した選手の古い番号は、統合先の人として読む。
+function _playerByNo(no) {
+  const row = no && _bracketEntryStmts.playerByNo.get(no);
+  if (!row) return null;
+  const cur = _bracketEntryStmts.playerNames.get(resolvePlayerId(row.id)) || row;
+  return { pid: cur.id, known: [row, cur].flatMap(r => [r.name, ..._parseAliases(r.name_aliases)]) };
+}
+
+// 表の1人(1組・1チーム)を照合できる形にする。pairs=ダブルスの種目。「A / B」と1つの欄に書かれた組は2人に分ける。
+function _bracketUnit(o, pairs) {
+  let people = [{ name: o.name, team: o.team }, { name: o.partner_name, team: o.partner_team }].filter(p => p.name);
+  if (pairs && people.length === 1) {
+    const one = String(people[0].name), two = one.split(/[\/／]/.test(one) ? /[\/／]/ : /[・&＆]/);
+    if (two.length === 2) people = [{ name: two[0], team: o.team }, { name: two[1], team: "" }];
+  }
+  const teams = String(o.team || "").split(/[\/／]/);
+  if (pairs && people.length === 2 && !people[1].team && teams.length === 2) people.forEach((p, i) => { p.team = teams[i]; });
+  const notes = [];
+  people = people.map((p, i) => {
+    const no = _bracketPlayerNo(o.nos && o.nos[i]), hit = _playerByNo(no);
+    if (no && !hit) notes.push(`選手番号 ${no} は選手DBにありません`);
+    else if (hit && !hit.known.some(n => _playerNameKey(n) === _playerNameKey(p.name))) notes.push(`選手番号 ${no} は、選手DBでは別の氏名です`);
+    return { ...p, ...hit };
+  });
+  return { label: o.label || o.name, team: _joinTeams(o.team, o.partner_team), title: o.name, entrant_id: o.entrant_id || "", people, notes };
+}
+
+// 1種目ぶんの「表の人 ↔ 申込」を決める。書き込まない。links は運営が一覧で選んだ対応({表の番号: 出場者ID})。
+// 戻り値 { rows: 申込の出場者, entries: Map(表の番号 → 申込の出場者), review: 取り込む前に見せる一覧 }
+function _planBracketEntries(tournamentId, event, toUnits, links) {
+  const rows = _bracketEntryStmts.applicants.all(tournamentId, event);
+  const isTeam = (e) => _isTeamEventName(event) || isTeamEntrant(e);
+  const pairs = rows.some(e => e.is_doubles && !isTeam(e));
+  const units = toUnits(rows).map(o => _bracketUnit(o, pairs));
+  const person = (name, surname, team, org, pid) => ({ name, surname, team, org, pid: pid ? resolvePlayerId(pid) : "" });
+  const applicants = rows.map(e => ({
+    id: e.id, active: _isLiveEntry(e), ...(isTeam(e) ? { title: e.display_name || e.name || e.team } : {}),
+    people: [person(e.name, e.surname, e.team, e.org_name, e.player_id),
+      ...(hasPartner(e) ? [person(e.partner_name, e.partner_surname, e.partner_team, e.org_name, e.partner_player_id)] : [])],
+  }));
+  const { linked, open } = matchEntries({ units, applicants, nameKey: _playerNameKey, near: _oneCharOff });
+
+  const entries = new Map([...linked].map(([u, x]) => [u, rows[x.a]]));
+  // 相方のいない申込(ペア希望)に組を結びつけると、表から相方の名前が消えるので選べない。
+  const loses = (u, a) => !applicants[a].title && units[u].people.length > applicants[a].people.length;
+  const taken = new Set([...linked.values()].map(x => x.a));
+  for (const [u, id] of Object.entries(links || {})) {
+    const a = rows.findIndex(e => e.id === id);
+    if (!open.some(o => String(o.u) === u) || a < 0 || !applicants[a].active || taken.has(a) || loses(+u, a)) {
+      return { error: "選んだ申込が使えません。もう一度選んでください。", bad_links: true };
     }
-    return { success: true, imported: results };
+    taken.add(a);
+    entries.set(+u, rows[a]);
   }
 
+  // unset=選手DBとの照合がまだの人がいる(試合の結果が選手の戦績に入らない)。unit に番号があれば、取り込みで結びつく。
+  const unset = (e, unit) => !isTeam(e) && [[e.name, e.player_id], [hasPartner(e) && e.partner_name, e.partner_player_id]]
+    .some(([name, pid]) => name && !pid && !(unit && _numberFor(unit, name)));
+  const brief = (e, unit) => ({ entrant_id: e.id, label: e.display_name || e.name, team: _joinTeams(e.team, e.partner_team), org: e.org_name,
+    received_at: e.received_at, status: e.status || "confirmed", alone: pairs && !isTeam(e) && !hasPartner(e), unset: unset(e, unit) });
+  const at = (u) => ({ u, label: units[u].label, team: units[u].team, notes: units[u].notes });
+  const auto = new Set([...linked.values()].map(x => x.a));
+  const review = {
+    event, kind: applicants.some(a => a.title) || _isTeamEventName(event) ? "team" : pairs ? "pair" : "single",
+    total: units.length, applicants: applicants.filter(a => a.active).length,
+    linked: [...linked].sort((x, y) => x[0] - y[0]).map(([u, x]) => ({ ...at(u), by: x.by, entry: brief(rows[x.a], units[u]) })),
+    open: rows.length ? open.map(o => ({ ...at(o.u), why: o.why, cancelled: o.cancelled.map(a => brief(rows[a])),
+      candidates: o.candidates.map(c => ({ ...brief(rows[c.a], units[o.u]), why: c.why, blocked: loses(o.u, c.a), team_only: c.team_only })) })) : [],
+    not_in_table: rows.filter((e, a) => applicants[a].active && !auto.has(a)).map(e => brief(e)),
+  };
+  review.needs_review = review.open.length > 0 || review.not_in_table.length > 0;
+  // 一覧を見てから取り込むまでに、表か申込が変わっていないかを確かめる印
+  review.key = crypto.createHash("sha256").update(JSON.stringify([event, units, applicants, [...linked]])).digest("hex");
+  return { rows, units, entries, review };
+}
+const _joinTeams = (...teams) => [...new Set(teams.filter(Boolean))].join(" / ");
+// その氏名の人に当たる、表の選手番号。番号の登録名(別名を含む)に氏名があるときだけ使う。
+function _numberFor(unit, name) {
+  const key = _playerNameKey(name);
+  return unit.people.find(p => p.pid && p.known.some(n => _playerNameKey(n) === key));
+}
+
+// 取り込みの書き込みの前半: 申込のない出場者を消し、申込の出場者は場所だけを空に戻す。
+// regenerate:false(今ある表に足す)では、今回の表にいる申込の出場者だけを置き直す。
+function _clearForImport(tournamentId, event, plan, regenerate) {
+  if (regenerate !== false) _bracketEntryStmts.clearOthers.run(tournamentId, event);
+  (regenerate !== false ? plan.rows : [...plan.entries.values()]).forEach(e => _bracketEntryStmts.clearPlace.run(e.id));
+}
+// 表の人に結びついた申込の出場者。選手DBとの照合がまだの人は、組合せに番号があるときだけその選手に結びつける
+// (氏名だけでは結びつけない。申込の選手照合は人が確かめる決まり)。
+function _applicantForUnit(plan, u) {
+  const e = plan.entries.get(u);
+  if (!e || isTeamEntrant(e)) return e;
+  const pm = _readPlayerMatch(e);
+  [["p1", e.name, e.player_id], ["p2", e.partner_name, e.partner_player_id]].forEach(([slot, name, pid], i) => {
+    const hit = !pid && name && !PLAYER_MATCH_DONE.has((pm[slot] || {}).status) && _numberFor(plan.units[u], name);
+    if (!hit) return;
+    linkEntrantToPlayer(e.id, hit.pid, i === 1);
+    pm[slot] = { ...pm[slot], status: "linked", player_id: hit.pid, reason: "組合せの選手番号" };
+    pm.at = new Date().toISOString();
+    if (e.player_match) sqlite.prepare("UPDATE entrants SET player_match=? WHERE id=?").run(JSON.stringify(pm), e.id);
+  });
+  return entrantStmts.get.get(e.id);
+}
+// 途中で失敗したら、その種目を取り込む前の状態に戻す(出場者だけ消えて表がない、を残さない)。
+function _allOrNothing(run) {
+  const undo = new Error("取り込みの取り消し");
+  let out;
+  try { sqlite.transaction(() => { out = run(); if (out && out.error) throw undo; }).immediate(); }
+  catch (e) { if (e !== undo) throw e; }
+  return out;
+}
+
+// 取り込むデータを1種目ずつに分ける。全大会形式では、親の指定を子へ引き継ぐ。
+function _bracketParts(data) {
+  if (!(data.format === "tabletennis-tournament-v1" || Array.isArray(data.brackets))) return [data];
+  return (data.brackets || []).flatMap(b => {
+    const part = { ...b };
+    for (const k of ["auto_link_to_players", "regenerate", "auto_create_players", "placement"]) if (data[k] !== undefined) part[k] = data[k];
+    return _bracketParts(part);
+  });
+}
+// 取り込む前の確認。何も書き込まず、種目ごとに申込との結びつきを返す。
+function planBracketImport(tournamentId, data) {
+  const parts = _bracketParts(data || {});
+  const names = new Set(parts.map(p => p.event));
+  const applied = _bracketEntryStmts.events.all(tournamentId).map(r => r.event);
+  // 表の種目名が申込の種目名と違うと、申込とは別の種目になる。書き違いに気づけるよう、残りの種目名を添える。
+  const others = applied.filter(ev => !names.has(ev));
+  const events = parts.map(part => {
+    const r = { event: part.event || "", ..._importOneBracket(tournamentId, part, { dry_run: true }) };
+    if (!r.error && !r.applicants && !r.open.length && others.length) Object.assign(r, { entry_events: others, needs_review: true });
+    return r;
+  });
+  return { success: true, has_entries: applied.length > 0, needs_review: events.some(e => e.needs_review), events };
+}
+
+// インポート: 形式自動判別
+// data.entry_review: 一覧で確かめた内容 [{event, key, links:{表の番号: 出場者ID}}](planBracketImport の events と同じ並び)
+// opts.require_review: 確かめていない申込があれば、何も書かずに一覧を返す(画面・APIからの取り込みで使う)
+function importBracket(tournamentId, data, opts) {
+  if (!data) return { error: "データが空です" };
+  const parts = _bracketParts(data);
+  const answers = Array.isArray(data.entry_review) ? data.entry_review : [];
+  const answerOf = (i) => (answers[i] && answers[i].event === (parts[i].event || "") ? answers[i] : {});
+  if (opts && opts.require_review) {
+    const review = planBracketImport(tournamentId, data);
+    const stop = (error) => ({ error, needs_entry_review: true, review });
+    if (review.events.some((e, i) => e.needs_review && answerOf(i).key !== e.key)) {
+      return stop(answers.length ? "確認したあとに、組合せか申込の内容が変わりました。もう一度確かめてください。"
+        : "組合せと申込が合わないところがあります。取り込む前に確かめてください。");
+    }
+    // 選んだ対応は、書き込む前に全部の種目で確かめる(前の種目だけ取り込まれて止まる、を避ける)
+    const bad = parts.map((part, i) => _importOneBracket(tournamentId, part, { dry_run: true, links: answerOf(i).links })).find(r => r.bad_links);
+    if (bad) return stop(bad.error);
+  }
+  const results = parts.map((part, i) => {
+    const r = _importOneBracket(tournamentId, part, { links: answerOf(i).links });
+    if (r && !r.error && part.event) markSheetDirty(tournamentId, part.event);   // 共存フック(案B・下記)
+    return r;
+  });
+  // ── 全大会形式 (複数ブラケット) ──
+  if (parts[0] !== data) return { success: true, imported: results.map((r, i) => ({ event: parts[i].event, ...r })) };
+  return results[0];
+}
+function _importOneBracket(tournamentId, data, opts) {
   // ── シード選手リスト形式 ──
   if (data.format === "tabletennis-seed-list-v1" ||
-      (Array.isArray(data.players) && !data.matches)) {
-    const r = importFromSeedList(tournamentId, data);
-    if (r && !r.error && data.event) markSheetDirty(tournamentId, data.event);   // 共存フック(案B・下記)
-    return r;
-  }
-
+      (Array.isArray(data.players) && !data.matches)) return importFromSeedList(tournamentId, data, opts);
   // ── 完全ブラケット形式 ──
-  if (data.format === "tabletennis-bracket-v1" || Array.isArray(data.matches)) {
-    const r = importFromMatches(tournamentId, data);
-    if (r && !r.error && data.event) markSheetDirty(tournamentId, data.event);   // 共存フック(案B・下記)
-    return r;
-  }
-
+  if (data.format === "tabletennis-bracket-v1" || Array.isArray(data.matches)) return importFromMatches(tournamentId, data, opts);
   return { error: "不明な形式です。'format' フィールドが必要です（tabletennis-bracket-v1 / tabletennis-seed-list-v1）" };
 }
 // 共存フック(案B 2026-07-18): Excel/PDF取込は matches を直接書き換える旧経路。確定シートがある種目に
@@ -16196,7 +16357,8 @@ function importBracket(tournamentId, data) {
 
 // シードリスト → entrant 生成 + standard seeding でブラケット
 // マスタDBへのリンクは「auto_link_to_players: true」指定時のみ
-function importFromSeedList(tournamentId, data) {
+function importFromSeedList(tournamentId, data, opts) {
+  opts = opts || {};
   if (!data.event) return { error: "event が必要です" };
   if (!Array.isArray(data.players) || data.players.length < 2) {
     return { error: "players が2人以上必要です" };
@@ -16208,24 +16370,20 @@ function importFromSeedList(tournamentId, data) {
     if (g) return g;
   }
 
-  // 既存 entrants 削除 (同 event, regenerate デフォルト true)
-  if (data.regenerate !== false) {
-    sqlite.prepare(`DELETE FROM entrants WHERE tournament_id=? AND event=?`)
-      .run(tournamentId, data.event);
-  }
-
-  const entrantIds = [];
-  let anySeed = false;   // 取込プレビューで登場回戦(シード)が1件でも指定されたか
-  const linkedPlayers = [];
-  // 自動DB連携: デフォルト ON。「氏名+所属」の完全一致でリンク。
-  // false 明示時のみ無効化。
-  const autoLink = data.auto_link_to_players !== false;
-  // 団体戦は「チーム名=entrant名」。登録団体ガード(団体名を選手名から弾く)を通すと、
-  // 釧友会・武修館高校 等の登録団体チームが entrant 名を剥がされブラケットから消える。
-  // また団体は選手ではないので選手マスタ連携/作成もしない。種目名で判定(parser の guessFormat と同基準)。
-  const isTeamEvt = /団体|チーム.?カップ|団体戦/.test(data.event || "");
-
-  data.players.forEach(p => {
+  const rows = _seedListRows(tournamentId, data);
+  // 氏名の読めない行しかないまま進めると、表にいない申込者も含めた種目の全員で表が作られてしまう
+  if (rows.length < 2) return { error: "氏名の読める人が2人以上必要です。players の name を確かめてください" };
+  const plan = _planBracketEntries(tournamentId, data.event, () => rows.map(({ p, entrantData, names }) => ({
+    name: names.name, team: entrantData.team, partner_name: names.partner_name, partner_team: entrantData.partner_team,
+    label: names.display_name, nos: [p.player_no, p.partner_player_no], entrant_id: p.entrant_id,
+  })), opts.links);
+  if (plan.error) return plan;
+  if (opts.dry_run) return plan.review;
+  return _allOrNothing(() => _writeSeedList(tournamentId, data, rows, plan));
+}
+// 取り込む行を出場者のデータにする。登録団体名が氏名欄に入った行は所属へ回し、氏名のない行は除く。
+function _seedListRows(tournamentId, data) {
+  return data.players.map(p => {
     // 入力データから名前構造を構築
     const entrantData = {
       tournament_id: tournamentId,
@@ -16249,16 +16407,37 @@ function importFromSeedList(tournamentId, data) {
       is_doubles: p.is_doubles,
     };
     // 登録団体マスタの関所: 氏名/相方名が登録団体なら所属へ回し、選手名としては取り込まない。
-    // 団体戦はチーム名が entrant 名なのでガードしない(登録団体チームを消さない)。
-    if (!isTeamEvt) guardRegisteredTeams(entrantData);
+    // 団体戦は「チーム名=entrant名」。このガードを通すと、釧友会・武修館高校 等の登録団体チームが
+    // entrant 名を剥がされブラケットから消えるので通さない(種目名で判定=parser の guessFormat と同基準)。
+    if (!_isTeamEventName(data.event)) guardRegisteredTeams(entrantData);
     // 入力時点で名前未指定なら skip
     const names = buildEntrantNames(entrantData);
-    if (!names.name && !names.partner_name) return;
+    return names.name || names.partner_name ? { p, entrantData, names } : null;
+  }).filter(Boolean);
+}
+function _writeSeedList(tournamentId, data, rows, plan) {
+  // 既存 entrants を空ける (同 event, regenerate デフォルト true)。申込の出場者は消さない。
+  _clearForImport(tournamentId, data.event, plan, data.regenerate);
 
+  const entrantIds = [];
+  let anySeed = false;   // 取込プレビューで登場回戦(シード)が1件でも指定されたか
+  const linkedPlayers = [];
+  // 自動DB連携: デフォルト ON。「氏名+所属」の完全一致でリンク。
+  // false 明示時のみ無効化。
+  const autoLink = data.auto_link_to_players !== false;
+  const isTeamEvt = _isTeamEventName(data.event);
+
+  rows.forEach(({ p, entrantData, names }, u) => {
+    // 申込に結びついた人は、申込の出場者をそのまま使う(変えるのは表の中の場所だけ)。
+    let e = _applicantForUnit(plan, u);
+    if (e) {
+      _bracketEntryStmts.place.run(entrantData.seed, entrantData.block, e.id);
+      linkedPlayers.push(...[e.player_id, e.partner_player_id].filter(Boolean));
+    }
     // 氏名一致 → マスタDB 自動連携 (auto_link デフォルト ON)
     // ※ 取込時は妥当な選手のみマスタに登録/連携 (チーム名と判定された名前は弾く)
     // ※ 団体戦はチーム=entrantで選手ではないため連携/作成しない。
-    if (autoLink && !isTeamEvt) {
+    if (!e && autoLink && !isTeamEvt) {
       const _eg = _eventGender(data.event);   // 女子/男子と明記された種目はマスタ性別の正本
       // 混合は性別不定(既定 male)で先に作られることがある。処理順で混合が女子選手を先に male で
       // 作り、後続の女子種目では更新されず誤性別が残っていた。性別明記種目で既存選手の性別を訂正する。
@@ -16266,7 +16445,8 @@ function importFromSeedList(tournamentId, data) {
         if (pid && (_eg === "male" || _eg === "female"))
           sqlite.prepare("UPDATE players SET gender=? WHERE id=? AND COALESCE(gender,'')<>?").run(_eg, pid, _eg);
       };
-      let linked = findPlayerByName(names.name, entrantData.team);
+      const byNo = (name) => { const no = _numberFor(plan.units[u], name); return no ? stmts.getPlayer.get(no.pid) : null; };
+      let linked = byNo(names.name) || findPlayerByName(names.name, entrantData.team);   // 選手番号があれば、氏名で探すより先
       // マスタに無ければ自動作成 (バリデーションで弾かれたらスキップ)
       if (!linked && names.name && !names.is_doubles) {
         try {
@@ -16289,7 +16469,7 @@ function importFromSeedList(tournamentId, data) {
       }
       // ダブルスのパートナーも自動連携
       if (names.partner_name) {
-        let linkedP = findPlayerByName(names.partner_name, entrantData.partner_team || entrantData.team);
+        let linkedP = byNo(names.partner_name) || findPlayerByName(names.partner_name, entrantData.partner_team || entrantData.team);
         if (!linkedP) {
           try {
             linkedP = createPlayer({
@@ -16311,7 +16491,7 @@ function importFromSeedList(tournamentId, data) {
       }
     }
 
-    const e = createEntrant(entrantData);
+    if (!e) e = createEntrant(entrantData);
     // パーサが付けた左右(side)を entrant に保持 → as_drawn 配置で左右半分に分離するため
     if (e && (p.side === "L" || p.side === "R")) {
       entrantStmts.setBracketNumber.run(parseInt(p.seed) || 0, p.side, e.id);
@@ -16327,19 +16507,35 @@ function importFromSeedList(tournamentId, data) {
   // 二重生成で、DELETE 後に2回目が throw すると matches が消えたまま復旧不能だった。
   // シード(登場回戦>1)が1件でもあれば、紙順を保ったまま各シードのBYE区画を展開する
   // rebuildSeededBracket を使う(シードは1回戦なしで登場回戦から。他者への巻き込みBYEなし)。
+  // 並べるのは今回の人だけ。表にいない申込者と取り消した人は入れない(今ある表に足すときは、すでに表にいる人も残す)。
+  const seated = new Set(entrantIds);
+  if (data.regenerate === false) {
+    sqlite.prepare("SELECT player1_entrant_id a, player2_entrant_id b FROM matches WHERE tournament_id=? AND event=?")
+      .all(tournamentId, data.event).forEach(m => seated.add(m.a).add(m.b));
+  }
   const r = anySeed
-    ? rebuildSeededBracket(tournamentId, data.event, { force: true })
+    ? rebuildSeededBracket(tournamentId, data.event, { force: true,
+        entrant_ids: entrantStmts.listByEvent.all(tournamentId, data.event).filter(e => !e.submission_id || seated.has(e.id)).map(e => e.id) })
     : generateBracket(tournamentId, data.event, {
         entrant_ids: entrantIds,
         regenerate: data.regenerate !== false,
+        force: true,   // 結果入力済みの確認は入口(_destructiveGuard)で済んでいる
         placement: data.placement,
       });
+  if (r.error) return r;
 
-  return { ...r, entrants_created: entrantIds.length, linked_to_players: linkedPlayers.length };
+  return { ...r, entrants_created: entrantIds.length, linked_to_players: linkedPlayers.length, ..._entryCounts(plan) };
+}
+// 取り込みの結果に添える、申込との結びつきの人数。申込のない種目では付けない。
+function _entryCounts(plan) {
+  if (!plan.review.applicants) return {};
+  const linked = plan.entries.size;
+  return { entry_counts: { applicants: plan.review.applicants, linked, not_in_table: plan.review.applicants - linked, no_entry: plan.units.length - linked } };
 }
 
 // 完全ブラケット形式 → 各試合を直接挿入＋next_match_id 自動リンク
-function importFromMatches(tournamentId, data) {
+function importFromMatches(tournamentId, data, opts) {
+  opts = opts || {};
   if (!data.event) return { error: "event が必要です" };
   if (!Array.isArray(data.matches) || !data.matches.length) {
     return { error: "matches が必要です" };
@@ -16348,6 +16544,43 @@ function importFromMatches(tournamentId, data) {
   const g = _destructiveGuard(tournamentId, data.event, data.force, "この種目に取り込み");
   if (g) return g;
 
+  let unitAt;
+  const plan = _planBracketEntries(tournamentId, data.event, (rows) => {
+    const slots = _bracketSlotPeople(data.matches, new Set(rows.map(e => e.id)));
+    unitAt = slots.at;
+    return slots.people;
+  }, opts.links);
+  if (plan.error) return plan;
+  if (opts.dry_run) return plan.review;
+  return _allOrNothing(() => _writeMatches(tournamentId, data, plan, unitAt));
+}
+// 各枠の人を「表の1人」にまとめる。今までどおり、氏名と所属が同じなら同じ人。1回戦で出場者ID(書き出したもの)か
+// 選手番号が違えば、同姓同名の別の人とみなす。後の回戦の枠は、ID・番号・前の試合の順で、その中のだれかに決める。
+// IDと番号は氏名も同じときだけ使う(写し間違いで、別の氏名の人とまとめないため)。
+// 戻り値 { people: [{name, team, nos, entrant_id}], at: Map("回戦-位置-枠" → people の番号) }
+function _bracketSlotPeople(matches, applicantIds) {
+  const people = [], at = new Map();
+  const slots = matches.flatMap(m => [1, 2].map(s => ({ m, s, r: m.bracket_round || 1, p: m.bracket_pos || 0 }))).sort((a, b) => a.r - b.r);
+  for (const { m, s, r, p } of slots) {
+    const get = (k) => m["player" + s + "_" + k] || "";
+    const name = get("name"), team = get("team"), key = _playerNameKey(name);
+    if (!name || name === "BYE") continue;
+    const id = applicantIds.has(get("entrant_id")) ? get("entrant_id") : "";
+    const nos = [get("player_no"), get("partner_player_no")], no = nos.some(Boolean) ? nos.map(_bracketPlayerNo).join("/") : "";
+    let who = (id && people.find(x => x.entrant_id === id && x.key === key)) || (no && people.find(x => x.no === no && x.key === key && !(id && x.entrant_id)));
+    if (!who) {
+      const same = people.filter(x => x.name === name && x.team === team);
+      const before = [1, 2].map(k => at.get(`${r - 1}-${p * 2 + s - 1}-${k}`));
+      who = r === 1 ? same.find(x => !(id && x.entrant_id) && !(no && x.no)) : same.find(x => before.includes(x)) || same[0];
+    }
+    if (!who) people.push(who = { name, team, key, nos, no, entrant_id: id });
+    who.entrant_id = who.entrant_id || id;
+    if (!who.no) Object.assign(who, { nos, no });
+    at.set(`${r}-${p}-${s}`, who);
+  }
+  return { people, at: new Map([...at].map(([k, who]) => [k, people.indexOf(who)])) };
+}
+function _writeMatches(tournamentId, data, plan, unitAt) {
   // 既存削除（再生成）はトランザクション内(下記 txn 冒頭)で行う。
   // 外で先に消すと、挿入が throw した際に event が試合ゼロのまま残る(復旧不能)。
 
@@ -16373,7 +16606,6 @@ function importFromMatches(tournamentId, data) {
 
   let newPlayers = 0;
   let withResult = 0;
-  let entrantsCreated = 0;
 
   function importedWinnerSlot(m) {
     const name = normalizeName(m.result && m.result.winner_name);
@@ -16388,21 +16620,36 @@ function importFromMatches(tournamentId, data) {
 
   // 既存 entrants の削除も下記 txn 内で実施(挿入失敗時に巻き戻すため)。
 
-  // 取込済 entrant 重複防止のキャッシュ (氏名+所属 → entrant_id)
-  const entrantByKey = new Map();
-  const ensureEntrant = (name, team, playerId) => {
-    if (!name || name === "BYE") return null;
-    const key = name + "|" + (team || "");
-    if (entrantByKey.has(key)) return entrantByKey.get(key);
-    const e = createEntrant({
-      tournament_id: tournamentId,
-      event: data.event,
-      name, team: team || "",
-      player_id: playerId || null,
-    });
-    entrantByKey.set(key, e.id);
-    entrantsCreated++;
-    return e.id;
+  // 表の1人につき出場者は1つ(後の回戦の枠も同じ出場者)。申込に結びついた人は申込の出場者を使い、
+  // 表にも申込の氏名・所属で載せる。所属は、組合せに2人ぶん書かれているときだけ相方の所属もつなぐ。
+  const seatOfUnit = new Map();
+  const seatAt = (m, s) => {
+    const u = unitAt.get(`${m.bracket_round || 1}-${m.bracket_pos || 0}-${s}`);
+    if (u === undefined) return { entrantId: null, playerId: null, name: m["player" + s + "_name"] || "", team: m["player" + s + "_team"] || "" };
+    if (!seatOfUnit.has(u)) seatOfUnit.set(u, seatFor(u, m["player" + s + "_name"], m["player" + s + "_team"] || "", m["player" + s + "_gender"]));
+    return seatOfUnit.get(u);
+  };
+  const seatFor = (u, name, team, gender) => {
+    const e = _applicantForUnit(plan, u);
+    if (e) {
+      const both = e.partner_team && /[\/／]/.test(team);
+      return { entrantId: e.id, playerId: e.player_id || null, name: e.display_name || e.name, team: both ? `${e.team} / ${e.partner_team}` : e.team || "" };
+    }
+    // 選手リンク（名前で検索、新規はDBに作る）
+    // 混合(mixed)は性別が一意に決まらないのでマスタDBへ自動作成しない(手動)。性別明記の種目はその性別で登録。
+    const _eg = _eventGender(data.event);
+    const no = _numberFor(plan.units[u], name);   // 選手番号があれば、氏名で探すより先
+    let pp = no ? stmts.getPlayer.get(no.pid) : findPlayerByName(name, team);
+    if (!pp && data.auto_create_players !== false && _eg !== "mixed") {
+      try {
+        pp = createPlayer({ name, team, gender: (_eg === "male" || _eg === "female") ? _eg : (gender || "male") });
+        newPlayers++;
+      } catch (err) {
+        if (err.code !== "INVALID_NAME") throw err;
+      }
+    }
+    const made = createEntrant({ tournament_id: tournamentId, event: data.event, name, team, player_id: pp ? pp.id : null });
+    return { entrantId: made.id, playerId: pp ? pp.id : null, name, team };
   };
 
   const txn = sqlite.transaction(() => {
@@ -16410,9 +16657,8 @@ function importFromMatches(tournamentId, data) {
     // (途中で throw した際に旧データごと巻き戻し、event が空になるのを防ぐ)。
     if (data.regenerate !== false) {
       opStmts.deleteEventMatches.run(tournamentId, data.event);
-      sqlite.prepare(`DELETE FROM entrants WHERE tournament_id=? AND event=?`)
-        .run(tournamentId, data.event);
     }
+    _clearForImport(tournamentId, data.event, plan, data.regenerate);   // 申込の出場者は消さない
     // 全試合 insert
     data.matches.forEach(m => {
       const r = m.bracket_round || 1;
@@ -16424,41 +16670,8 @@ function importFromMatches(tournamentId, data) {
       const nextSlot = (p % 2) + 1;
       const nextId = idByPos[`${nextRound}-${nextPos}`] || null;
 
-      // 選手リンク（名前で検索、新規はDBに作る）
-      const p1Name = m.player1_name || "";
-      const p2Name = m.player2_name || "";
-      const p1Team = m.player1_team || "";
-      const p2Team = m.player2_team || "";
-      let p1Id = null, p2Id = null;
-      // 混合(mixed)は性別が一意に決まらないのでマスタDBへ自動作成しない(手動)。性別明記の種目はその性別で登録。
-      const _eg = _eventGender(data.event);
-      const _autoG = (fb) => (_eg === "male" || _eg === "female") ? _eg : (fb || "male");
-      if (p1Name && p1Name !== "BYE") {
-        let pp = findPlayerByName(p1Name, p1Team);
-        if (!pp && data.auto_create_players !== false && _eg !== "mixed") {
-          try {
-            pp = createPlayer({ name: p1Name, team: p1Team, gender: _autoG(m.player1_gender) });
-            newPlayers++;
-          } catch (e) {
-            if (e.code !== "INVALID_NAME") throw e;
-          }
-        }
-        if (pp) p1Id = pp.id;
-      }
-      if (p2Name && p2Name !== "BYE") {
-        let pp = findPlayerByName(p2Name, p2Team);
-        if (!pp && data.auto_create_players !== false && _eg !== "mixed") {
-          try {
-            pp = createPlayer({ name: p2Name, team: p2Team, gender: _autoG(m.player2_gender) });
-            newPlayers++;
-          } catch (e) {
-            if (e.code !== "INVALID_NAME") throw e;
-          }
-        }
-        if (pp) p2Id = pp.id;
-      }
-
-      const bothReady = p1Name && p2Name && p1Name !== "BYE" && p2Name !== "BYE";
+      const p1 = seatAt(m, 1), p2 = seatAt(m, 2);
+      const bothReady = p1.name && p2.name && p1.name !== "BYE" && p2.name !== "BYE";
       const roundName = m.round || roundNameForBracket(r, totalRounds);
 
       const matchNoNum = m.match_no || (p + 1);
@@ -16477,15 +16690,15 @@ function importFromMatches(tournamentId, data) {
         status: m.status === "completed" ? "pending" : (bothReady ? "pending" : "waiting"),
         table_no: 0,
         referee_id: null, referee_name: "",
-        player1_id: p1Id, player2_id: p2Id,
-        player1_name: p1Name, player2_name: p2Name,
-        player1_team: p1Team, player2_team: p2Team,
+        player1_id: p1.playerId, player2_id: p2.playerId,
+        player1_name: p1.name, player2_name: p2.name,
+        player1_team: p1.team, player2_team: p2.team,
         next_match_id: nextId, next_slot: nextSlot,
         called_at: "", started_at: "", finished_at: "",
         bracket_pos: p, bracket_round: r,
         // entrants も自動作成 (取込された全選手をマスタDB+entrants に登録)
-        player1_entrant_id: ensureEntrant(p1Name, p1Team, p1Id),
-        player2_entrant_id: ensureEntrant(p2Name, p2Team, p2Id),
+        player1_entrant_id: p1.entrantId,
+        player2_entrant_id: p2.entrantId,
       });
     });
 
@@ -16559,11 +16772,8 @@ function importFromMatches(tournamentId, data) {
         const num2 = isLeft2 ? (slot2 + 1) : (slot2 - halfSize + 1);
         const side1 = isLeft1 ? "L" : "R";
         const side2 = isLeft2 ? "L" : "R";
-        // ensureEntrant したキー(name+team)で entrant_id を探して付与
-        const k1 = (m.player1_name || "") + "|" + (m.player1_team || "");
-        const k2 = (m.player2_name || "") + "|" + (m.player2_team || "");
-        const eid1 = entrantByKey.get(k1);
-        const eid2 = entrantByKey.get(k2);
+        const eid1 = seatAt(m, 1).entrantId;
+        const eid2 = seatAt(m, 2).entrantId;
         if (eid1) entrantStmts.setBracketNumber.run(num1, side1, eid1);
         if (eid2) entrantStmts.setBracketNumber.run(num2, side2, eid2);
       });
@@ -16579,6 +16789,7 @@ function importFromMatches(tournamentId, data) {
     total_matches: data.matches.length,
     new_players: newPlayers,
     matches_with_results: withResult,
+    ..._entryCounts(plan),
   };
 }
 
@@ -17960,7 +18171,7 @@ module.exports = {
   findEntrantDataIssues, fixEntrant, bulkFixEntrantInference,
   updateEntrySettings, getOpenTournaments, getUsedEventsCatalog,
   // ブラケット JSON I/O
-  exportBracket, exportAllBrackets, importBracket, swapBracketSlots, setBracketSlot,
+  exportBracket, exportAllBrackets, importBracket, planBracketImport, swapBracketSlots, setBracketSlot,
   swapBracketMatches, relinkBracketMatch, setBracketSlotFromPlayer, placeEntrantInSlot, setEntrantMemberFromPlayer,
   // 割当表正本(案B) P1: シート⇔木の変換層 / P2: 移行 / P3: 下書き・編集・確定・共存フック
   sheetHashOf, synthesizeSheetFromMatches, canonicalStructHash, materializeSheet,

@@ -3873,7 +3873,7 @@ app.post("/api/tournaments/:id/kumiawase/upload",
       data.regenerate = true;
       data.auto_link_to_players = true;
       data.placement = "as_drawn"; // 取り込んだ表通りに対戦を固定配置 (再シードしない)
-      const r = db.importBracket(req.params.id, data);
+      const r = db.importBracket(req.params.id, data, { require_review: true });
       return res.json({ ...r, source: "kumiawase_chart", used_parser: "parse_pdf_bracket.js" });
     } catch (e) {
       try { fs.unlinkSync(filePath); } catch {}
@@ -4076,7 +4076,7 @@ function sendChainResult(res, tid, filePath, chain, { dryRun, importOpts, source
     for (const ev of events) {
       const r = db.importBracket(tid, Object.assign({
         format: "tabletennis-seed-list-v1", event: ev.event, players: ev.players,
-      }, importOpts));
+      }, importOpts), { require_review: true });
       imported.push({ event: ev.event, format: ev.format, count: ev.players.length, notices: ev.notices || [], result: r });
     }
     done();
@@ -4090,7 +4090,7 @@ function sendChainResult(res, tid, filePath, chain, { dryRun, importOpts, source
     if (data.error) return res.status(400).json({ ...data, used_parser: chain.used_parser });
     if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: chain.used_parser });
     Object.assign(data, importOpts);
-    const r = db.importBracket(tid, data);
+    const r = db.importBracket(tid, data, { require_review: true });
     const out = { ...r, used_parser: chain.used_parser };
     if (source) out.source = source;
     return res.json(out);
@@ -4156,7 +4156,7 @@ app.post("/api/tournaments/:id/entrants/upload-excel",
       if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: "parse_pdf_bracket.js" });
       data.regenerate = regenerate;
       data.auto_link_to_players = autoLink;
-      const r = db.importBracket(req.params.id, data);
+      const r = db.importBracket(req.params.id, data, { require_review: true });
       return res.json({ ...r, used_parser: "parse_pdf_bracket.js" });
     } catch (e) {
       console.error("[parser] PDF parser failed:", e);
@@ -4186,7 +4186,7 @@ app.post("/api/tournaments/:id/entrants/upload-excel",
         if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: "parse_template_bracket.js" });
         data.regenerate = regenerate;
         data.auto_link_to_players = autoLink;
-        const r = db.importBracket(req.params.id, data);
+        const r = db.importBracket(req.params.id, data, { require_review: true });
         return res.json({ ...r, used_parser: "parse_template_bracket.js" });
       }
     } catch (e) {
@@ -5791,7 +5791,10 @@ app.get("/api/public/tournaments/:id/bracket/export", requirePublicTournament, (
 app.post("/api/tournaments/:id/bracket/import", requireAdmin, blockOngoingBracketEdit, (req, res) => {
   const _ev = req.body && req.body.event;
   if (_ev && bracketRevStale(req.params.id, _ev, req.body)) return sendBracketConflict(res, req.params.id, _ev);
-  const r = db.importBracket(req.params.id, req.body || {});
+  // dry_run: 何も書き込まず、申込との結びつき(表にいない申込者・申込のない人・1人に決められない人)を返す。
+  // 本番の取り込みは、確かめることが残っていれば何も書かずに 400 と一覧を返す(entry_review で確かめた内容を受け取る)。
+  if (req.body && req.body.dry_run) return res.json(db.planBracketImport(req.params.id, req.body));
+  const r = db.importBracket(req.params.id, req.body || {}, { require_review: true });
   if (r.error) return res.status(400).json(r);
   if (_ev) db.markSheetDirty(req.params.id, _ev);   // 旧経路の取込(共存フック)
   res.json(_ev ? { ...r, bracket_rev: db.bracketRev(req.params.id, _ev) } : r);
