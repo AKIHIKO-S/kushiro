@@ -88,7 +88,7 @@ test("重複確認は書き込まず、同じ内容の確認済み送信だけ�
   const draft = await post(form, true);
   assert.equal(draft.status, 400);
   const warning = await draft.json();
-  assert.deepEqual(warning.duplicate_review, { applicant: true, fields: [{ row: 0, slot: 0 }] });
+  assert.deepEqual(warning.duplicate_review, { applicant: true, fields: [{ row: 0, slot: 0, registered: true, repeated: false }] });
   assert.ok(warning.duplicate_confirmation);
   assert.equal(db.getEntries(tour.id).length, 1);
   const confirmed = { ...form, duplicate_confirmation: warning.duplicate_confirmation };
@@ -107,4 +107,49 @@ test("重複確認は書き込まず、同じ内容の確認済み送信だけ�
   assert.equal(rejected.status, 400);
   assert.match((await rejected.json()).error, /定員|満員/);
   assert.equal(db.getEntries(tour.id).length, 2);
+});
+
+test("ダブルスの同一入力と受付済みとの氏名一致を両方示し、理由が変われば前の確認で保存しない", async t => {
+  const tour = db.createTournament({ name: "合成 重複理由大会", date: "2099-05-01" });
+  const event = "男子ダブルス";
+  db.updateEntrySettings(tour.id, { entries_open: 1, event_config: [{ name: event, type: "doubles", fee: 1000 }] });
+  const pair = (name1, name2) => ({ event, type: "doubles", name1, name2, team1: "合成卓球部", team2: "合成第二卓球部",
+    furigana1: "ごうせい いち", furigana2: "ごうせい に" });
+  const saved = db.createTeamEntry(tour.id, { team_name: "先行申込の非表示団体", contact_name: "非表示の担当者",
+    contact_email: "private-fixture@example.invalid", entries: [pair("合成 登録済", "合成 同名")] });
+  assert.ok(saved.ok, saved.error);
+  const form = { team_name: "合成申込団体", contact_name: "合成 受付担当", contact_email: "new-fixture@example.invalid",
+    contact_tel: "000-0000-0000", entries: [pair("合成 選手甲", "合成　同名"), pair("合成 同名", "合成 選手乙")] };
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port + "/api/public/tournaments/" + tour.id + "/submit-team-entry";
+  const post = (body, review = false) => fetch(url + (review ? "?review=duplicates" : ""), {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Op-Id": "duplicate-reasons-fixture" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+  });
+
+  const preview = await post(form, true);
+  assert.equal(preview.status, 400);
+  const warning = await preview.json();
+  assert.deepEqual(warning.duplicate_review, { applicant: false, fields: [
+    { row: 0, slot: 1, registered: true, repeated: true },
+    { row: 1, slot: 0, registered: true, repeated: true },
+  ] });
+  assert.doesNotMatch(JSON.stringify(warning), /先行申込の非表示団体|非表示の担当者|private-fixture|合成 登録済/);
+  assert.equal(db.getEntries(tour.id).length, 1, "警告だけでは出場を作らない");
+
+  const view = db.getSubmissionEditView(saved.submission_id, { admin: true });
+  const cancelled = db.editSubmission(saved.submission_id, {
+    entries: [{ entrant_id: view.entries[0].entry_id, cancel: true }], reason: "合成取消",
+  }, { actor: "admin" });
+  assert.ok(!cancelled.error, cancelled.error);
+  const stale = await post({ ...form, duplicate_confirmation: warning.duplicate_confirmation });
+  assert.equal(stale.status, 400, "同じ行でも警告の根拠が変わったら再確認する");
+  const current = await stale.json();
+  assert.deepEqual(current.duplicate_review.fields, [
+    { row: 0, slot: 1, registered: false, repeated: true },
+    { row: 1, slot: 0, registered: false, repeated: true },
+  ]);
+  assert.equal(db.getEntries(tour.id).length, 1);
 });

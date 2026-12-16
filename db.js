@@ -13246,7 +13246,7 @@ function _feeResolver(t) {
   return { resolveFee, feeQtyOf, hasEvent: (n) => !!feeMap[String(n)] };
 }
 
-// 応答には申込者が入力した行の位置だけを使い、先に登録した側の情報は返さない。
+// 応答には入力の位置と一致理由だけを使い、先に登録した側の情報は返さない。
 function _alreadyEnteredConflicts(tournamentId, entries) {
   const rows = sqlite.prepare(`SELECT event, name, partner_name, team, is_doubles, team_members, note FROM entrants
     WHERE tournament_id=? AND COALESCE(status,'confirmed') NOT IN ('cancelled','rejected')`).all(tournamentId);
@@ -13260,7 +13260,10 @@ function _alreadyEnteredConflicts(tournamentId, entries) {
     const names = members.length ? members : [e.name, e.is_doubles ? e.partner_name : ""];
     for (const name of names) if (name) taken.add(key(e.event, name));
   }
-  const mark = (hit) => conflicts.set(hit.row + ":" + hit.slot, hit);
+  const mark = (hit, reason) => {
+    hit[reason] = true;
+    conflicts.set(hit.row + ":" + hit.slot, hit);
+  };
   entries.forEach((ent, row) => {
     if (!ent) return;
     const event = String(ent.event || "").trim();
@@ -13273,10 +13276,10 @@ function _alreadyEnteredConflicts(tournamentId, entries) {
       if (!name) return;
       const id = key(event, name, slot === -1);
       const hit = { row, slot, label: event + " " + name };
-      if (taken.has(id)) mark(hit);
+      if (taken.has(id)) mark(hit, "registered");
       if (seen.has(id)) {
-        mark({ ...seen.get(id), repeated: true });
-        mark({ ...hit, repeated: true });
+        mark(seen.get(id), "repeated");
+        mark(hit, "repeated");
       }
       else seen.set(id, hit);
     };
@@ -13445,7 +13448,9 @@ function createTeamEntry(tournamentId, formData, opId, opts) {
       findSameApplicantSubmission(tournamentId, formData.team_name, formData.contact_name));
     const hits = opts.reject_registered ? _alreadyEnteredConflicts(tournamentId, entries) : [];
     if (applicant || hits.length) {
-      const review = { applicant, fields: hits.map(({ row, slot }) => ({ row, slot })) };
+      const review = { applicant, fields: hits.map(({ row, slot, registered, repeated }) => ({
+        row, slot, registered: !!registered, repeated: !!repeated,
+      })) };
       duplicatesConfirmed = !opts.review_only && opts.confirm_duplicates?.(review) === true;
       if (!duplicatesConfirmed) {
         return {

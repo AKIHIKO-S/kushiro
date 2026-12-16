@@ -1174,10 +1174,21 @@ function buildEntryFormHTML(tournament, events, opts) {
   .pair-wish[hidden] { display: none; }
   .first-time.zendo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
   .zendo-lb { font-size: 13px; font-weight: 700; flex: 1 0 100%; }
-  .tt-dupwarn { grid-column: 1 / -1; font-size: 13px; line-height: 1.6; color: #7a4300; background: #fff4e0; border: 1px solid #e8c48a; border-radius: 4px; padding: 8px 10px; margin: 2px 0; }
-  .tt-dupwarn a, .duplicate-action { display: inline-block; margin-top: 6px; color: #153a64; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+  .tt-dupwarn { grid-column: 1 / -1; font-size: 14px; line-height: 1.6; color: #7a4300; background: #fff4e0; border: 1px solid #e8c48a; border-radius: 4px; padding: 10px 12px; margin: 4px 0; min-width: 0; overflow-wrap: anywhere; }
+  .tt-dupwarn strong { display: block; margin-bottom: 3px; }
+  .tt-dupwarn[data-duplicate-review] { color: #8c1118; background: #fbeaea; border: 2px solid var(--red); }
+  .tt-dupwarn a, .duplicate-action { display: inline-flex; align-items: center; min-height: 44px; color: #153a64; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
   .tt-dupwarn[hidden], body.duplicate-review .tt-dupwarn:not([data-duplicate-review]) { display: none; }
-  .tt-dup-target { outline: 2px solid #9c5b11; outline-offset: 2px; }
+  .tt-dup-target { outline: 2px solid var(--red); outline-offset: 2px; }
+  .tt-dup-summary.message { text-align: left; white-space: normal; font-size: 14px; font-weight: 500; line-height: 1.65; border: 2px solid var(--red); padding: 14px; overflow-wrap: anywhere; }
+  .tt-dup-summary h4 { margin: 0 0 6px; font-size: 17px; }
+  .tt-dup-summary ul { margin: 10px 0; padding-inline-start: 1.35em; }
+  .tt-dup-summary li + li, .tt-dup-summary p + p { margin-top: 8px; }
+  .tt-dup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 10px; }
+  .tt-dup-actions button { min-height: 44px; padding: 8px 12px; border: 1px solid currentColor; border-radius: 4px; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+  .tt-dup-ack { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 14px; font-weight: 700; line-height: 1.55; }
+  .tt-dup-ack input { flex: none; width: 20px; height: 20px; accent-color: var(--st-navy); }
+  .confirm-modal:has(.tt-dup-summary) .btn-confirm:disabled { cursor: not-allowed; }
   @media (prefers-reduced-motion: reduce) {
     #ttRail .bar { transition-duration: .01ms; }
   }
@@ -1529,6 +1540,8 @@ function buildEntryFormHTML(tournament, events, opts) {
   body.one #ttBar .sum span { font-size: 12px; color: var(--st-mute); }
   body.one #ttBar .sum b { font: 700 24px/1.1 var(--st-num); color: var(--st-navy); }
   body.one #ttBar #submitBtn { display: inline-flex; align-items: center; justify-content: center; flex: 1; width: auto; min-height: 54px; border-radius: 4px !important; font-size: 16px; letter-spacing: 0; margin: 0; box-shadow: none !important; }
+  body.duplicate-review #ttBar #submitBtn { color: #8c1118; background: #fff; border-color: var(--red); }
+  body.duplicate-confirm-open #ttBar { display: none; }
   @media (min-width: 960px) {
     body.one #ttBar .in { justify-content: flex-end; }
     body.one #ttBar .sum { margin-right: auto; flex-direction: row; align-items: baseline; gap: 12px; }
@@ -2292,6 +2305,7 @@ function addEntry(eventIdx) {
 
 function removeEntry(btn, eventIdx) {
   btn.closest(".entry-row").remove();
+  ttClearDuplicateReview();
   ttFormSync();   // 残った行の必須・表示条件を評価し直す
   recalcTotal();
 }
@@ -2603,7 +2617,7 @@ function buildSummaryText(data) {
 }
 
 // 確認モーダルを表示
-function showConfirmModal(data) {
+function showConfirmModal(data, duplicateReview) {
   return new Promise((resolve) => {
     // 確認はインラインで表示する(全画面オーバーレイを使わない)。
     const ov = document.createElement("div");
@@ -2626,11 +2640,24 @@ function showConfirmModal(data) {
           ' <span style="color:#b91c1c;font-weight:bold;">¥' +
           (e.fee || 0).toLocaleString("ja-JP") + '</span></td></tr>';
     });
+    const issues = duplicateReview?.issues || [];
+    const explanations = [...new Set(issues.flatMap(issue => issue.reasons.map(reason => reason.text)))];
+    const warning = duplicateReview ? '<div class="message err tt-dup-summary">' +
+      '<h4 id="ttDuplicateSummary" tabindex="-1">重複の可能性があります</h4>' +
+      '<p>今回の申込はまだ受け付けていません。</p>' +
+      '<ul>' + issues.map(issue => '<li><strong>' + escapeHtml(issue.label) + '</strong><br>' +
+        escapeHtml(issue.reasons.map(reason => reason.label).join("／")) + '</li>').join("") + '</ul>' +
+      explanations.map(line => '<p>' + escapeHtml(line) + '</p>').join("") +
+      '<div class="tt-dup-actions"><button type="button" class="btn-cancel">該当欄へ戻る</button>' +
+      (issues.some(issue => issue.prior) ?
+        '<a class="duplicate-action" target="_blank" rel="noopener" href="' + escapeHtml(ttDuplicateStatusUrl()) +
+        '">申込番号で確認・修正する（別タブ）</a>' : '') +
+      '</div></div>' : '';
     ov.innerHTML =
       '<div class="confirm-modal">' +
       '<h3>申込内容のご確認</h3>' +
-      '<div style="font-size:13px;color:#57534e;margin-bottom:10px;">' +
-        '送信前に内容をご確認ください。修正する場合は「戻る」を押してください。</div>' +
+      (warning || '<div style="font-size:13px;color:#57534e;margin-bottom:10px;">' +
+        '送信前に内容をご確認ください。修正する場合は「戻る」を押してください。</div>') +
       '<table>' +
       '<tr><td class="label">団体</td><td class="val">' + escapeHtml(data.team_name || "") + '</td></tr>' +
       '<tr><td class="label">申込者</td><td class="val">' + escapeHtml(data.contact_name || "") + '</td></tr>' +
@@ -2646,9 +2673,11 @@ function showConfirmModal(data) {
         var tx = ttFeePartsText(parts);
         return tx ? '<div style="margin:4px 0 0;font-size:12.5px;line-height:1.6;color:#57534e;font-weight:600;">内訳: ' + escapeHtml(tx) + '</div>' : "";
       })() +
+      (duplicateReview ? '<label class="tt-dup-ack"><input type="checkbox" id="ttDuplicateAck">' +
+        '<span>同じ選手・同じ申込を重ねて送るものではありません</span></label>' : '') +
       '<div class="buttons">' +
       '<button type="button" class="btn-cancel">戻って修正</button>' +
-      '<button type="button" class="btn-confirm">この内容で送信する</button>' +
+      '<button type="button" class="btn-confirm"' + (duplicateReview ? ' disabled' : '') + '>この内容で送信する</button>' +
       '</div></div>';
     // フォームを一時的に隠し、確認パネルをその位置にインライン表示する。
     const form = document.getElementById("entryForm");
@@ -2656,19 +2685,26 @@ function showConfirmModal(data) {
     const submitBtn = document.getElementById("submitBtn");
     sections.forEach(function (s) { s.style.display = "none"; });
     if (submitBtn) submitBtn.style.display = "none";
+    if (duplicateReview) document.body.classList.add("duplicate-confirm-open");
     if (form && form.parentNode) form.parentNode.insertBefore(ov, form);
     else document.body.appendChild(ov);
     ttScrollTop();
+    ov.querySelector("#ttDuplicateSummary")?.focus({ preventScroll: true });
     function finish(result) {
       ov.remove();
       // 確認を抜けたらフォームを元に戻す(送信成功時は submitForm 側で改めて隠す)。
       sections.forEach(function (s) { s.style.display = ""; });
       if (submitBtn) submitBtn.style.display = "";
-      ttScrollTop();
+      if (duplicateReview) document.body.classList.remove("duplicate-confirm-open");
+      if (!result && duplicateReview?.firstField) ttFocusDuplicateField(duplicateReview.firstField);
+      else ttScrollTop();
       resolve(result);
     }
-    ov.querySelector(".btn-cancel").onclick = function () { finish(false); };
-    ov.querySelector(".btn-confirm").onclick = function () { finish(true); };
+    ov.querySelectorAll(".btn-cancel").forEach(button => { button.onclick = () => finish(false); });
+    const submit = ov.querySelector(".btn-confirm");
+    const ack = ov.querySelector("#ttDuplicateAck");
+    if (ack) ack.onchange = function () { submit.disabled = !ack.checked; };
+    submit.onclick = function () { if (!ack || ack.checked) finish(true); };
   });
 }
 
@@ -2851,18 +2887,77 @@ function ttOpId(data) {
 
 let ttDuplicateReview = null;
 
+function ttDuplicateStatusUrl() {
+  return "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
+}
+function ttDuplicateStatusLink() {
+  const link = document.createElement("a");
+  link.className = "duplicate-action";
+  link.href = ttDuplicateStatusUrl();
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.textContent = "申込番号で確認・修正する（別タブ）";
+  return link;
+}
+function ttDuplicateIssues(review, data, targets) {
+  const issues = review.fields.flatMap(({ row, slot, registered, repeated }) => {
+    const entry = data.entries[row];
+    if (!entry) return [];
+    const name = slot === -1 ? entry.team_name : entry.members?.[slot] ||
+      (slot === 1 ? entry.name2 : entry.name || entry.name1);
+    if (!name) return [];
+    const subject = slot === -1 ? "団体名" : "氏名";
+    const detail = slot === -1 ? "・団体名" : Array.isArray(entry.members) ? "・メンバー" + (slot + 1)
+      : (entry.name1 !== undefined || entry.name2 !== undefined) ? "・選手" + (slot + 1) : "";
+    const reasons = [];
+    if (repeated) reasons.push({ label: "今回の入力内で重複",
+      text: "今回の入力内で、同じ種目の別の欄にも同じ" + subject + "が入力されています。二重入力なら、不要な行を削除するか入力を直してください。" });
+    if (registered) reasons.push({ label: "受付済みの申込と" + subject + "が一致",
+      text: "受付済みの申込と、同じ大会・同じ種目で" + subject + "が一致しました。" +
+        (slot === -1 ? "" : "氏名だけで同じ選手とは判断できません。") });
+    if (!reasons.length) reasons.push({ label: "重複の可能性", text: "同じ種目に重複の可能性があります。入力内容を確認してください。" });
+    const target = targets[row];
+    let field = slot === -1 ? target?.team : target?.inputs[slot];
+    if (field?.type === "hidden") {
+      const name = field.name;
+      field = [...target.row.querySelectorAll("[data-join]")].find(el => el.dataset.join === name);
+    }
+    return [{ field, label: entry.event + "：" + name + "（明細" + (row + 1) + detail + "）",
+      reasons, prior: !!registered || !repeated }];
+  });
+  if (review.applicant) issues.push({
+    field: targets.length ? document.querySelector('#entryForm [name="contact_name"]') : null,
+    label: "申込団体・申込者",
+    reasons: [{ label: "受付済みの申込と団体名・申込者名が一致",
+      text: "この大会に、入力した団体名と申込者名の両方が一致する申込があります。変更・追加は、控えの申込番号から行ってください。" }],
+    prior: true,
+  });
+  return issues;
+}
+function ttFocusDuplicateField(field) {
+  for (let el = field.parentElement; el; el = el.parentElement) if (el.tagName === "DETAILS") el.open = true;
+  if (TT_WIZ) ttWizShow(field.closest("[data-wz]")?.dataset.wz === "1" ? 1 : 2);
+  field.focus({ preventScroll: true });
+  field.scrollIntoView({ block: "center" });
+}
 function ttSubmitLabel() {
   if (ttPendingEntry?.terminal) return "申込番号で確認";
   if (ttPendingEntry?.retryPastDeadline) return "受付結果を確認する";
   if (ttPendingEntry && !ttPendingEntry.reviewOnly) return ttPendingEntry.notFound ? "同じ内容で再送する" : "受付結果を確認する";
-  return ttDuplicateReview ? "確認済みとして送信" : TT_ONE ? "入力内容を確認" : TT_WIZ ? "この内容で送信する" : "申込内容を送信";
+  return ttDuplicateReview ? "重複を確認する" : TT_ONE ? "入力内容を確認" : TT_WIZ ? "この内容で送信する" : "申込内容を送信";
 }
 function ttClearDuplicateReview() {
   if (!ttDuplicateReview) return;
+  for (const { field, warningId } of ttDuplicateReview.issues) {
+    if (!field || !warningId) continue;
+    field.classList.remove("tt-dup-target");
+    const remaining = (field.getAttribute("aria-describedby") || "").split(/\\s+/).filter(id => id && id !== warningId);
+    if (remaining.length) field.setAttribute("aria-describedby", remaining.join(" "));
+    else field.removeAttribute("aria-describedby");
+  }
   ttDuplicateReview = null;
   document.body.classList.remove("duplicate-review");
   document.querySelectorAll("[data-duplicate-review]").forEach(el => el.remove());
-  document.querySelectorAll(".tt-dup-target").forEach(el => el.classList.remove("tt-dup-target"));
   document.getElementById("submitBtn").textContent = ttSubmitLabel();
 }
 function ttConfirmDuplicate(result, targets, opId, data, restored) {
@@ -2875,57 +2970,41 @@ function ttConfirmDuplicate(result, targets, opId, data, restored) {
     sameForm = ttEntryBody(gatherFormData(targets)) === ttEntryBody(data);
     if (!sameForm) targets.length = 0;
   }
-  if (sameForm) {
-    ttDuplicateReview = { token: result.duplicate_confirmation, opId };
+  const issues = ttDuplicateIssues(review, data, targets);
+  const firstField = issues.find(issue => issue.field)?.field;
+  if (sameForm && issues.length) {
+    ttDuplicateReview = { token: result.duplicate_confirmation, opId, issues, firstField };
     document.body.classList.add("duplicate-review");
   }
-  const message = "重複の可能性があります。この欄を確認してください。問題がなければ「確認済みとして送信」を押してください。";
-  const inputs = review.fields.map(({ row, slot }) => {
-    const target = targets[row];
-    if (!target) return null;
-    const input = slot === -1 ? target.team : target.inputs[slot];
-    if (!input) return null;
-    if (input.type !== "hidden") return input;
-    return [...target.row.querySelectorAll("[data-join]")].find(el => el.dataset.join === input.name);
-  }).filter(Boolean);
-  if (sameForm && review.applicant) inputs.push(document.querySelector('#entryForm [name="contact_name"]'));
-  const fields = [...new Set(inputs.filter(Boolean))];
-  if (!fields.length) {
-    // 復旧した送信には現在の入力欄と対応しない種目がある。送信時の明細から表示する。
-    const labels = review.fields.map(({ row, slot }) => {
-      const entry = data.entries[row];
-      if (!entry) return "";
-      const name = slot === -1 ? entry.team_name : entry.members?.[slot] ||
-        (slot === 1 ? entry.name2 : entry.name || entry.name1);
-      return name ? entry.event + "：" + name : "";
-    }).filter(Boolean);
-    if (review.applicant) labels.push("申込者：" + (data.contact_name || data.team_name || ""));
-    const intro = sameForm ? "重複の可能性があります。対象を確認し、問題がなければ「確認済みとして送信」を押してください。"
-      : "前回送信時の次の明細に重複の可能性があります。現在の入力内容を確認し直してください。";
-    showDuplicateEntryMessage(labels.length ? intro + " " + [...new Set(labels)].join("、") : result.error);
+  if (!firstField) {
+    // 前回送信の内容と現在の入力欄が違うときは、位置が同じでも別人の欄と結び付けない。
+    const intro = sameForm ? "重複の可能性があります。入力を見直すか「重複を確認する」へ進んでください。"
+      : "前回送信時の明細に重複の可能性があります。現在の入力内容を確認し直してください。";
+    showDuplicateEntryMessage(issues.length ? intro + "\\n" + issues.map(issue =>
+      issue.label + "：" + issue.reasons.map(reason => reason.label).join("／")).join("\\n") : result.error,
+      !issues.length || issues.some(issue => issue.prior));
     return;
   }
-  for (const field of fields) {
+  issues.forEach((issue, i) => {
+    const field = issue.field;
+    if (!field) return;
     field.classList.add("tt-dup-target");
     for (let el = field.parentElement; el; el = el.parentElement) if (el.tagName === "DETAILS") el.open = true;
     const warning = document.createElement("div");
+    const title = document.createElement("strong");
     warning.className = "tt-dupwarn";
+    warning.id = issue.warningId = "ttDuplicateWarning" + i;
     warning.setAttribute("data-duplicate-review", "");
-    if (field === fields[0]) warning.setAttribute("role", "alert");
-    warning.textContent = message;
-    const link = document.createElement("a");
-    link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
-    link.textContent = "申込番号で確認・修正する";
-    warning.append(document.createElement("br"), link);
+    title.textContent = "未受付：重複の確認が必要です";
+    warning.append(title, document.createTextNode(issue.reasons.map(reason => reason.text).join(" ")));
+    if (issue.prior) warning.append(document.createElement("br"), ttDuplicateStatusLink());
+    field.setAttribute("aria-describedby", [field.getAttribute("aria-describedby"), warning.id].filter(Boolean).join(" "));
     const join = field.dataset.join;
     const parts = join && field.closest(".entry-row")?.querySelectorAll('[data-join="' + join + '"]');
     const last = parts && parts[parts.length - 1] || field;
     last.insertAdjacentElement("afterend", warning);
-  }
-  const first = fields[0];
-  if (TT_WIZ) ttWizShow(first.closest("[data-wz]")?.dataset.wz === "1" ? 1 : 2);
-  first.focus({ preventScroll: true });
-  first.scrollIntoView({ block: "center" });
+  });
+  ttFocusDuplicateField(firstField);
 }
 
 async function ttEntryRequest(data, opId, url, timeoutMs = 25000) {
@@ -3018,7 +3097,8 @@ async function submitForm(e) {
   const opId = pending ? pending.opId : ttOpId(data);
   data.receipt_key = ttLastEntry.receiptKey;
   if (ttDuplicateReview?.opId !== opId) ttClearDuplicateReview();
-  const confirmation = ttDuplicateReview?.token;
+  const duplicateReview = ttDuplicateReview;
+  const confirmation = duplicateReview?.token;
   const platform = SUBMIT_URL.includes("/submit-team-entry");
   btn.disabled = true;
   btn.classList.add("is-sending");
@@ -3034,6 +3114,14 @@ async function submitForm(e) {
         if (pending.retryAt > Date.now()) { ttPendingMessage(response); return false; }
         data.cf_turnstile_token = await ttFreshCaptcha();
         response = null;
+      }
+    }
+    if (needsReview && duplicateReview) {
+      if (!await showConfirmModal(data, duplicateReview)) return false;
+      if (ttDuplicateReview !== duplicateReview || ttEntryBody(gatherFormData()) !== ttEntryBody(data)) {
+        ttClearDuplicateReview();
+        showMessage("入力内容が変わりました。重複の確認をやり直してください。", "err");
+        return false;
       }
     }
     if (needsReview && !confirmation && !TT_WIZ) {
@@ -3217,16 +3305,9 @@ function showMessage(text, type) {
     setTimeout(() => notice?.remove(), 8000);
   }
 }
-function showDuplicateEntryMessage(text) {
+function showDuplicateEntryMessage(text, includeFix = true) {
   showMessage(text, "err");
-  const box = document.querySelector("#messageBox .message");
-  box.setAttribute("role", "alert");
-  const link = document.createElement("a");
-  link.className = "duplicate-action";
-  link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
-  link.textContent = "申込番号で内容を確認・修正する";
-  box.appendChild(document.createElement("br"));
-  box.appendChild(link);
+  if (includeFix) document.querySelector("#messageBox .message").append(document.createElement("br"), ttDuplicateStatusLink());
 }
 
 // 確認/完了の表示に切り替えた時、フォーム先頭へスクロールする。
@@ -4302,7 +4383,7 @@ try {
 // 同じ種目に、同じ名前の選手が既に申込まれていそうなときだけ、その欄に注意を出す。警告だけで送信は止めない(同姓同名の別人がいるため)。
 // サーバーには「種目と名前」を送り、「いる/いない」だけを受け取る。誰の申込か・何人かは分からない。
 var TT_DUP = { cache: {}, timers: {} };
-var TT_DUP_MSG = "同じ名前の選手が、この種目に既に申込されている可能性があります。既に申し込んだ方は申込番号から内容を確認・修正してください。";
+var TT_DUP_MSG = "この大会の同じ種目に、入力した氏名と一致する申込があります。氏名だけでは同じ選手とは判断できません。すでに申し込んだ方は新しく送信せず、控えの申込番号で確認してください。";
 function ttDupEvent(inp) {
   var n = inp.getAttribute("data-join") || inp.name || "";
   var m = /^ev(\\d+)_/.exec(n);
@@ -4315,16 +4396,16 @@ function ttDupWarnEl(inp) {
   var el = anchor.parentNode.querySelector('.tt-dupwarn[data-for="' + key + '"]');
   if (!el) {
     el = document.createElement("div"); el.className = "tt-dupwarn"; el.setAttribute("data-for", key);
-    el.setAttribute("role", "status"); el.hidden = true; el.textContent = TT_DUP_MSG;
-    var link = document.createElement("a");
-    link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID);
-    link.textContent = "申込番号で確認・修正する";
-    el.appendChild(document.createElement("br")); el.appendChild(link);
+    el.setAttribute("role", "status"); el.hidden = true;
+    var title = document.createElement("strong");
+    title.textContent = "同じ種目に同名の申込があります";
+    el.append(title, document.createTextNode(TT_DUP_MSG), document.createElement("br"), ttDuplicateStatusLink());
     anchor.insertAdjacentElement("afterend", el);
   }
   return el;
 }
 function ttDupCheck(inp) {
+  if (!inp.isConnected) return;
   var ev = ttDupEvent(inp), name = ttSugQuery(inp).trim(), el = ttDupWarnEl(inp);
   var compact = name.replace(/[\\s\u3000]+/g, "");
   if (!ev || [...compact].length < 2) { el.hidden = true; return; }
@@ -4347,6 +4428,7 @@ try {
   document.getElementById("entryForm").addEventListener("input", function (e) {
     var inp = e.target;
     if (ttSugKind(inp) !== "player") return;
+    ttDupWarnEl(inp).hidden = true;
     var key = inp.getAttribute("data-join") || inp.name;
     clearTimeout(TT_DUP.timers[key]);
     TT_DUP.timers[key] = setTimeout(function () { ttDupCheck(inp); }, 500);

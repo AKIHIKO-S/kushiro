@@ -133,11 +133,21 @@ test("再開時に明細が変わっていれば元の重複対象を示し、�
   assert.match(result[0], /合成ダブルス：合成 乙/);
   assert.match(result[0], /確認し直して/);
   assert.equal(result[1], null);
-  assert.doesNotMatch(result[2], /確認済みとして送信/);
+  assert.doesNotMatch(result[2], /重複を確認する/);
+});
+
+test("重複の確認画面から修正に戻っても、確認用の応答を使って申込を保存しない", async () => {
+  const f = fixture([]);
+  f.run('ttDuplicateReview = {token:"fixture", opId:ttOpId(gatherFormData()), issues:[]};');
+  f.run('let duplicateShown = false; showConfirmModal = async (_data, review) => { duplicateShown = review.token === "fixture"; return false; };');
+  await f.submit();
+  assert.equal(f.run("duplicateShown"), true);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.button.textContent, "重複を確認する");
 });
 
 test("確認中の通知タイマーで後から表示された申込番号やエラーを消さない", () => {
-  const show = html.slice(html.indexOf("function showMessage(text, type)"), html.indexOf("function showDuplicateEntryMessage(text)"));
+  const show = html.slice(html.indexOf("function showMessage(text, type)"), html.indexOf("function showDuplicateEntryMessage("));
   let child, expire;
   const box = {
     set innerHTML(value) {

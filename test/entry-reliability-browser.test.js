@@ -167,3 +167,104 @@ test("新規申込で所属だけ書いた行を止め、全員を入力した�
   assert.equal(receiptChecks, 1);
   assert.deepEqual(errors, []);
 });
+
+test("ダブルスの重複理由を表示し、確認前の送信を止め、修正・別人としての送信を選べる", browserTest, async t => {
+  const { browser, db, base } = await launch(t);
+  const event = "男子ダブルス";
+  const pair = { event, type: "doubles", name1: "合成 先行者", name2: "合成 同名", team1: "合成先行所属", team2: "合成先行所属" };
+  for (const width of [375, 1440]) {
+    const tour = db.createTournament({ name: "合成 重複警告の検証", date: "2099-08-01" });
+    db.updateEntrySettings(tour.id, { entries_open: true, event_config: [{ name: event, fee: 1000, type: "doubles" }],
+      field_config: { version: 1, fields: { name_split: "hidden", furigana: "optional", player_team: "required" } } });
+    const first = db.createTeamEntry(tour.id, { ...form, team_name: "表示してはいけない合成団体", contact_name: "非表示の合成担当", entries: [pair] });
+    assert.ok(first.ok, first.error);
+
+    const page = await browser.newPage({ viewport: { width, height: 812 }, reducedMotion: "reduce" });
+    const errors = [];
+    let writes = 0;
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("request", req => {
+      const url = new URL(req.url());
+      if (req.method() === "POST" && url.pathname.endsWith("/submit-team-entry") && !url.searchParams.has("review")) writes++;
+    });
+    const ticket = page.waitForResponse(response => response.url().endsWith("/suggest-ticket"));
+    await page.goto(base + "/entry/" + tour.id);
+    await ticket;
+    for (const key of ["team_name", "contact_name", "contact_tel", "contact_email"]) {
+      await page.locator('#entryForm [name="' + key + '"]').fill(form[key]);
+    }
+    const rows = page.locator("#eventsContainer .entry-row");
+    const slot = (row, name) => rows.nth(row).locator('input[name$="_' + name + '"]');
+    await slot(0, "n1").fill("合成 申込者甲");
+    await slot(0, "t1").fill(form.team_name);
+    await slot(0, "t2").fill(form.team_name);
+    await slot(0, "n2").fill("合成 同名");
+    const early = rows.nth(0).locator(".pair-side").nth(1).getByText("同じ種目に同名の申込があります", { exact: true });
+    await early.waitFor();
+    await page.getByRole("button", { name: /ペアを1つ追加/ }).click();
+    await slot(1, "n1").fill("合成　同名");
+    await slot(1, "t1").fill("合成別所属");
+    await slot(1, "n2").fill("合成 申込者乙");
+    await slot(1, "t2").fill("合成別所属");
+
+    await page.locator("#submitBtn").click();
+    const warning = rows.nth(0).locator("[data-duplicate-review]");
+    await warning.waitFor();
+    const text = await warning.innerText();
+    assert.match(text, /未受付：重複の確認が必要です/);
+    assert.match(text, /今回の入力内で/);
+    assert.match(text, /受付済みの申込と、同じ大会・同じ種目で氏名が一致/);
+    assert.equal(await slot(0, "n2").evaluate(el => document.activeElement === el), true);
+    assert.match(await slot(0, "n2").getAttribute("aria-describedby"), /ttDuplicateWarning/);
+    assert.equal(await warning.getByRole("link", { name: /申込番号で確認・修正/ }).getAttribute("target"), "_blank");
+    assert.equal(writes, 0);
+    assert.equal(db.getEntrants(tour.id).length, 1);
+
+    const reviewButton = page.getByRole("button", { name: "重複を確認する" });
+    await reviewButton.click();
+    const summary = page.locator(".tt-dup-summary");
+    await summary.waitFor();
+    assert.match(await summary.innerText(), /男子ダブルス：合成 同名（明細1・選手2）/);
+    assert.match(await summary.innerText(), /明細2・選手1/);
+    assert.doesNotMatch(await summary.innerText(), /非表示|表示してはいけない|合成 先行者/);
+    const confirm = page.getByRole("button", { name: "この内容で送信する", exact: true });
+    const ack = page.getByRole("checkbox", { name: "同じ選手・同じ申込を重ねて送るものではありません" });
+    assert.equal(await confirm.isEnabled(), false);
+    assert.equal(await ack.isChecked(), false);
+    assert.equal(await page.locator("#ttBar").isVisible(), false, "固定バーで警告の末尾を隠さない");
+    assert.equal(writes, 0);
+    const widthPair = await summary.evaluate(el => [el.scrollWidth, el.clientWidth]);
+    assert.ok(widthPair[0] <= widthPair[1] + 1, JSON.stringify(widthPair));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.KTTA_DUPLICATE_SCREENSHOTS) await summary.screenshot({
+      path: path.join(process.env.KTTA_DUPLICATE_SCREENSHOTS, "20261217_重複の理由_" + width + "px.png"),
+    });
+
+    await page.getByRole("button", { name: "該当欄へ戻る" }).click();
+    assert.equal(await slot(0, "n2").evaluate(el => document.activeElement === el), true);
+    assert.equal(await slot(0, "n2").inputValue(), "合成 同名");
+    await rows.nth(1).getByRole("button", { name: "削除" }).click();
+    assert.equal(await page.locator("[data-duplicate-review]").count(), 0);
+    assert.doesNotMatch(await slot(0, "n2").getAttribute("aria-describedby") || "", /ttDuplicateWarning/);
+
+    if (width === 375) {
+      await slot(0, "n2").fill("合成 修正後");
+      await page.locator("#submitBtn").click();
+      await confirm.waitFor();
+      assert.equal(await ack.count(), 0, "重複が解消したら通常の確認");
+    } else {
+      await page.locator("#submitBtn").click();
+      await reviewButton.click();
+      await summary.waitFor();
+      assert.doesNotMatch(await summary.innerText(), /今回の入力内で/);
+      await ack.check();
+      assert.equal(await confirm.isEnabled(), true);
+    }
+    await confirm.click();
+    await page.getByRole("heading", { name: "申込を受け付けました" }).waitFor();
+    assert.equal(writes, 1);
+    assert.equal(db.getEntrants(tour.id).length, 2);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
