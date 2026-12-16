@@ -830,7 +830,7 @@ function rateLimit({ windowMs = 60000, max = 20, message = "リクエストが�
     next();
   };
 }
-const entryLimits = require("./lib/entry-rate-limit").createEntryRateLimit({ clientIp });
+const entryLimits = require("./lib/entry-rate-limit").createEntryRateLimit({ clientIp, deadlineAt: db.entryDeadlineExclusiveMs });
 // 申込番号の照会(閲覧)は送信(entryRateLimit)とは別カウンタにする。共有すると
 // 同一IP/NATからの照会が申込送信の枠を食い潰し合う(相互DoS)。照会はUI再読込分も見込み緩め。
 const applicantLookupRateLimit = rateLimit({ windowMs: 60000, max: 40 });
@@ -1795,10 +1795,10 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
 // 申込番号は /api/auth/applicant/session でHttpOnly Cookieへ一度だけ交換する。
 // URLに能力トークンを置かないため、履歴・プロキシログ・共有リンクからの漏えいを防ぐ。
 app.get("/api/applicant/me", requireSession(["applicant"]), (req, res) => {
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   const r = db.getSubmissionById(req.auth.principal_id);
   if (r.error) return res.status(404).json(r);
-  res.json(r);
+  res.json({ ...r, submission_id: req.auth.principal_id });
 });
 
 app.post("/api/applicant/entrants/:id/replace", requireSession(["applicant"]), async (req, res) => {
@@ -1829,27 +1829,43 @@ app.post("/api/applicant/entrants/:id/cancel", requireSession(["applicant"]), as
 // ── 申込後の修正(申込者・本部共通) ─────────────────────────────
 // 申込者の修正画面用。連絡先は伏せ字で返し、生年月日は返さない(申込番号が漏れた場合の被害を抑える)。
 app.get("/api/applicant/edit-view", requireSession(["applicant"]), (req, res) => {
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   const r = db.getSubmissionEditView(req.auth.principal_id, { admin: false });
   if (r.error) return res.status(404).json(r);
   res.json(r);
 });
 
-app.post("/api/applicant/submission", requireSession(["applicant"]), (req, res) => {
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+function respondToSubmissionEdit(req, res, submissionId, actor, lookupOnly = false) {
+  res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   const b = req.body || {};
-  const r = db.editSubmission(req.auth.principal_id,
-    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason },
-    { actor: "applicant", notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
-  if (r.error) return res.status(400).json({ error: r.error });
-  const notification=r.group ? db.entryChangeMailStatus(r.submission_id,r.group) : null;
-  if (!r.unchanged) {
-    if (notification?.state==="pending") scheduleEntryChangeMail();
-    backupSubmission(r.submission_id,"修正");
+  // 別タブで別の申込番号を開くと本人用のCookieが切り替わる。元の画面から別の申込を変更させない。
+  if (b.request_id !== undefined && b.submission_id !== submissionId) {
+    return res.status(409).json({ edit_state: "rejected", request_id: b.request_id,
+      error: "開いている申込が切り替わりました。元の申込番号を入力し直してから修正してください。" });
   }
+  const r = db.editSubmission(submissionId,
+    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason },
+    { actor, requestId: b.request_id, revision: b.revision, lookupOnly,
+      notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
+  if (r.error) return res.status(r.status || 400).json({ edit_state: "rejected", request_id: b.request_id, error: r.error });
+  if (r.not_found) return res.json({ edit_state: "not_found", request_id: b.request_id });
+  const notification = r.group ? db.entryChangeMailStatus(r.submission_id, r.group) : null;
+  if (!r.unchanged && !r.recovered) {
+    if (notification?.state === "pending") scheduleEntryChangeMail();
+    backupSubmission(r.submission_id, "修正");
+  }
+  const admin = actor === "admin";
   res.json({ ok: true, unchanged: !!r.unchanged, changes: r.changes || [],
-    notification, submission: db.getSubmissionById(req.auth.principal_id),
-    view: db.getSubmissionEditView(req.auth.principal_id, { admin: false }) });
+    edit_state: r.unchanged ? "unchanged" : "saved", request_id: b.request_id, recovered: !!r.recovered, notification,
+    ...(admin ? {} : { submission: { ...db.getSubmissionById(submissionId), submission_id: submissionId } }),
+    view: db.getSubmissionEditView(submissionId, { admin }) });
+}
+
+app.post("/api/applicant/submission", requireSession(["applicant"]), (req, res) => {
+  respondToSubmissionEdit(req, res, req.auth.principal_id, "applicant");
+});
+app.post("/api/applicant/submission/receipt", requireSession(["applicant"]), (req, res) => {
+  respondToSubmissionEdit(req, res, req.auth.principal_id, "applicant", true);
 });
 app.get("/api/applicant/submission/notification/:id",requireSession(["applicant"]),(req,res)=>{
   res.set({"Cache-Control":"no-store","X-Robots-Tag":"noindex, nofollow"});
@@ -1859,23 +1875,17 @@ app.get("/api/applicant/submission/notification/:id",requireSession(["applicant"
 
 // 本部による修正
 app.get("/api/submissions/:sid/edit-view", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const r = db.getSubmissionEditView(req.params.sid, { admin: true });
   if (r.error) return res.status(404).json(r);
   res.json(r);
 });
 
-app.put("/api/submissions/:sid", requireAdmin, async (req, res) => {
-  const b = req.body || {};
-  const r = db.editSubmission(req.params.sid,
-    { contact: b.contact, options: b.options, entries: b.entries, add: b.add, reason: b.reason },
-    { actor: "admin", notifyOffice: mailer.isEnabled() ? "enabled" : "disabled" });
-  if (r.error) return res.status(400).json({ error: r.error });
-  if (!r.unchanged) {
-    if (mailer.isEnabled()) scheduleEntryChangeMail();
-    backupSubmission(r.submission_id, "修正");
-  }
-  res.json({ ok: true, unchanged: !!r.unchanged, changes: r.changes || [],
-    view: db.getSubmissionEditView(req.params.sid, { admin: true }) });
+app.put("/api/submissions/:sid", requireAdmin, (req, res) => {
+  respondToSubmissionEdit(req, res, req.params.sid, "admin");
+});
+app.post("/api/submissions/:sid/receipt", requireAdmin, (req, res) => {
+  respondToSubmissionEdit(req, res, req.params.sid, "admin", true);
 });
 
 // 取消は運営担当でも扱えるが、台帳からの削除・復元はオーナーに限る。
@@ -6101,7 +6111,7 @@ app.get("/api/health", (req, res) => {
   let dbOk = false;
   try { dbOk = db.checkDatabase(); } catch (e) { dbOk = false; }
   res.setHeader("Cache-Control", "no-store");
-  res.json({ ok: dbOk, time: new Date().toISOString() });
+  res.status(dbOk ? 200 : 503).json({ ok: dbOk, time: new Date().toISOString() });
 });
 
 // 端末接続案内(LAN URL + ローカル生成QR)。会場オフラインでも外部QRサービスに依存しない(qrcode 同梱)。

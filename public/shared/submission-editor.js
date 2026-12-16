@@ -574,6 +574,60 @@
     return any ? payload : null;
   }
 
+  function createSaver(url, method, submissionId, revision) {
+    var pending = null;
+    var uncertain = "保存結果を確認できませんでした。入力は残っています。「保存を確認・再試行」を押すと、保存済みか先に確認します。";
+
+    async function send(lookup) {
+      var controller = new AbortController();
+      var timer = setTimeout(function () { controller.abort(); }, 15000);
+      try {
+        var response = await fetch(lookup ? url + "/receipt" : url, {
+          method: lookup ? "POST" : method,
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store", credentials: "same-origin", signal: controller.signal,
+          body: JSON.stringify(pending),
+        });
+        var data = await response.json().catch(function () { return null; });
+        if (data?.request_id !== pending.request_id) return null;
+        if (response.ok && data.ok === true && (data.edit_state === "saved" || data.edit_state === "unchanged")
+          && data.view?.submission?.id === submissionId) return data;
+        if (response.ok && lookup && data.edit_state === "not_found") return { not_found: true };
+        if (response.status >= 400 && response.status < 500 && data.edit_state === "rejected" && data.error) return { error: data.error };
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function complete(result) {
+      if (result?.ok === true || result?.error) {
+        pending = null;
+        return result;
+      }
+      return { error: uncertain };
+    }
+
+    return {
+      get pending() { return pending !== null; },
+      async save(patch) {
+        if (pending) {
+          var beforeRetry = await send(true);
+          if (!beforeRetry?.not_found) return complete(beforeRetry);
+        } else {
+          if (!patch) return { error: "変更された項目がありません。" };
+          if (typeof revision !== "string") return { error: "最新版を読み込めませんでした。申込を開き直してください。" };
+          var hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (n) { return n.toString(16).padStart(2, "0"); }).join("");
+          pending = { ...patch, submission_id: submissionId, revision: revision, request_id: hex };
+        }
+        var result = await send(false);
+        return complete(result || await send(true));
+      },
+    };
+  }
+
   // 両画面に同じ見た目を当てる最小のCSS(各画面の色変数があればそれを使う)
   var CSS = ".se-sec{margin:0 0 18px}.se-sec h4{font-size:14px;font-weight:800;margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line,#e4dccb)}" +
     ".se-fld{margin:0 0 10px}.se-fld label{display:block;font-size:12.5px;font-weight:700;color:var(--ink-2,#6c6153);margin-bottom:4px}" +
@@ -594,5 +648,6 @@
     doc.head.appendChild(st);
   }
 
-  root.KTTASubEditor = { render: render, collect: collect, wirePlayerSuggestions: wirePlayerSuggestions, injectCss: injectCss, yen: yen, esc: esc };
+  root.KTTASubEditor = { render: render, collect: collect, createSaver: createSaver,
+    wirePlayerSuggestions: wirePlayerSuggestions, injectCss: injectCss, yen: yen, esc: esc };
 })(typeof window !== "undefined" ? window : this);

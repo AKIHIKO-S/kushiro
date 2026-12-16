@@ -92,6 +92,16 @@ test("残り秒を切り上げて正確に返し、拒否では待ち時間を�
   assert.equal(f.call("submit", request()).passed, true);
 });
 
+test("締切前に制限が解除されない場合も、受付結果の照会は可能", () => {
+  const f = fixture(options => createEntryRateLimit({ ...options, deadlineAt: () => 130_000 }));
+  for (let n = 1; n <= 120; n++) assert.equal(f.call("submit", request(n)).passed, true);
+  const waiting = f.call("submit", request(121));
+  assert.equal(waiting.status, 429);
+  assert.equal(waiting.body.retry_after_seconds, 60);
+  assert.equal(waiting.body.retry_past_deadline, true);
+  assert.equal(f.call("receipt", request(1, "receipt")).passed, true);
+});
+
 test("時間差のある連打でも最古の有効ヒットが消える秒を返す", () => {
   const f = fixture();
   f.call("submit", request());

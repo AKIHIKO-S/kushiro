@@ -1799,11 +1799,38 @@ function ttRowIsUsed(row) {
 }
 // そのメンバー欄に何か書かれているか(氏名でも、ふりがな等の付随項目でも)。
 function ttMemberIsUsed(block) {
-  var hit = false;
-  block.querySelectorAll("input, select, textarea").forEach(function (el) {
-    if (el.type === "checkbox" ? el.checked : String(el.value || "").trim()) hit = true;
+  return [...block.querySelectorAll("input, select, textarea")].some(function (el) {
+    if (el.disabled || el.type === "hidden") return false;
+    if (el.type === "checkbox" || el.type === "radio") return el.checked && !el.defaultChecked;
+    return String(el.value || "").trim() !== "";
   });
-  return hit;
+}
+// 氏名のない行を集計から外す前に、所属やふりがなを記入済みの欄がないか確認する。
+function ttValidateEntryNames() {
+  const missing = (block, name) => !name?.value.trim() && ttMemberIsUsed(block) ? name : null;
+  for (const row of document.querySelectorAll("#eventsContainer .entry-row")) {
+    let field = null;
+    const members = [...row.querySelectorAll(".member-block[data-mi]")];
+    const sides = [...row.querySelectorAll(".pair-side")];
+    if (members.length) {
+      field = members.map(block => missing(block, block.querySelector('input[name$="_m' + block.dataset.mi + '"]'))).find(Boolean);
+      if (!field && !ttRowIsUsed(row)) field = missing(row, row.querySelector('input[name$="_name"]'));
+    } else if (sides.length === 2) {
+      const first = sides[0].querySelector('input[name$="_n1"]'), second = sides[1].querySelector('input[name$="_n2"]');
+      field = (!first?.value.trim() && ttMemberIsUsed(sides[1]) ? first : missing(sides[0], first)) || missing(sides[1], second);
+    } else {
+      field = missing(row, row.querySelector('input[name$="_name"]'));
+    }
+    if (!field) continue;
+    const input = field.type === "hidden" ? [...row.querySelectorAll("[data-join]")].find(el => el.dataset.join === field.name) : field;
+    showMessage("氏名のない入力欄があります。出場する選手の氏名を入力するか、不要な行の入力を消してください。", "err");
+    const details = row.closest("details");
+    if (details) details.open = true;
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center" });
+    return false;
+  }
+  return true;
 }
 function ttSyncRowRequired() {
   document.querySelectorAll(".entry-row").forEach(function (row) {
@@ -2752,7 +2779,13 @@ function ttSetEntryRetry(lookup) {
   const header = Number(lookup.resp.headers.get("Retry-After"));
   const body = Number(lookup.result?.retry_after_seconds);
   const seconds = Number.isFinite(header) && header > 0 ? header : Number.isFinite(body) && body > 0 ? body : 60;
-  ttPendingEntry.retryAt = Math.max(ttPendingEntry.retryAt || 0, Date.now() + Math.max(1, Math.ceil(seconds)) * 1000);
+  if (lookup.result?.retry_past_deadline === true) {
+    // 送信枠が空く頃には締切後でも、保存済みかを確認する通信は続けられる。
+    ttPendingEntry.retryPastDeadline = true;
+    ttPendingEntry.retryAt = 0;
+  } else {
+    ttPendingEntry.retryAt = Math.max(ttPendingEntry.retryAt || 0, Date.now() + Math.max(1, Math.ceil(seconds)) * 1000);
+  }
   ttPendingEntry.notFound = false;
   ttSavePending();
 }
@@ -2820,6 +2853,7 @@ let ttDuplicateReview = null;
 
 function ttSubmitLabel() {
   if (ttPendingEntry?.terminal) return "申込番号で確認";
+  if (ttPendingEntry?.retryPastDeadline) return "受付結果を確認する";
   if (ttPendingEntry && !ttPendingEntry.reviewOnly) return ttPendingEntry.notFound ? "同じ内容で再送する" : "受付結果を確認する";
   return ttDuplicateReview ? "確認済みとして送信" : TT_ONE ? "入力内容を確認" : TT_WIZ ? "この内容で送信する" : "申込内容を送信";
 }
@@ -2918,7 +2952,7 @@ async function ttCheckReceipt(data, opId, retries = 1) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
     try {
       last = await ttEntryRequest(data, opId, url, 8000);
-      if (last.resp.ok && last.result?.receipt_state === "accepted") return last;
+      if (last.resp.ok && ttHasReceiptProof(last.result, data.entries.length)) return last;
       if (last.resp.status === 429) return last;
       if ([403, 409, 410].includes(last.resp.status)) return last;
     } catch (_) { last = null; }
@@ -2942,7 +2976,11 @@ function ttPendingMessage(lookup) {
     ttPendingSummary(ttPendingEntry.data);
   }
   if (ttPendingEntry) ttPendingEntry.notFound = lookup?.resp.ok && lookup.result?.receipt_state === "not_found";
-  const text = lookup?.resp.status === 429
+  const pastDeadline = ttPendingEntry?.retryPastDeadline;
+  const text = pastDeadline && !ttPendingEntry.terminal
+    ? (ttPendingEntry.notFound ? "保存済みの申込は確認できませんでした。" : "再送できる時刻が申込締切を過ぎるため、再送は行いません。")
+      + "入力は残っています。控えメールをご確認いただき、確認できない場合は大会事務局へご連絡ください。"
+    : lookup?.resp.status === 429
     ? "操作が続いているため、少しお待ちください。受付結果はまだ確定できません。入力内容は保持しています。"
     : lookup?.result?.error || (ttPendingEntry?.notFound
     ? "受付はまだ確認できません。同じ内容で再送できます。入力内容は保持しています。"
@@ -2950,7 +2988,8 @@ function ttPendingMessage(lookup) {
   ttSavePending();
   showMessage(text
     + (ttPendingEntry?.storageUnavailable ? " このブラウザーでは再読込後の入力復元ができないため、この画面を閉じないでください。" : ""), "err");
-  if (ttPendingEntry?.terminal) {
+  if (pastDeadline) ttPendingSummary(ttPendingEntry.data);
+  if (ttPendingEntry?.terminal || pastDeadline) {
     const link = document.createElement("a"); link.className = "ticket-link";
     link.href = "/entry/status?tournament=" + encodeURIComponent(TOURNAMENT_ID); link.target = "_blank"; link.rel = "noopener";
     link.textContent = "控えメールの申込番号で確認・修正する";
@@ -2968,7 +3007,8 @@ async function submitForm(e) {
   if (TT_WIZ && !ttWizValidateAll()) return false;
   const targets = [];
   const pending = ttPendingEntry;
-  const needsReview = !pending || pending.reviewOnly;
+  if (!pending && !ttValidateEntryNames()) return false;
+  const needsReview = !pending || (pending.reviewOnly && !pending.retryPastDeadline);
   const data = pending ? { ...pending.data } : gatherFormData(targets);
   if (data.entries.length === 0) {
     showMessage("少なくとも 1 種目に 1名以上の参加者を登録してください。", "err");
@@ -2989,8 +3029,8 @@ async function submitForm(e) {
     if (pending && !needsReview && platform) {
       showMessage("送信後の受付結果を確認しています。入力内容は残っています。", "ok");
       response = await ttCheckReceipt(data, opId);
-      if (response?.result?.receipt_state !== "accepted") {
-        if (e.receiptOnly || !response?.resp.ok || response.result?.receipt_state !== "not_found") { ttPendingMessage(response); return false; }
+      if (!response?.resp.ok || !ttHasReceiptProof(response.result, data.entries.length)) {
+        if (e.receiptOnly || pending.retryPastDeadline || !response?.resp.ok || response.result?.receipt_state !== "not_found") { ttPendingMessage(response); return false; }
         if (pending.retryAt > Date.now()) { ttPendingMessage(response); return false; }
         data.cf_turnstile_token = await ttFreshCaptcha();
         response = null;
@@ -3040,16 +3080,16 @@ async function submitForm(e) {
       catch (err) {
         if (!platform) throw err;
       }
-      if (platform && response?.resp.status === 429) { ttPendingMessage(response); return false; }
+      if (platform && [429, 409, 410].includes(response?.resp.status)) { ttPendingMessage(response); return false; }
       if (platform && (!response || response.resp.status >= 500 || !response.result || response.result.captcha ||
-          (response.resp.ok && !ttHasReceiptProof(response.result)))) {
+          (response.resp.ok && !ttHasReceiptProof(response.result, data.entries.length)))) {
         showMessage("送信後の受付結果を確認しています。入力内容は残っています。", "ok");
         response = await ttCheckReceipt(data, opId, 3);
-        if (response?.result?.receipt_state !== "accepted") { ttPendingMessage(response); return false; }
+        if (!response?.resp.ok || !ttHasReceiptProof(response.result, data.entries.length)) { ttPendingMessage(response); return false; }
       }
     }
     const { resp, result } = response;
-    if (resp.ok && result?.ok === true && (!platform || ttHasReceiptProof(result))) {
+    if (resp.ok && result?.ok === true && (!platform || ttHasReceiptProof(result, data.entries.length))) {
       if (platform && result.receipt_state === "accepted" && result.applicant_token && !result.already_registered) {
         ttEntryMetrics?.complete();
       }
@@ -3162,8 +3202,11 @@ async function submitForm(e) {
   return false;
 }
 
-function ttHasReceiptProof(result) {
-  return result?.ok === true && ((result.receipt_state === "accepted" && !!result.applicant_token) || result.already_registered === true);
+function ttHasReceiptProof(result, count) {
+  return result?.ok === true && result.receipt_state === "accepted" && !!result.applicant_token && !!result.submission_id
+    && count > 0 && result.entry_count === count && result.created_entries?.length === count
+    && Array.isArray(result.entrant_ids) && result.entrant_ids.length === count
+    && new Set(result.entrant_ids).size === count;
 }
 function showMessage(text, type) {
   const box = document.getElementById("messageBox");
@@ -4375,6 +4418,9 @@ function buildEntryUnavailableHTML(tournamentId, nonce) {
     }
     if (!(pending.expires > Date.now())) { expire(); return; }
     expiry = setTimeout(expire, pending.expires - Date.now());
+    if (pending.retryPastDeadline) {
+      outcome.textContent = "再送できる時刻が申込締切を過ぎています。控えメールを確認し、必要に応じ大会事務局へご連絡ください。";
+    }
     if (pending.reviewOnly) return;
     function applyWait() {
       if (!pending) return;
@@ -4404,7 +4450,8 @@ function buildEntryUnavailableHTML(tournamentId, nonce) {
         });
         const result = await response.json().catch(() => null);
         if (!pending) return;
-        if (response.ok && result?.receipt_state === "accepted" && result.applicant_token) {
+        if (response.ok && result?.ok === true && result.receipt_state === "accepted" && result.applicant_token
+          && result.entry_count === pending.data.entries?.length && result.created_entries?.length === result.entry_count) {
           document.getElementById("unavailable").hidden = true;
           outcome.textContent = "申込は受け付け済みです。申込番号を控えてください。";
           receipt.textContent = "申込番号：" + result.applicant_token;
@@ -4744,7 +4791,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
         <li>同じ選手を同じ種目に重ねて申し込むことはできません。</li>
         <li>「保存する」を押すと事務局へ送信されます。</li></ul></section>
       <div id="editBody"></div>
-      <div class="merr" id="editErr"></div>
+      <div class="merr" id="editErr" role="status"></div>
       <div class="mfoot">
         <button type="button" class="btn ghost" id="editCancel">やめる</button>
         <button type="button" class="btn" id="editSave">保存する</button>
@@ -4757,7 +4804,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
   </div>
 </div>
 
-<script src="/shared/submission-editor.js?v=20261209b"></script>
+<script src="/shared/submission-editor.js?v=20261216-receipt"></script>
 <script>
 ${renderParticipantFees.toString()}
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -4986,6 +5033,7 @@ ${renderParticipantFees.toString()}
   }
 
   // ── 申込全体の修正(連絡先・種目・選手・オプション) ──────────────
+  var editSaver=null;
   function showOfficeNotice(el,job,tries){
     if(!el.isConnected)return;
     var office=job.office_state||job.state, applicant=job.applicant_state||job.state;
@@ -5003,9 +5051,14 @@ ${renderParticipantFees.toString()}
   }
   function openFullEdit(){
     var err=document.getElementById("editErr"); err.textContent="";
+    var target=LAST?.submission_id;
     fetch("/api/applicant/edit-view").then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
       .then(function(x){
-        if(!x.ok||x.j.error){ setMsg(esc(x.j.error||"修正画面を開けませんでした。")); return; }
+        if(!x.ok||!x.j?.ok||!x.j.submission?.id){ setMsg(esc(x.j?.error||"修正画面を開けませんでした。")); return; }
+        if(target&&target!==x.j.submission.id){setMsg("開いている申込が切り替わりました。元の申込番号を入力し直してください。");return;}
+        editSaver=window.KTTASubEditor.createSaver("/api/applicant/submission","POST",x.j.submission.id,x.j.revision);
+        document.getElementById("editBody").inert=false;
+        document.getElementById("editSave").textContent="保存する";
         window.KTTASubEditor.injectCss();
         window.KTTASubEditor.render(document.getElementById("editBody"), x.j, { admin:false,
           searchPlayers: LAST && LAST.player_suggestions ? applicantPlayerSearch(x.j.tournament.id) : null,
@@ -5018,29 +5071,37 @@ ${renderParticipantFees.toString()}
       })
       .catch(function(){ setMsg("通信エラーが発生しました。時間をおいて再度お試しください。"); });
   }
-  function closeFullEdit(){ show("editPane",false); show("result",true); }
-  function saveFullEdit(){
+  function closeFullEdit(){
+    if(document.getElementById("editSave").disabled)return;
+    if(editSaver?.pending&&!window.confirm("保存結果はまだ確認できません。入力を残すには画面を閉じず、保存結果を確認してください。閉じますか？"))return;
+    editSaver=null;
+    show("editPane",false);
+    show("result",true);
+  }
+  async function saveFullEdit(){
     var btn=document.getElementById("editSave"), err=document.getElementById("editErr");
-    var body=window.KTTASubEditor.collect(document.getElementById("editBody"));
-    if(!body){ err.textContent="変更された項目がありません。"; return; }
-    btn.disabled=true; btn.textContent="保存中…"; err.textContent="";
-    fetch("/api/applicant/submission",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
-      .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
-      .then(function(x){
-        btn.disabled=false; btn.textContent="保存する";
-        if(!x.ok||x.j.error){ err.textContent=x.j.error||"保存できませんでした"; return; }
-        var lines=(x.j.changes||[]).map(function(c){return "<li>"+esc((c.event?c.event+"：":"")+c.summary)+"</li>";}).join("");
-        if(x.j.submission)render(x.j.submission);
-        else show("result",true);
-          closeFullEdit();
-          document.getElementById("msg").innerHTML='<div class="card"><div class="msg" style="background:var(--ok-bg);color:var(--ok)">'+
-            (x.j.unchanged?'保存済みの内容と同じです。':'修正を保存しました。')+
-            '<div id="officeNotice" role="status"></div>'+
-            (lines?'<ul style="margin:8px 0 0;padding-left:1.2em;text-align:left">'+lines+'</ul>':'')+'</div></div>';
-          if(x.j.notification)showOfficeNotice(document.getElementById("officeNotice"),x.j.notification,0);
-          window.scrollTo(0,0);
-      })
-      .catch(function(){ btn.disabled=false; btn.textContent="保存する"; err.textContent="保存結果を確認できませんでした。申込内容を開き直し、保存済みか確認してください。"; });
+    if(btn.disabled||!editSaver)return;
+    var form=document.getElementById("editBody");
+    var body=editSaver.pending?null:window.KTTASubEditor.collect(form);
+    btn.disabled=true; form.inert=true;
+    err.textContent=editSaver.pending?"保存結果を確認しています…":"保存を確認しています…";
+    var result;
+    try { result=await editSaver.save(body); }
+    finally {
+      form.inert=editSaver.pending;
+      btn.disabled=false;
+      btn.textContent=editSaver.pending?"保存を確認・再試行":"保存する";
+    }
+    if(result.ok!==true){ err.textContent=result.error; btn.focus({preventScroll:true}); return; }
+    var lines=(result.changes||[]).map(function(c){return "<li>"+esc((c.event?c.event+"：":"")+c.summary)+"</li>";}).join("");
+    if(result.submission)render(result.submission);
+    closeFullEdit();
+    document.getElementById("msg").innerHTML='<div class="card"><div class="msg" role="status" style="background:var(--ok-bg);color:var(--ok)">'+
+      (result.unchanged?'保存済みの内容と同じです。':'修正を保存しました。')+
+      '<div id="officeNotice"></div>'+
+      (lines?'<ul style="margin:8px 0 0;padding-left:1.2em;text-align:left">'+lines+'</ul>':'')+'</div></div>';
+    if(result.notification)showOfficeNotice(document.getElementById("officeNotice"),result.notification,0);
+    window.scrollTo(0,0);
   }
   document.getElementById("editOpen").addEventListener("click",openFullEdit);
   document.getElementById("editCancel").addEventListener("click",closeFullEdit);

@@ -1971,9 +1971,12 @@ Object.assign(A, {
 
  // 1件の申込を本部が修正する(締切後も可。組合せ作成後の選手入替は「表を編集」側)。
  async openSubmissionEdit(t, sid, onDone) {
-   const v = await api.get(`/api/submissions/${sid}/edit-view`);
-   if (!v || v.error) return toast((v && v.error) || "申込を読み込めませんでした", "err");
+   const url = `/api/submissions/${encodeURIComponent(sid)}`;
+   let v;
+   try { v = await api.get(url + "/edit-view"); } catch (_) {}
+   if (!v?.ok || v.submission?.id !== sid) return toast(v?.error || "申込を読み込めませんでした", "err");
    window.KTTASubEditor.injectCss();
+   const saver = window.KTTASubEditor.createSaver(url, "PUT", sid, v.revision);
    const box = h("div", {});
    const info = h("div", { className: "text-sm", style: { marginBottom: "12px", lineHeight: "1.7" } },
      `受付 ${v.submission.created_at || ""}`, v.submission.updated_at ? `・最終修正 ${v.submission.updated_at}` : "",
@@ -1984,20 +1987,36 @@ Object.assign(A, {
    if (history) box.append(history);
    box.append(form);
    window.KTTASubEditor.render(form, v, { admin: true });
+   const feedback = h("p", { className: "text-sm", role: "status", "aria-live": "polite" });
+   box.append(feedback);
    let m = null;
-   const save = h("button", { className: "btn", onClick: async () => {
-     const payload = window.KTTASubEditor.collect(form);
-     if (!payload) return toast("変更された項目がありません", "err");
+   const save = h("button", { className: "btn", type: "button", onClick: async () => {
+     if (save.disabled) return;
+     const payload = saver.pending ? null : window.KTTASubEditor.collect(form);
      save.disabled = true;
-     const x = await api.put(`/api/submissions/${sid}`, payload);
-     save.disabled = false;
-     if (x.error) return toast(x.error, "err");
-     toast("修正を保存しました", "ok");
+     form.inert = true;
+     feedback.textContent = saver.pending ? "保存結果を確認しています…" : "保存を確認しています…";
+     let x;
+     try { x = await saver.save(payload); }
+     finally {
+       form.inert = saver.pending;
+       save.textContent = saver.pending ? "保存を確認・再試行" : "保存する";
+       save.disabled = false;
+     }
+     if (x.ok !== true) {
+       feedback.textContent = x.error;
+       save.focus({ preventScroll: true });
+       return;
+     }
+     toast(x.unchanged ? "保存済みの内容と同じです" : "修正を保存しました", "ok");
      m.remove();
-     if (onDone) onDone();
+     if (onDone) Promise.resolve().then(onDone).catch(() => toast("保存しましたが、一覧を読み直せませんでした", "err"));
    } }, "保存する");
+   const canDismiss = () => !save.disabled
+     && (!saver.pending || window.confirm("保存結果はまだ確認できません。入力を残すには画面を閉じず、保存結果を確認してください。閉じますか？"));
    m = openModal(`申込の修正 — ${v.submission.team_name || ""}`, box,
-     h("div", { className: "flex gap-2" }, h("button", { className: "btn btn-ghost", onClick: () => m.remove() }, "やめる"), save), { size: "lg" });
+     h("div", { className: "flex gap-2" }, h("button", { className: "btn btn-ghost", type: "button", onClick: () => { if (canDismiss()) m.remove(); } }, "やめる"), save),
+     { size: "lg", trapFocus: true, canDismiss });
  },
 
  async openEntryFormGenerator(t) {

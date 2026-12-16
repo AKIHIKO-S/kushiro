@@ -40,7 +40,7 @@ function fixture(responses) {
       if (answer.disabled) delete result.custom_answer;
       return result;
     },
-    ttFormSync() {}, recalcTotal() {},
+    ttFormSync() {}, recalcTotal() {}, ttValidateEntryNames: () => true,
     showConfirmModal: async () => true,
     showMessage(text) { messages.push(text); elements.delete("ttRetryWait"); },
     fetch: async (url, init) => {
@@ -100,10 +100,27 @@ test("プロキシのHTML 429でも受付照合を始めずRetry-Afterと入力�
 
 test("本人用キーで見た確定情報がなければ新規の受付成功と判定しない", () => {
   const f = fixture([]);
-  assert.equal(f.run('ttHasReceiptProof({ok:true, applicant_token:"test"})'), false);
-  assert.equal(f.run('ttHasReceiptProof({ok:true, replayed:true})'), false);
-  assert.equal(f.run('ttHasReceiptProof({ok:true, receipt_state:"accepted", applicant_token:"test"})'), true);
-  assert.equal(f.run('ttHasReceiptProof({ok:true, already_registered:true})'), true);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, applicant_token:"test"}, 1)'), false);
+  assert.equal(f.run('ttHasReceiptProof({ok:true, replayed:true, already_registered:true}, 1)'), false);
+  f.run('let proof = {ok:true, receipt_state:"accepted", applicant_token:"test", submission_id:"s", entry_count:1, created_entries:[{}], entrant_ids:["1"]}');
+  assert.equal(f.run('ttHasReceiptProof(proof, 1)'), true);
+  assert.equal(f.run('ttHasReceiptProof(proof, 2)'), false);
+});
+
+test("待っている間に締め切られる場合は入力を残し、再送せずに照会だけできる", async () => {
+  const f = fixture([response(200, { review_ok: true }),
+    response(429, { retry_past_deadline: true, retry_after_seconds: 60 }, 60),
+    response(200, { receipt_state: "not_found" })]);
+  f.run("ttPendingSummary = () => {}");
+  await f.submit();
+  assert.match(f.messages.at(-1), /申込締切を過ぎる/);
+  assert.equal(f.button.disabled, false);
+  assert.equal(f.button.textContent, "受付結果を確認する");
+  await f.submit();
+  assert.equal(f.calls.length, 3);
+  assert.match(f.calls.at(-1).url, /review=receipt/);
+  assert.match(f.messages.at(-1), /保存済みの申込は確認できません/);
+  assert.equal(f.run("ttPendingEntry.data.custom_answer"), f.answer.value);
 });
 
 test("再開時に明細が変わっていれば元の重複対象を示し、現在の別選手欄に紐づけない", () => {

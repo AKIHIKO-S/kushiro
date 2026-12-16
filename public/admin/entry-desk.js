@@ -194,15 +194,7 @@
       S.main.append(failBox(d && d.error ? d.error : "大会を読み込めませんでした。ログインし直すと直ることがあります。", showList));
       return;
     }
-    const meta = (t) => {
-      const day = t.date ? jpDate(t.date, true) : "日付未定";
-      if (t.state === "open") {
-        const l = leftLabel(t.days_left);
-        return [day + "・締切 ", l ? h("b", {}, l) : (t.deadline ? jpDate(t.deadline) : "未設定")];
-      }
-      if (t.state === "before") return [day + "・受付はまだ始めていません"];
-      return [day + "・受付を終えました"];
-    };
+    const labels = { open: "受付中", before: "受付前", closed: "受付終了" };
     // 大会の一覧: 名前で探す・状態で絞る・並べ替え(既定は受付中→受付前→終了の順)
     const LSORTS = [["", "標準（受付中を優先）"], ["date_desc", "大会日が新しい順"], ["date_asc", "大会日が古い順"], ["deadline", "締切が近い順"],
       ["name", "大会名の順"], ["entries", "出場が多い順"]];
@@ -224,8 +216,16 @@
       const recent = items.filter(t => !old.includes(t));
       const row = t => h("a", { class: "ed-tl__row", href: (isFull() ? "#t/" : "#desk/") + encodeURIComponent(t.id) },
           h("span", { class: "ed-tl__name" }, t.name || "(名前なし)"),
-          h("span", { class: "ed-tl__meta" }, meta(t)),
-          h("span", { class: "ed-tl__count" }, h("b", { class: "ed-num" }, t.entries), "出場確定・" + t.teams + "団体"));
+          h("span", { class: "ed-tl__meta" },
+            t.date ? h("time", { datetime: t.date }, jpDate(t.date, true)) : h("span", {}, "日付未定"),
+            h("span", { class: "ed-state ed-state--" + t.state }, labels[t.state]),
+            t.state !== "closed" && (t.deadline || t.state === "open")
+              ? h("span", { class: "ed-tl__deadline" },
+                t.deadline ? ["締切 ", h("time", { datetime: t.deadline }, jpDate(t.deadline, true))] : "締切未設定",
+                t.state === "open" && leftLabel(t.days_left) ? h("b", {}, leftLabel(t.days_left)) : null)
+              : null),
+          h("span", { class: "ed-tl__count" }, "出場確定 ", h("b", { class: "ed-num" }, t.entries), "枠",
+            h("span", {}, t.teams + "団体")));
       const years = [...new Set(old.map(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0)))].sort((a,b)=>b-a);
       listBox.append(items.length
         ? h("div", { class: "ed-tl" }, recent.map(row), years.map(y => h("details", { class: "ed-archive ed-fold", open: !!q }, h("summary", {}, y + "年度の大会（" + old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).length + "件）"), old.filter(t => Number(t.date.slice(0,4)) - (Number(t.date.slice(5,7)) < 4 ? 1 : 0) === y).map(row))))
@@ -815,19 +815,19 @@
       const ids = liveOf(r).map(p => p.entrant_id);
       let res = null;
       try { res = await api().put("/api/submissions/" + r.submission_id, { entries: ids.map(id => ({ entrant_id: id, cancel: true })), reason: "運営がまとめて取り消し" }); } catch (_) {}
-      if (res && !res.error) done.push({ sid: r.submission_id, ids });
+      if (res?.ok === true) done.push({ sid: r.submission_id, ids });
     }
     S.sel.clear();
     closeDrawer(true);
     await reload();
-    if (done.length < rs.length) toast((rs.length - done.length) + "件は取り消せませんでした", "err");
+    if (done.length < rs.length) toast((rs.length - done.length) + "件は取消結果を確認できませんでした。一覧で確認してください", "err");
     if (!done.length) return;
     undoToast(done.length + "件の申込を取り消しました", async () => {
       let bad = 0;
       for (const d of done) {
         let r2 = null;
         try { r2 = await api().put("/api/submissions/" + d.sid, { entries: d.ids.map(id => ({ entrant_id: id, restore: true })), reason: "取り消しを元に戻した" }); } catch (_) {}
-        if (!r2 || r2.error) bad++;
+        if (r2?.ok !== true) bad++;
       }
       if (bad) { toast(bad + "件は戻せませんでした", "err"); return false; }
       reload();
@@ -1141,7 +1141,7 @@
       const url = "/api/submissions/" + r.submission_id + "/mail-resend";
       let res = null;
       try { res = await api().post(url, { recipient: i.recipient, notice_id:i.notice_id }); } catch (_) {}
-      if (!res || res.error) { btn.disabled = false; toast((res && res.error) || "送れませんでした", "err"); return false; }
+      if (res?.ok !== true) { btn.disabled = false; toast(res?.error || "再送の予約を確認できませんでした", "err"); return false; }
       toast("メールの再送を予約しました", "ok");
       closeSheet();
       reload();
@@ -1154,13 +1154,13 @@
     const ids = live.map(p => p.entrant_id);
     let res = null;
     try { res = await api().put("/api/submissions/" + r.submission_id, { entries: ids.map(id => ({ entrant_id: id, cancel: true })), reason: "運営が取り消し" }); } catch (_) {}
-    if (!res || res.error) return toast((res && res.error) || "取り消せませんでした", "err");
+    if (res?.ok !== true) return toast(res?.error || "取消結果を確認できませんでした。一覧で確認してください", "err");
     closeDrawer(true);
     await reload();
     undoToast(name + " の申込を取り消しました", async () => {
       let r2 = null;
       try { r2 = await api().put("/api/submissions/" + r.submission_id, { entries: ids.map(id => ({ entrant_id: id, restore: true })), reason: "取り消しを元に戻した" }); } catch (_) {}
-      if (!r2 || r2.error) { toast((r2 && r2.error) || "戻せませんでした", "err"); return false; }
+      if (r2?.ok !== true) { toast(r2?.error || "取消の復元結果を確認できませんでした", "err"); return false; }
       reload();
     });
   }

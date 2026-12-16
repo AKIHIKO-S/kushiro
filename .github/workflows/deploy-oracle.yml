@@ -90,19 +90,21 @@ jobs:
             cd /opt/ktta
 
             # この実行でテストを通過した main のコミットを配備する。
-            # ※ --depth 1 は既存フルクローンを遡及的に shallow 化し、ロールバック(reset --hard <旧SHA>)を
-            #   壊すため使わない。完全履歴を保つ。
+            # ロールバックに必要な履歴を保つため --depth 1 は使わない。
             sudo -u ktta git -C /opt/ktta fetch origin main
             if [ "$DEPLOY_SHA" != "$(sudo -u ktta git -C /opt/ktta rev-parse origin/main)" ]; then
               echo "main が更新されたため、この実行では本番を更新しません。"
               exit 0
             fi
-            # ロールバック用に「直前(=現在稼働)のSHA」を退避してから更新する。
-            sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
-            sudo -u ktta git -C /opt/ktta reset --hard "$DEPLOY_SHA"
-
-            # 復元可能な大会DBの控えを作れなければ、依存更新と再起動には進まない。
+            # 控えが作れなければ、ソースや稼働中のサービスに手を付けない。
             sudo -u ktta bash /opt/ktta/deploy/backup.sh
+            # 現地の管理変更があれば止める。強制的に上書きしない。
+            if [ -n "$(sudo -u ktta git -C /opt/ktta status --porcelain --untracked-files=no)" ]; then
+              echo "本番に未保存の変更があるため、配備を中止しました。"
+              exit 1
+            fi
+            sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
+            sudo -u ktta git -C /opt/ktta switch --detach "$DEPLOY_SHA"
 
             # 依存更新
             sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
@@ -110,14 +112,12 @@ jobs:
             # サービス再起動
             sudo /bin/systemctl restart ktta
 
-            # ヘルスチェック (5秒待機 → 確認)
-            sleep 5
-            curl -fs http://127.0.0.1:3000/api/health > /tmp/health.json
-            cat /tmp/health.json
+            # HTTPだけでなくDBの確認結果を検査し、起動まで上限付きで待つ。
+            sudo -u ktta node /opt/ktta/deploy/wait-for-health.js 3000
             # 専用DBの観戦トライアルが設置済みなら、同じコードへ更新する。本番モードは変えない。
             if sudo systemctl is-active --quiet ktta-spectator-trial; then
               sudo systemctl restart ktta-spectator-trial
-              curl --retry 30 --retry-connrefused --retry-delay 1 --max-time 10 -fsS http://127.0.0.1:3101/api/health
+              sudo -u ktta node /opt/ktta/deploy/wait-for-health.js 3101
             fi
             # 番号は全ヘルスチェックが通過してから確定する。単独の再起動では変更しない。
             sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
@@ -129,5 +129,6 @@ jobs:
         if: failure()
         run: |
           echo "::error::Oracle Cloud デプロイ失敗"
-          echo "ロールバック: SSH接続して 'sudo -u ktta git -C /opt/ktta reset --hard \$(cat /opt/ktta/.last_good_sha) && sudo systemctl restart ktta'"
+          echo "起動に失敗した場合は、現在の稼働状況と直前の版を確認してからソースだけを戻します。DBは自動で巻き戻しません。"
+          echo "確認後の操作: 'sudo -u ktta git -C /opt/ktta switch --detach \$(cat /opt/ktta/.last_good_sha) && sudo systemctl restart ktta'"
           echo "(.last_good_sha = 今回更新前=直前に稼働していたコミット。HEAD~1 は shallow 環境で失敗するため使わない)"

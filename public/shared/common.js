@@ -795,6 +795,7 @@
     const bg = h("div", { className: "modal-bg" });
     const previousFocus = document.activeElement;
     const dismiss = () => {
+      if (opts.canDismiss && !opts.canDismiss()) return;
       bg.remove();
       if (opts.trapFocus && previousFocus?.isConnected) previousFocus.focus();
     };
@@ -824,7 +825,7 @@
       if (e.key === "Escape") { e.preventDefault(); dismiss(); return; }
       if (e.key !== "Tab") return;
       const controls = Array.from(box.querySelectorAll("a[href], button, input, select, textarea, summary"))
-        .filter(el => !el.disabled && el.getClientRects().length > 0);
+        .filter(el => !el.disabled && !el.closest("[inert]") && el.getClientRects().length > 0);
       const index = controls.indexOf(document.activeElement);
       if (controls.length && (index < 0 || e.shiftKey && index === 0 || !e.shiftKey && index === controls.length - 1)) {
         e.preventDefault();

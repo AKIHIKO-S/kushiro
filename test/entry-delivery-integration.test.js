@@ -356,3 +356,32 @@ test("シート429はretry_atまで再配送せず、期限後に同じdeliveryI
   const calls = sheetCalls.filter(c => c.deliveryId === done.delivery_id);
   assert.equal(calls.length, 2); assert.deepEqual(calls[0], calls[1]);
 });
+
+test("同一回線150件を締切30秒前に送り、120件だけ受理、残り30件は締切超過を案内する", { timeout: 20000 }, async () => {
+  clock = Date.parse("2099-04-30T23:59:30+09:00");
+  const t = fixture();
+  db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: "2099-04-30" });
+  const attempts = Array.from({ length: 150 }, (_, i) => application("cutoff-" + i));
+  const result = await Promise.all(attempts.map(async item => ({ item, reply: await post(t.id, item) })));
+  const accepted = result.filter(({ reply }) => reply.status === 201);
+  const waiting = result.filter(({ reply }) => reply.status === 429);
+  assert.equal(accepted.length, 120);
+  assert.equal(waiting.length, 30);
+  for (const { reply } of waiting) {
+    assertLimited(reply, 60);
+    assert.equal(reply.data.retry_past_deadline, true);
+  }
+  clock += 60_000;
+  const found = await Promise.all(result.map(({ item }) => post(t.id, item, "receipt")));
+  assert.equal(found.filter(r => r.data.receipt_state === "accepted" && r.data.applicant_token).length, 120);
+  assert.equal(found.filter(r => r.data.receipt_state === "not_found").length, 30);
+  for (let i = 0; i < result.length; i++) {
+    if (result[i].reply.status === 201) assert.equal(found[i].data.applicant_token, result[i].reply.data.applicant_token);
+  }
+  const retries = await Promise.all(waiting.map(({ item }) => post(t.id, item)));
+  for (const r of retries) {
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /申込締切/);
+  }
+  assert.deepEqual(counts(t.id), { submissions: 120, entries: 120, receipts: 120, sheets: 120, mail: 240 });
+});

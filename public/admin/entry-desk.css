@@ -167,14 +167,24 @@ html.auth-gate:has(.modal-head .ed-association) #associationSite { visibility:hi
 
 /* 大会の一覧: サイトの「大会申込一覧」と同じ行の組み方 */
 .ed-tl { margin: 0 var(--gut) 28px; border-top: 2px solid var(--st-ink); }
-.ed-tl__row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 14px 4px; border-bottom: 1px solid var(--st-line);
-  text-decoration: none; align-items: center; transition: background .15s; }
+.ed-tl__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding: 14px 8px; border-bottom: 1px solid var(--st-line);
+  text-decoration: none; align-items: center; color: var(--st-ink); transition: background .15s; }
 .ed-tl__row:hover { background: rgba(20,41,74,.05); }
-.ed-tl__name { font-size: 17px; font-weight: 700; line-height: 1.5; min-width: 0; overflow-wrap: anywhere; }
-.ed-tl__meta { grid-column: 1; font-size: 14px; color: var(--st-mute); }
-.ed-tl__meta b { color: var(--st-red); }
-.ed-tl__count { grid-row: 1/span 2; grid-column: 2; text-align: right; font-size: 13px; color: var(--st-mute); line-height: 1.35; }
-.ed-tl__count b { display: block; font-family: var(--st-num); font-size: 30px; color: var(--st-navy); font-weight: 800; line-height: 1; }
+.ed-tl__row:focus-visible { outline: 3px solid var(--st-blue); outline-offset: -3px; }
+.ed-tl__name { font-size: 18px; font-weight: 700; line-height: 1.5; min-width: 0; overflow-wrap: anywhere; }
+.ed-tl__meta { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-size: 14px; color: var(--st-mute); }
+.ed-tl__meta > time { font-weight: 700; color: var(--st-navy); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ed-tl__meta .ed-state { margin-left: 0; }
+.ed-tl__deadline { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 4px; }
+.ed-tl__deadline b { color: var(--st-red); padding-left: 3px; }
+.ed-tl__count { grid-row: 1/span 2; grid-column: 2; text-align: right; font-size: 13px; color: var(--st-mute); line-height: 1.5; white-space: nowrap; }
+.ed-tl__count b { font-size: 16px; color: var(--st-navy); }
+.ed-tl__count span { display: block; }
+@media (max-width: 540px) {
+  .ed-tl__row { grid-template-columns: minmax(0, 1fr); }
+  .ed-tl__count { grid-row: auto; grid-column: 1; text-align: left; }
+  .ed-tl__count span { display: inline; margin-left: 10px; }
+}
 .ed-archive > summary { padding: 14px var(--gut); font-weight: 700; border-bottom: 1px solid var(--st-line); }
 
 /* 開閉できる見出し: 閉じているときは右向き、開いているときは下向きの矢印。標準の三角は消す(Safari の二重表示を防ぐ) */
@@ -345,6 +355,7 @@ html.desk-on .ed-backbar { display: none; }
 
 /* 並べ替え・種目の絞り込み */
 .ed-sel { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--st-mute); }
+.ed-sel > span { flex: none; white-space: nowrap; }
 .ed-sel select { min-height: 44px; max-width: 190px; padding: 0 8px; border: 1px solid var(--st-line); border-radius: 4px; background: var(--st-paper); font: inherit; font-size: 14px; font-weight: 500; color: var(--st-ink); }
 .ed-sortable { cursor: pointer; user-select: none; }
 .ed-sortable:hover { text-decoration: underline; }
