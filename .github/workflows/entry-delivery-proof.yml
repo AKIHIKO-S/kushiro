@@ -1,0 +1,42 @@
+name: 申込メールの隔離検証
+on:
+  push:
+    branches: [codex/entry-delivery-proof]
+    paths:
+      - '.github/workflows/entry-delivery-proof.yml'
+      - 'test/manual/entry-delivery-proof.cjs'
+
+permissions:
+  contents: read
+concurrency:
+  group: entry-mail-proof-20261216
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'AKIHIKO-S/kushiro' && github.actor == 'AKIHIKO-S' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 隔離用の検査コードを準備
+        run: |
+          printf 'KTTA_ENTRY_PROOF=' >> "$GITHUB_ENV"
+          base64 --wrap=0 test/manual/entry-delivery-proof.cjs >> "$GITHUB_ENV"
+          printf '\n' >> "$GITHUB_ENV"
+      - name: 本番の送信経路だけを用いた合成大会の検証
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: 22
+          command_timeout: 4m
+          envs: KTTA_ENTRY_PROOF
+          script: |
+            set -eu
+            cd /opt/ktta
+            test "$(sudo -n -u ktta git rev-parse HEAD)" = "b7c1b5d8f8ceec6b02cb045f8bdfb06a8dad5922"
+            printf '%s' "$KTTA_ENTRY_PROOF" | base64 -d | sudo -n /usr/bin/node --env-file=/etc/ktta.env - deliver
