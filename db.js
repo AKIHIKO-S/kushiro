@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
 const databaseRestore = require("./lib/database-restore");
+const entryMailRecovery = require("./lib/entry-mail-recovery");
 const { mulberry32, shuffle, randomSeed } = require("./lib/rng");
 const { historicalRoundView } = require("./lib/historical-rounds");
 const { summarizeAppearances } = require("./lib/player-appearances");
@@ -17,6 +18,7 @@ const { prepareEntryPlayerLinks, isMiddleSchoolEntry } = require("./lib/entry-pl
 const { participantFees } = require("./lib/participant-fees");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
+const entryMailJournal = entryMailRecovery.createJournal(DB_PATH === ":memory:" ? DB_PATH : path.resolve(DB_PATH) + ".entry-mail.db");
 const MANUAL_TID = "__manual_records__";
 if (DB_PATH !== ":memory:" && fs.lstatSync(path.resolve(DB_PATH) + ".restore-lock", { throwIfNoEntry: false })) {
   throw new Error("復元用の排他ロックが残っているため起動を停止しました。復元状態を確認してください: " + DB_PATH + ".restore-lock");
@@ -1080,6 +1082,17 @@ sqlite.transaction(() => {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_sheet_dedupe ON sheet_backup_log(submission_id,dedupe_key) WHERE dedupe_key<>'';
     CREATE INDEX IF NOT EXISTS idx_sheet_backup_submission ON sheet_backup_log(submission_id);
     CREATE INDEX IF NOT EXISTS idx_sheet_delivery_due ON sheet_backup_log(status,due_at,leased_until)`);
+}).immediate();
+
+entryMailRecovery.migrateReview(sqlite);
+sqlite.transaction(() => {
+  const candidates = sqlite.prepare("SELECT * FROM entry_mail_recovery WHERE status<>'sent'").all();
+  for (const row of candidates) {
+    const proof = entryMailEvidence(row);
+    if (proof?.state === "sent") entryMailRecovery.setKnownSent(sqlite, row, proof.at);
+    else if (row.status === "queued" && proof?.state !== "unsent")
+      recordEntryMailRecoveryAttempt(row.kind, row.job_id, row.recipient, false);
+  }
 }).immediate();
 
 sqlite.transaction(() => {
@@ -10263,8 +10276,11 @@ function queueEntryChangeMail(id, submissionId, lines, mode) {
 function claimEntryChangeMail(now = Date.now()) {
   return sqlite.prepare(`UPDATE entry_change_mail_jobs
     SET state='sending', due_at=@lease, attempts=attempts+1, lease_token=@token, wait_reason=''
-    WHERE id IN (SELECT id FROM entry_change_mail_jobs
-      WHERE state IN ('pending','sending') AND due_at<=@now ORDER BY due_at,rowid LIMIT 4)
+    WHERE id IN (SELECT j.id FROM entry_change_mail_jobs j
+      WHERE j.state IN ('pending','sending') AND j.due_at<=@now
+        AND ((j.applicant_sent=0 AND ${entryMailRecovery.eligible("change", "j.id", "'applicant'")})
+          OR (j.admin_sent=0 AND ${entryMailRecovery.eligible("change", "j.id", "'admin'")}))
+      ORDER BY j.due_at,j.rowid LIMIT 4)
     RETURNING id, submission_id, lines_json, attempts, due_at, lease_token, applicant_sent, admin_sent`)
     .all({now,lease:now+300000,token:crypto.randomUUID()});
 }
@@ -10279,11 +10295,15 @@ function getEntryChangeMailContent(job) {
     lines:_parseArr(job.lines_json), reason:revision?.reason || ""};
 }
 
-function finishEntryChangeRecipient(job, recipient, now = Date.now()) {
+function finishEntryChangeRecipient(job, recipient, now = Date.now(), sentAt = now, recoveryApproved = false) {
   if (!["applicant", "admin"].includes(recipient)) return false;
-  return sqlite.prepare(`UPDATE entry_change_mail_jobs SET ${recipient}_sent=1,${recipient}_sent_at=?
-    WHERE id=? AND state='sending' AND attempts=? AND due_at=? AND due_at>? AND lease_token=?`)
-    .run(now, job.id, job.attempts, job.due_at, now, job.lease_token).changes > 0;
+  return sqlite.transaction(() => {
+    const saved = sqlite.prepare(`UPDATE entry_change_mail_jobs SET ${recipient}_sent=1,${recipient}_sent_at=?
+      WHERE id=? AND state='sending' AND attempts=? AND due_at=? AND due_at>? AND lease_token=?`)
+      .run(sentAt, job.id, job.attempts, job.due_at, now, job.lease_token).changes > 0;
+    if (saved && recoveryApproved) recordEntryMailRecoveryAttempt("change", job.id, recipient, true);
+    return saved;
+  })();
 }
 
 function finishEntryChangeMail(job, ok, now = Date.now()) {
@@ -10296,34 +10316,42 @@ function finishEntryChangeMail(job, ok, now = Date.now()) {
 function entryChangeMailStatus(submissionId, id) {
   const row = sqlite.prepare("SELECT id,state,applicant_sent,admin_sent,due_at,wait_reason FROM entry_change_mail_jobs WHERE submission_id=? AND id=?").get(submissionId,id);
   if (!row) return null;
-  return {id:row.id, state:row.state, due_at:row.due_at, wait_reason:row.wait_reason,
-    office_state:row.admin_sent || row.state === "sent" ? "sent" : row.state,
-    applicant_state:row.applicant_sent ? "sent" : row.state === "sent" ? "not_requested" : row.state};
+  const held = recipient => entryMailDeliveryRule("change", id, recipient) === "held";
+  return {id:row.id, state:held("admin") || held("applicant") ? "restore_hold" : row.state, due_at:row.due_at, wait_reason:row.wait_reason,
+    office_state:row.admin_sent || row.state === "sent" ? "sent" : held("admin") ? "restore_hold" : row.state,
+    applicant_state:row.applicant_sent ? "sent" : row.state === "sent" ? "not_requested" : held("applicant") ? "restore_hold" : row.state};
 }
 
 function retryEntryChangeMail(submissionId, id) {
   return sqlite.prepare(`UPDATE entry_change_mail_jobs SET state='pending',attempts=0,due_at=0,lease_token='',wait_reason=''
-    WHERE submission_id=? AND id=? AND state IN ('failed','pending')`).run(submissionId,id).changes>0;
+    WHERE submission_id=? AND id=? AND state IN ('failed','pending')
+      AND NOT EXISTS (SELECT 1 FROM entry_mail_recovery r WHERE r.kind='change' AND r.job_id=entry_change_mail_jobs.id)`)
+    .run(submissionId,id).changes>0;
 }
 
 function claimEntryMail(submissionId = null, now = Date.now()) {
   return sqlite.prepare(`UPDATE entry_mail_jobs
     SET state='sending', due_at=@lease, attempts=attempts+1, lease_token=@token, wait_reason=''
-    WHERE rowid IN (SELECT rowid FROM entry_mail_jobs
-      WHERE state IN ('pending','sending') AND due_at<=@now
-        AND (@id IS NULL OR submission_id=@id)
-      ORDER BY due_at, rowid LIMIT 4)
+    WHERE rowid IN (SELECT j.rowid FROM entry_mail_jobs j
+      WHERE j.state IN ('pending','sending') AND j.due_at<=@now
+        AND (@id IS NULL OR j.submission_id=@id)
+        AND ${entryMailRecovery.eligible("entry", "j.submission_id", "j.recipient")}
+      ORDER BY j.due_at,j.rowid LIMIT 4)
     RETURNING submission_id, recipient, attempts, due_at, lease_token`)
     .all({ id: submissionId, now, lease: now + 300000, token: crypto.randomUUID() });
 }
 
-function finishEntryMail(job, ok, now = Date.now(), skipped = false) {
+function finishEntryMail(job, ok, now = Date.now(), skipped = false, sentAt = now, recoveryApproved = false) {
   const state = skipped ? "skipped" : ok ? "sent" : job.attempts >= 3 ? "failed" : "pending";
-  return sqlite.prepare(`UPDATE entry_mail_jobs SET state=?, due_at=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END,
-    lease_token='',wait_reason=''
-    WHERE submission_id=? AND recipient=? AND state='sending' AND attempts=? AND due_at=? AND due_at>? AND lease_token=?`)
-    .run(state, state === "pending" ? now + job.attempts * 60000 : 0, state, now,
-      job.submission_id, job.recipient, job.attempts, job.due_at, now, job.lease_token).changes;
+  return sqlite.transaction(() => {
+    const saved = sqlite.prepare(`UPDATE entry_mail_jobs SET state=?, due_at=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END,
+      lease_token='',wait_reason=''
+      WHERE submission_id=? AND recipient=? AND state='sending' AND attempts=? AND due_at=? AND due_at>? AND lease_token=?`)
+      .run(state, state === "pending" ? now + job.attempts * 60000 : 0, state, sentAt,
+        job.submission_id, job.recipient, job.attempts, job.due_at, now, job.lease_token).changes;
+    if (saved && recoveryApproved) recordEntryMailRecoveryAttempt("entry", job.submission_id, job.recipient, ok);
+    return saved;
+  })();
 }
 
 function deferEntryMail(job, retryAt, now = Date.now(), reason = "mail_quota_wait") {
@@ -10370,7 +10398,62 @@ function finishBulkMailQuota(id, accepted, now = Date.now()) {
 
 function retryEntryMail(id, recipient) {
   return sqlite.prepare(`UPDATE entry_mail_jobs SET state='pending', attempts=0, due_at=0,lease_token='',wait_reason=''
-    WHERE submission_id=? AND recipient=? AND state IN ('pending','failed')`).run(id, recipient).changes > 0;
+    WHERE submission_id=? AND recipient=? AND state IN ('pending','failed')
+      AND NOT EXISTS (SELECT 1 FROM entry_mail_recovery r WHERE r.kind='entry'
+        AND r.job_id=entry_mail_jobs.submission_id AND r.recipient=entry_mail_jobs.recipient)`).run(id, recipient).changes > 0;
+}
+
+function entryMailDeliveryRule(kind, id, recipient) {
+  const row = sqlite.prepare("SELECT status FROM entry_mail_recovery WHERE kind=? AND job_id=? AND recipient=?").get(kind, id, recipient);
+  return row ? row.status : "";
+}
+
+function entryMailEvidence(row) {
+  try { return entryMailJournal.get(entryMailRecovery.deliveryKey(row.kind, row.job_id, row.recipient)); }
+  catch (_) { return null; }
+}
+
+function recordEntryMailRecoveryAttempt(kind, id, recipient, sent) {
+  sqlite.prepare("UPDATE entry_mail_recovery SET status=? WHERE kind=? AND job_id=? AND recipient=? AND status='queued'")
+    .run(sent ? "sent" : "held", kind, id, recipient);
+}
+
+function reviewRestoredEntryMail(submissionId, input, operator) {
+  const { kind, job_id: id, recipient, decision, source, reference, confirmed } = input;
+  const error = (status, message) => ({ status, error: message });
+  if (!["entry","change"].includes(kind) || typeof id !== "string" || !id || id.length > 120 ||
+      !["applicant","admin"].includes(recipient) || !["sent","resend"].includes(decision) ||
+      !["record","provider"].includes(source) || confirmed !== true)
+    return error(400, "対象のメールと照合結果を確認してください。");
+  if (source === "provider" && (typeof reference !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 ._:+/-]{4,119}$/.test(reference.trim())))
+    return error(400, "送信サービスで照合した記録番号を入力してください。");
+  return sqlite.transaction(() => {
+    const row = sqlite.prepare("SELECT * FROM entry_mail_recovery WHERE kind=? AND job_id=? AND recipient=? AND submission_id=?")
+      .get(kind, id, recipient, submissionId);
+    if (!row || row.status !== "held") return error(409, "このメールは確認待ちではありません。");
+    const job = kind === "entry" ? sqlite.prepare("SELECT state,due_at FROM entry_mail_jobs WHERE submission_id=? AND recipient=?").get(id, recipient)
+      : sqlite.prepare("SELECT state,due_at FROM entry_change_mail_jobs WHERE id=? AND submission_id=?").get(id, submissionId);
+    if (!job || (job.state === "sending" && job.due_at > Date.now())) return error(409, "送信処理が終わってから確認してください。");
+    const key = entryMailRecovery.deliveryKey(kind, id, recipient);
+    const proof = entryMailJournal.get(key);
+    if (decision === "resend" && proof?.state === "sent") return error(409, "送信サーバーの受付記録があるため、再送できません。");
+    const ideal = decision === "sent" ? "sent" : "unsent";
+    if (source === "record" && proof?.state !== ideal) return error(409, "その判定を裏付ける送信記録がありません。保留のままにしてください。");
+    if (source === "provider" && !entryMailJournal.verify(key, ideal)) return error(409, "送信記録と矛盾するため再送できません。");
+    if (decision === "sent") {
+      entryMailRecovery.setKnownSent(sqlite, row, proof?.state === "sent" ? proof.at : 0);
+    } else {
+      const table = kind === "entry" ? "entry_mail_jobs" : "entry_change_mail_jobs";
+      const where = kind === "entry" ? "submission_id=? AND recipient=?" : "id=? AND submission_id=?";
+      sqlite.prepare(`UPDATE ${table} SET state='pending',attempts=0,due_at=0,lease_token='',wait_reason='' WHERE ${where}`)
+        .run(id, kind === "entry" ? recipient : submissionId);
+      sqlite.prepare("UPDATE entry_mail_recovery SET status='queued' WHERE kind=? AND job_id=? AND recipient=?")
+        .run(kind, id, recipient);
+    }
+    sqlite.prepare("INSERT INTO owner_audit(action,operator,privacy_v2) VALUES (?,?,1)")
+      .run("復元メール照合:" + key + ":" + decision + ":" + (source === "provider" ? reference.trim() : "record"), auditOperatorCode(operator));
+    return { ok: true, queued: decision === "resend" };
+  }).immediate();
 }
 
 function getEntryMailContent(id, recipient) {
@@ -11977,6 +12060,13 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
   if (submissionId && !selected) return { error: "申込が見つかりません" };
   const mailScope = selected ? " AND j.submission_id=?" : "";
   const mailParams = selected ? [t.id, selected.id] : [t.id];
+  const recoveryBy = new Map();
+  for (const row of sqlite.prepare(`SELECT j.* FROM entry_mail_recovery j
+    JOIN entry_submissions s ON s.id=j.submission_id
+    WHERE s.tournament_id=? AND j.status<>'sent'${mailScope} ORDER BY j.restored_at,j.kind,j.job_id,j.recipient`).all(...mailParams)) {
+    if (!recoveryBy.has(row.submission_id)) recoveryBy.set(row.submission_id, []);
+    recoveryBy.get(row.submission_id).push(row);
+  }
   const mailBy = new Map();
   for (const job of sqlite.prepare(`SELECT j.submission_id, j.recipient, j.state, j.attempts, j.sent_at, j.due_at, j.wait_reason FROM entry_mail_jobs j
     JOIN entry_submissions s ON s.id=j.submission_id WHERE s.tournament_id=?${mailScope}`).all(...mailParams)) {
@@ -11985,7 +12075,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
   }
   for (const job of sqlite.prepare(`SELECT j.submission_id,'change' AS recipient,j.state,j.attempts,j.id AS notice_id,j.created_at,j.applicant_sent,j.admin_sent,j.applicant_sent_at,j.admin_sent_at,j.due_at,j.wait_reason
     FROM entry_change_mail_jobs j JOIN entry_submissions s ON s.id=j.submission_id
-    WHERE s.tournament_id=? ORDER BY j.created_at DESC,j.rowid DESC`).all(t.id)) {
+    WHERE s.tournament_id=?${mailScope} ORDER BY j.created_at DESC,j.rowid DESC`).all(...mailParams)) {
     if (!mailBy.has(job.submission_id)) mailBy.set(job.submission_id,[]);
     const mail=mailBy.get(job.submission_id);
     if (!mail.some(j=>j.recipient==="change") || ["pending","failed"].includes(job.state)) mail.push(job);
@@ -12053,7 +12143,17 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
         issues.push({ key, type: m[0], title: m[1], entrant_id: e.id, detail });
       });
     });
-    const mail = mailBy.get(s.id) || [];
+    const recovery = recoveryBy.get(s.id) || [];
+    const reviewForJob = job => recovery.some(row => job.recipient === "change"
+      ? row.kind === "change" && row.job_id === job.notice_id
+      : row.kind === "entry" && row.recipient === job.recipient);
+    const mail = (mailBy.get(s.id) || []).map(job => reviewForJob(job) ? {
+      ...job, state: "restore_hold", wait_reason: "",
+    } : job);
+    if (recovery.some(row => row.status === "held")) {
+      issues.push({ key: "mail:restore", type: "mail_recovery", title: "復元後のメール照合",
+        detail: "送信記録を確認するまで再送しません。" });
+    }
     for (const job of mail) if (job.state === "failed" || (job.state === "pending" && job.attempts)) {
       const label = job.recipient === "change" ? "申込修正の控え・事務局通知" : job.recipient === "admin" ? "運営通知" : "申込者控え";
       issues.push({ key: `mail:${job.notice_id || job.recipient}`, type: "mail", recipient: job.recipient, notice_id:job.notice_id,
@@ -12084,6 +12184,12 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
         };
       }),
       issues: summary ? issues.map(({key, type, title}) => ({key, type, title})) : issues,
+      ...(selected && recovery.length ? { mail_recovery: recovery.map(row => ({
+        kind: row.kind, job_id: row.job_id, recipient: row.recipient, status: row.status,
+        created_at: row.kind === "entry" ? s.created_at : mail.find(job => job.notice_id === row.job_id)?.created_at,
+        evidence_state: row.status === "held" ? entryMailEvidence(row)?.state || "unknown" : undefined,
+        message_id: row.status === "held" ? entryMailRecovery.messageId(entryMailRecovery.deliveryKey(row.kind, row.job_id, row.recipient)) : undefined,
+      })) } : {}),
       mail: summary ? mail.map(({state}) => ({state})) : mail.map(({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason }) =>
         ({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason })),
     };
@@ -17847,6 +17953,7 @@ module.exports = {
   copyEntrySettings, listEntrySettingSources,
   configureEntryDelivery, withEntryChangeTransaction, queueSubmissionBackup, claimSheetBackups, finishSheetBackup, retrySheetBackups, queueMissingBackups,
   reserveBulkMailQuota, finishBulkMailQuota, deferEntryMail, deferEntryChangeMail,
+  entryMailJournal, entryMailDeliveryRule, recordEntryMailRecoveryAttempt, reviewRestoredEntryMail,
   claimEntryMail, finishEntryMail, retryEntryMail, getEntryMailContent,
   claimEntryChangeMail, getEntryChangeMailContent, finishEntryChangeMail, finishEntryChangeRecipient, entryChangeMailStatus, retryEntryChangeMail,
   resolveEntryOptions, sanitizeEntryOptions, priceEntryOptions,

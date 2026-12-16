@@ -146,6 +146,7 @@
  "POST /api/mail/test",
  "POST /api/matches/:id/call",
  "POST /api/matches/:id/uncall",
+ "POST /api/owner/entry-mail-recovery/:sid",
  "POST /api/owner/operator-broadcasts",
  "POST /api/owner/operator-broadcasts/preview",
  "POST /api/owner/operators/:id/approve",

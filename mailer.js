@@ -13,10 +13,10 @@
 // 未設定の場合は、関数は { ok: false, skipped: true } を返すだけで例外を投げない。
 // ═══════════════════════════════════════════════════════
 const nodemailer = require("nodemailer");
-const { createHash } = require("node:crypto");
 const { entryMailBody } = require("./lib/entry-mail-body");
 const entryPdf = require("./lib/entry-mail-pdf");
-const { createBulkQuota, mailFailure } = require("./lib/mail-quota");
+const { createBulkQuota, mailFailure, definitelyUnsent, recipientOutcome } = require("./lib/mail-quota");
+const { messageId } = require("./lib/entry-mail-recovery");
 
 const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
 const SMTP_PORT = parseInt(process.env.SMTP_PORT || "465", 10);
@@ -56,22 +56,49 @@ function isEnabled() {
 // 本番は起動時に同一DBの永続storeを設定する。未設定なら送信せず待機する。
 const BULK_DAILY_MAX = Math.max(0, parseInt(process.env.MAIL_BULK_DAILY_MAX || "150", 10) || 0);
 const bulkQuota = createBulkQuota(BULK_DAILY_MAX);
+let entryMailJournal;
 function configureBulkQuota(store) {
   bulkQuota.configure(store);
 }
+function configureEntryMailJournal(journal) { entryMailJournal = journal; }
 function canSendOperatorBroadcast() {
   return isEnabled() && BULK_DAILY_MAX > 0;
 }
-function bulkTransporter() {
+function deliveryStop(state, noSmtpAttempt, recordedAt) {
+  return Object.assign(new Error("配送を照合してください"), { entryDeliveryState: state, noSmtpAttempt, recordedAt });
+}
+
+function bulkTransporter(key, verifiedOnly) {
   const transporter = getTransporter();
+  const journal = key && entryMailJournal;
+  const transport = !journal && !verifiedOnly ? transporter : { async sendMail(message) {
+    let reservation;
+    try { reservation = journal.begin(key, verifiedOnly); }
+    catch (_) { throw deliveryStop("held", true); }
+    if (reservation.stopped) throw deliveryStop(reservation.state === "sent" ? "sent" : "held", true, reservation.at);
+    let info;
+    try { info = await transporter.sendMail(message); }
+    catch (error) {
+      const unsent = definitelyUnsent(error);
+      try { journal.finish(key, reservation, unsent ? "unsent" : "unknown"); }
+      catch (_) { /* 記録できなければ不明のまま。 */ }
+      if (verifiedOnly && !unsent) throw deliveryStop("held", false);
+      throw error;
+    }
+    const outcome = recipientOutcome(message.to, info);
+    try { journal.finish(key, reservation, outcome); }
+    catch (_) { /* 受理応答は申込DBにも残し、別台帳は結果不明のままにする。 */ }
+    if (verifiedOnly && outcome === "unknown") throw deliveryStop("held", false);
+    return info;
+  } };
   return {
-    sendMail: message => bulkQuota.sendMail(transporter, message),
+    sendMail: message => bulkQuota.sendMail(transport, message),
   };
 }
 
 function deliveryMessageId(deliveryId) {
   // 同一配送の再試行を識別するだけで、SMTPの物理的な重複配送は防げない。
-  return deliveryId ? { messageId: `<${createHash("sha256").update(String(deliveryId)).digest("hex")}@kushirotta.jp>` } : {};
+  return deliveryId ? { messageId: messageId(String(deliveryId)) } : {};
 }
 
 function validRecipient(value) {
@@ -205,7 +232,7 @@ function applicantMail(opts, title, detail) {
 // ── 本人控えメール ─────────────────────────────────────
 async function sendConfirmationEmail(opts) {
   if (!isEnabled()) return { ok: false, skipped: true, reason: "SMTP未設定" };
-  const transporter = bulkTransporter();
+  const transporter = bulkTransporter(opts.deliveryId, opts.recoveryApproved);
   const { tournament, formData, result } = opts;
   const toEmail = String(formData.contact_email || "").trim();
   if (!toEmail) return { ok: false, skipped: true, reason: "宛先メールなし" };
@@ -245,7 +272,7 @@ async function sendConfirmationEmail(opts) {
 async function sendAdminNotification(opts) {
   if (!isEnabled()) return { ok: false, skipped: true, reason: "SMTP未設定" };
   if (!ADMIN_EMAIL) return { ok: false, skipped: true, reason: "ADMIN_EMAIL未設定" };
-  const transporter = bulkTransporter();
+  const transporter = bulkTransporter(opts.deliveryId, opts.recoveryApproved);
   const { tournament, formData, result, adminUrl } = opts;
   // #26/Phase4: 合計は実際に作成された申込(result.total_amount)を正とする。無ければ event_config 再計算。
   const total = (result && result.total_amount != null)
@@ -353,7 +380,7 @@ async function sendEntryChangeNotification(opts) {
     const message = applicant
       ? applicantMail(opts, isCancel ? "出場を取り消しました" : "申込内容を変更しました", [detail, opts.reason].filter(Boolean).join("　"))
       : { text, html };
-    const info = await bulkTransporter().sendMail({ ...deliveryMessageId(opts.deliveryId), from: SMTP_FROM || SMTP_USER,
+    const info = await bulkTransporter(opts.deliveryId, opts.recoveryApproved).sendMail({ ...deliveryMessageId(opts.deliveryId), from: SMTP_FROM || SMTP_USER,
       to: applicant ? {address: to, name: ""} : to, subject, ...message,
       attachments: await entryPdf.buildEntryMailAttachments(opts) });
     return info;
@@ -443,6 +470,7 @@ async function sendApplicantRecovery({ to, tournament, numbers, link }) {
 
 module.exports = {
   configureBulkQuota,
+  configureEntryMailJournal,
   isEnabled,
   canSendOperatorBroadcast,
   validRecipient,

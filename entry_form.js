@@ -5037,9 +5037,9 @@ ${renderParticipantFees.toString()}
   function showOfficeNotice(el,job,tries){
     if(!el.isConnected)return;
     var office=job.office_state||job.state, applicant=job.applicant_state||job.state;
-    el.textContent=office==="sent"?"事務局へ送信しました。":office==="failed"?"事務局へのメールは未送信です。修正は保存されています。":"事務局へのメールは送信待ちです。";
-    el.textContent+=applicant==="not_requested"?" この修正はPDF添付開始前の通知です。":applicant==="sent"?" 申込先のメールアドレスへPDFの控えを送信しました。":applicant==="failed"?" PDFの控えは未送信です。事務局で再送できます。":" PDFの控えは送信待ちです。";
-    if(job.state==="sent"||job.state==="failed")return;
+    el.textContent=office==="sent"?"事務局へ送信しました。":office==="failed"?"事務局へのメールは未送信です。修正は保存されています。":office==="restore_hold"?"事務局へのメールは送信状況を確認中です。修正は保存されています。":"事務局へのメールは送信待ちです。";
+    el.textContent+=applicant==="not_requested"?" この修正はPDF添付開始前の通知です。":applicant==="sent"?" 申込先のメールアドレスへPDFの控えを送信しました。":applicant==="failed"?" PDFの控えは未送信です。事務局で再送できます。":applicant==="restore_hold"?" PDFの控えは送信状況を確認中です。":" PDFの控えは送信待ちです。";
+    if(job.state==="sent"||job.state==="failed"||job.state==="restore_hold")return;
     if(!job.id||tries>=15)return;
     setTimeout(function(){
       if(!el.isConnected)return;

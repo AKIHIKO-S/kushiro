@@ -332,6 +332,16 @@ html.desk-on .ed-backbar { display: none; }
 .ed-unmatched ul { list-style: none; margin: 0; padding: 0 8px; }
 .ed-unmatched li { padding: 6px 0; }
 .ed-unmatched li + li { border-top: 1px solid var(--st-line); }
+.ed-recovery { margin: 12px 0; border-block: 1px solid var(--st-line); }
+.ed-recovery > summary { padding-inline: 8px; color: var(--st-warn); background: var(--st-warn-bg); flex-wrap: wrap; }
+.ed-recovery > .ed-plist { margin: 0; padding-inline: 8px; border-top: 0; }
+.ed-recovery__message { overflow-wrap: anywhere; }
+.ed-recovery__form { display: grid; gap: 10px; justify-items: start; margin-top: 10px; }
+.ed-recovery__field { display: grid; gap: 4px; width: 100%; min-width: 0; }
+.ed-recovery__field :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding: 6px 8px; font: inherit; }
+.ed-recovery__check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.ed-recovery__check input { flex: none; width: 20px; height: 20px; }
+.ed-recovery__form [hidden] { display: none; }
 
 /* パネルを開いている間は左の幅が狭いので、ヘッダーを折り返して重ならないようにする(PC) */
 @media (min-width: 960px) {

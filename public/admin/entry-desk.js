@@ -82,8 +82,9 @@
 
   function mailDateText(mail) {
     if (mail.recipient === "change" && (mail.applicant_sent || mail.admin_sent || mail.state !== "sent")) {
-      return "（申込者：" + (mail.applicant_sent ? "送信済み " + jpDateTime(mail.applicant_sent_at) : "未送信") +
-        "／事務局：" + (mail.admin_sent ? "送信済み " + jpDateTime(mail.admin_sent_at) : "未送信") + "）";
+      const remaining = mail.state === "restore_hold" ? "照合対象" : "未送信";
+      return "（申込者：" + (mail.applicant_sent ? "送信済み " + jpDateTime(mail.applicant_sent_at) : remaining) +
+        "／事務局：" + (mail.admin_sent ? "送信済み " + jpDateTime(mail.admin_sent_at) : remaining) + "）";
     }
     return mail.state === "sent" ? "（" + jpDateTime(mail.sent_at) + "）" : "";
   }
@@ -547,6 +548,7 @@
     const rows = S.data.rows.filter(r => {
       if (S.ev && !((r.by_event && r.by_event[S.ev]) > 0)) return false;
       if (S.only === "warn" && !r.issues.length) return false;
+      if (S.only === "mail_recovery" && !r.issues.some(i => i.type === "mail_recovery")) return false;
       if (["web", "excel", "manual"].includes(S.only) && r.route !== S.only) return false;
       if (!q) return true;
       const hay = [r.team_name, r.contact_name].concat(r.players.map(p => p.label + " " + p.kana)).join(" ");
@@ -591,8 +593,8 @@
   }
 
   // 申込の流れ(準備→受付中→締切後)ごとの区切り。いまの段階(大会の状態)を濃く出す
-  function phase(n, title, note, now, kids) {
-    return h("details", { class: "ed-phase ed-fold" + (now ? " is-now" : ""), "aria-label": title, open: now },
+  function phase(n, title, note, now, kids, open = now) {
+    return h("details", { class: "ed-phase ed-fold" + (now ? " is-now" : ""), "aria-label": title, open },
       h("summary", { class: "ed-phase__head", "aria-current": now ? "step" : "false" }, h("span", { class: "ed-phase__n" }, String(n)), h("h2", {}, title),
         note ? h("span", { class: "ed-phase__note" }, note) : null, now ? h("span", { class: "ed-phase__now" }, "現在の工程") : null),
       kids);
@@ -637,6 +639,8 @@
       });
     }
     const d = S.data;
+    const recoveryCount = d.rows.filter(r => r.issues.some(i => i.type === "mail_recovery")).length;
+    if (!recoveryCount && S.only === "mail_recovery") S.only = "all";
     const routeN = (k) => d.rows.filter(r => r.route === k).length;
     const chip = (v, label, n, extra) => h("button", { class: "ed-chip" + (extra || ""), type: "button", "aria-pressed": String(S.only === v),
       onclick: () => { S.only = v; renderDesk(); } }, label, h("b", { class: "ed-num" }, n));
@@ -659,6 +663,11 @@
       h("nav", { class: "ed-alerts", "aria-label": "受付の確認事項" },
         h("button", { class: "ed-chip", type: "button", onclick: () => { S.only = "warn"; renderDesk(); } }, "要確認 " + d.rows.filter(r => r.issues.length).length + "件"),
         h("button", { class: "ed-chip", type: "button", onclick: (e) => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id, e.currentTarget); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
+        recoveryCount ? h("button", { class: "ed-chip", type: "button", "aria-pressed": String(S.only === "mail_recovery"), onclick: () => {
+          S.only = S.only === "mail_recovery" ? "all" : "mail_recovery";
+          renderDesk();
+          doc.querySelector(".ed-alerts button[aria-pressed]")?.focus({ preventScroll: true });
+        } }, "復元後のメール照合 " + recoveryCount + "件") : null,
         h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
       (d.tournament.kushiro || /(?:くしろ|釧路)リーグ/.test(d.tournament.name)) &&
         h("button", { type:"button", class:"ed-btn ed-btn--main", onclick: () => root.openKushiro(S.tid) }, "くしろリーグ　編成・結果"),
@@ -678,7 +687,7 @@
         h("p", { class: "ed-flow" }, h("b", {}, "申込の流れ"), " 受付（申込が届く）→ 確認（要確認を直す）→ 出場確定（出場数に入る）"),
         d.unlinked ? h("p", { class: "ed-routes" }, "申込番号のない出場（取込や以前の画面で入れた分）が " + d.unlinked + " 件あります。合計には入っていますが、団体の行には出ません。") : null,
         S.listBox,
-      ]),
+      ], st === "open" || S.only === "mail_recovery"),
       phase(3, "締切後", "集計と書類を出す", st === "closed", closeButtons()),
       backupCard(),
       app().session?.owner ? h("div", { class: "ed-foot" }, h("button", { class: "ed-link", type: "button", onclick: deletedSheet }, "削除した申込を見る（元に戻せます）")) : null,
@@ -1082,6 +1091,76 @@
     }));
   }
 
+  function restoredMailForm(submission, item) {
+    const reference = h("input", { type: "text", minlength: "5", maxlength: "120", autocomplete: "off" });
+    const referenceField = h("label", { class: "ed-recovery__field", hidden: true },
+      h("b", {}, "送信サービスの記録番号"), reference);
+    const check = h("input", { type: "checkbox", required: true });
+    const statement = h("span", {});
+    const confirm = h("label", { class: "ed-recovery__check", hidden: true }, check, statement);
+    const button = h("button", { class: "ed-btn ed-btn--main", type: "submit", disabled: true }, "照合結果を保存");
+    const status = h("div", { class: "ed-sub", role: "alert" });
+    const decision = h("select", {},
+      h("option", { value: "" }, "保留（送信状況が不明）"),
+      h("option", { value: "sent" }, "メールサーバー受付済み"),
+      item.evidence_state !== "sent" ? h("option", { value: "resend" }, "未送信を確認・再送する") : null);
+    const usesRecord = () => (decision.value === "sent" && item.evidence_state === "sent") ||
+      (decision.value === "resend" && item.evidence_state === "unsent");
+    decision.addEventListener("change", () => {
+      referenceField.hidden = !decision.value || usesRecord();
+      reference.disabled = referenceField.hidden;
+      reference.required = !reference.disabled;
+      confirm.hidden = !decision.value;
+      check.disabled = confirm.hidden;
+      check.checked = false;
+      button.disabled = !decision.value;
+      statement.textContent = decision.value === "resend" ? "この宛先に未受理の記録があることを確認した" : "この宛先に受付済みの記録があることを確認した";
+      status.textContent = "";
+    });
+    const form = h("form", { class: "ed-recovery__form" },
+      h("label", { class: "ed-recovery__field" }, h("b", {}, "照合結果"), decision),
+      referenceField, confirm, button, status);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!decision.value || !check.checked) return;
+      button.disabled = true;
+      status.textContent = "";
+      const body = { kind: item.kind, job_id: item.job_id, recipient: item.recipient,
+        decision: decision.value, source: usesRecord() ? "record" : "provider", reference: reference.disabled ? "" : reference.value, confirmed: true };
+      let res;
+      try { res = (await app().ownerFetch("/api/owner/entry-mail-recovery/" + encodeURIComponent(submission), { method: "POST", body })).json; }
+      catch (_) {}
+      if (!res?.ok) {
+        status.textContent = res?.error || "照合結果を確認できませんでした。受付台帳で確認してください。";
+        button.disabled = false;
+        return;
+      }
+      toast(res.queued ? "確認した宛先だけ再送を予約しました" : "受付済みの記録を反映しました", "ok");
+      if (form.isConnected) reload();
+    });
+    return form;
+  }
+
+  function restoredMail(r) {
+    if (!r.mail_recovery?.length) return null;
+    const owner = app().session?.owner;
+    const heldCount = r.mail_recovery.filter(row => row.status === "held").length;
+    return h("details", { class: "ed-fold ed-recovery", open: true },
+      h("summary", {}, h("b", {}, "復元後のメール照合"), h("span", {}, heldCount + "通保留")),
+      h("ul", { class: "ed-plist" }, r.mail_recovery.map(item => {
+        const label = (item.kind === "change" ? "申込修正・" : "新規申込・") + (item.recipient === "admin" ? "事務局通知" : "申込者控え");
+        const state = ({ sent: "受付済みの記録あり", unsent: "未送信の記録あり" })[item.evidence_state] || "送信状況不明";
+        return h("li", {},
+          h("b", {}, label),
+          h("small", {}, jpDateTime(item.created_at) + "・" + (item.status === "queued" ? "再送を予約済み" : "保留｜" + state)),
+          item.status === "held" && owner ? h("details", { class: "ed-fold" },
+            h("summary", {}, "この宛先を照合"),
+            h("p", { class: "ed-sub" }, "記録が見つからない場合は、保留のままにしてください。"),
+            h("small", { class: "ed-recovery__message" }, "照合用 Message-ID: " + item.message_id),
+            restoredMailForm(r.submission_id, item)) : null);
+      })));
+  }
+
   // 申込1件の中身(PCの右・スマホの下から出るシートで共通)
   function detail(r) {
     const t = tournamentObj();
@@ -1094,9 +1173,10 @@
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
         (m.state === "pending" && m.wait_reason === "quota"
           ? "送信枠の回復待ち" + (m.due_at ? "（再開予定 " + jpDateTime(m.due_at) + "）" : "")
-          : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外" }[m.state] || "未確認")) +
+          : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外", restore_hold: "復元後の照合対象" }[m.state] || "未確認")) +
         mailDateText(m))),
-      r.issues.map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
+      restoredMail(r),
+      r.issues.filter(i => i.type !== "mail_recovery").map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,
         i.type === "mail" ? h("div", {}, h("button", { class: "ed-btn", type: "button", onclick: (e) => resend(r, i, e.currentTarget) }, "このメールを再送")) : null)),
       eventGroups(r),

@@ -55,6 +55,7 @@ const { releaseVersionLabel } = require("./lib/release-version");
 const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
+mailer.configureEntryMailJournal(db.entryMailJournal);
 const { conditional } = require("./lib/http-cache");          // 条件付きGET(ETag/304)で未変化ポーリングを軽量化
 const { installServerHardening } = require("./lib/lifecycle"); // HTTPタイムアウト調整 + graceful shutdown
 
@@ -1565,8 +1566,11 @@ app.options("/api/public/tournaments/:id/submit-team-entry", (req, res) => {
 async function deliverEntryMail(submissionId = null) {
   if (!mailer.isEnabled()) return;
   await Promise.all(db.claimEntryMail(submissionId).map(async job => {
+    const rule = db.entryMailDeliveryRule("entry", job.submission_id, job.recipient);
+    if (rule && rule !== "queued") return;
     let ok = false;
     let skipped = false;
+    let sentAt;
     try {
       const data = db.getEntryMailContent(job.submission_id, job.recipient);
       if (!data) skipped = true;
@@ -1575,12 +1579,14 @@ async function deliverEntryMail(submissionId = null) {
         const send = job.recipient === "applicant" ? mailer.sendConfirmationEmail : mailer.sendAdminNotification;
         const result = await send({ ...data, appOrigin: origin,
           deliveryId: "entry:" + job.submission_id + ":" + job.recipient,
+          recoveryApproved: rule === "queued",
           adminUrl: origin ? `${origin}/admin#tournament/${encodeURIComponent(data.tournament.id)}` : "" });
         if (result?.deferred) { db.deferEntryMail(job, result.retry_at); return; }
         ok = !!result?.ok;
+        sentAt = result?.recordedAt;
       }
     } catch (_) { /* SMTPエラーには宛先が含まれ得るためログに残さない。 */ }
-    db.finishEntryMail(job, ok, Date.now(), skipped);
+    db.finishEntryMail(job, ok, Date.now(), skipped, sentAt, rule === "queued");
   }));
 }
 async function deliverEntryChangeMail() {
@@ -1592,16 +1598,23 @@ async function deliverEntryChangeMail() {
       if (data?.formData) {
         for (const recipient of ["applicant", "admin"]) {
           if (job[recipient+"_sent"]) continue;
+          const rule = db.entryMailDeliveryRule("change", job.id, recipient);
+          if (rule && rule !== "queued") continue;
+          let result;
           try {
-            const result=await mailer.sendEntryChangeNotification({...data, recipient,
+            result=await mailer.sendEntryChangeNotification({...data, recipient,
               deliveryId:"change:" + job.id + ":" + recipient,
+              recoveryApproved: rule === "queued",
               adminUrl:recipient === "admin" ? entryOfficeLink("desk", data.tournament.id) : "",
               appOrigin:configuredLinkBase()?.origin || ""});
             if (result?.ok === true) {
-              job[recipient+"_sent"] = db.finishEntryChangeRecipient(job, recipient) ? 1 : 0;
+              job[recipient+"_sent"] = db.finishEntryChangeRecipient(job, recipient, Date.now(), result.recordedAt, rule === "queued") ? 1 : 0;
             }
             if (result?.deferred) retryAt=Math.max(retryAt,Number(result.retry_at) || Date.now()+60000);
           } catch (_) { /* 成功済みの宛先は再送せず、失敗した宛先だけを残す。 */ }
+          if (rule === "queued" && !result?.deferred && !job[recipient+"_sent"]) {
+            db.recordEntryMailRecoveryAttempt("change", job.id, recipient, false);
+          }
         }
         ok=!!(job.applicant_sent && job.admin_sent);
       }
@@ -1918,6 +1931,23 @@ app.post("/api/submissions/:sid/mail-resend", requireAdmin, (req, res) => {
   if (recipient==="change") scheduleEntryChangeMail();
   else scheduleEntryMail(req.params.sid);
   res.status(202).json({ ok: true });
+});
+
+app.post("/api/owner/entry-mail-recovery/:sid", requireArchiveOwner, (req, res) => {
+  const input = req.body || {};
+  const operator = ownerAuditCode(req);
+  if (!operator) return res.status(400).json({ error: "担当コードを指定してください。" });
+  if (input.decision === "resend" && !mailer.isEnabled())
+    return res.status(503).json({ error: "メール送信が設定されていません。" });
+  let result;
+  try { result = db.reviewRestoredEntryMail(req.params.sid, input, operator); }
+  catch (_) { return res.status(503).json({ error: "送信記録を照合できませんでした。保留のままです。" }); }
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  if (result.queued) {
+    if (input.kind === "change") scheduleEntryChangeMail();
+    else scheduleEntryMail(req.params.sid);
+  }
+  res.status(result.queued ? 202 : 200).json(result);
 });
 
 // 申込の一覧(件数・修正・シート反映・別団体との重複)。金銭の収受は扱わない。
