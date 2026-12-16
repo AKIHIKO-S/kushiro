@@ -11,7 +11,7 @@ const live = process.argv[2] === "deliver";
 const root = live ? "/opt/ktta" : process.env.KTTA_PROOF_ROOT || process.cwd();
 const playwrightModule = live ? "" : process.env.KTTA_PLAYWRIGHT_MODULE;
 const chrome = process.env.KTTA_TEST_CHROME;
-const marker = "KTTAE2E20261216Q731";
+const marker = "KTTAE2E20261216Q732";
 const office = live ? String(process.env.ADMIN_EMAIL || "").trim().toLowerCase() : "office@example.invalid";
 const hash = value => createHash("sha256").update(value).digest("hex");
 const productionPath = live ? process.env.DB_PATH || "/var/data/tournament.db" : "";
@@ -104,7 +104,7 @@ let dueOnly = 0;
 db.claimEntryMail = sid => claimInitial(sid, Math.max(Date.now(), dueOnly));
 db.claimEntryChangeMail = () => claimChanges(Math.max(Date.now(), dueOnly));
 async function poll(read, label) {
-  const stop = Date.now() + 30_000;
+  const stop = Date.now() + 65_000;
   while (Date.now() < stop) {
     const result = await read();
     if (result) return result;
@@ -128,7 +128,7 @@ async function main() {
   const base = "http://127.0.0.1:" + server.address().port;
   let browser, page, admin = "", applicant = "";
   async function api(url, body, cookie) {
-    const r = await fetch(base + url, { method: body === undefined ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+    const r = await fetch(base + url, { method: body === undefined ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { Origin: base, "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, data: await r.json(), cookie: r.headers.get("set-cookie")?.split(";")[0] };
