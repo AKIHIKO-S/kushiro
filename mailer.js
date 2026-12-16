@@ -226,7 +226,7 @@ function authoritativeFees(tournament, entries) {
 }
 
 function applicantMail(opts, title, detail) {
-  return entryMailBody(opts, { title, detail, contact: signatureMail, site: signatureSite, subscriptions: signatureForm });
+  return entryMailBody(opts, { title, detail, site: signatureSite, subscriptions: signatureForm });
 }
 
 // ── 本人控えメール ─────────────────────────────────────
