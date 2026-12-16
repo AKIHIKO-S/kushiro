@@ -3,6 +3,7 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const Database = require("better-sqlite3");
 const { createJournal, journalPath, privateJournalExists, deliveryKey, deliveryFingerprint } = require("../lib/entry-mail-recovery");
@@ -100,8 +101,14 @@ function r2Storage(remote, command) {
       return list.toString().split(/\r?\n/).includes(archiveName) ? cat() : null;
     },
     writeAndVerify(bytes) {
-      command(["rcat", object, "--size", String(bytes.length)], bytes);
-      if (!cat().equals(bytes)) throw new Error("R2への書き込み後に内容の一致を確認できません");
+      // 本番のDB退避と同じ、ファイルを指定する転送を使う。
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-entry-mail-r2-"));
+      try {
+        const file = path.join(dir, archiveName);
+        fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+        command(["copy", file, bucket + "/", "--no-traverse", "--ignore-times"]);
+        if (!cat().equals(bytes)) throw new Error("R2への書き込み後に内容の一致を確認できません");
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     },
   };
 }
@@ -139,15 +146,19 @@ if (require.main === module) {
     if (process.argv.length !== 3 || !["backup", "recover"].includes(action))
       throw new Error("backup または recover を指定してください");
     process.umask(0o077);
-    const command = (args, input) => {
+    const command = args => {
       try {
         return execFileSync(process.env.RCLONE_CMD || "rclone",
           ["--contimeout", "8s", "--timeout", "20s", "--retries", "1", "--low-level-retries", "2", ...args], {
             env: { PATH: process.env.PATH, HOME: os.homedir(), ...(process.env.RCLONE_CONFIG ? { RCLONE_CONFIG: process.env.RCLONE_CONFIG } : {}) },
-            stdio: ["pipe", "pipe", "pipe"], input, timeout: 30000, maxBuffer: maxCompressed + 2048,
+            stdio: ["ignore", "pipe", "pipe"], timeout: 30000, maxBuffer: maxCompressed + 2048,
           });
       } catch (error) {
-        throw new Error("R2処理に失敗しました (" + args[0] + ": " + (error.code || error.status || "timeout") + ")");
+        const stderr = String(error.stderr || "");
+        // バケット情報や認証情報を含み得るため、既知の応答コードだけを記録する。
+        const category = stderr.match(/\b(?:AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|MissingContentLength|NotImplemented|InvalidArgument|InvalidRequest|NoSuchBucket|NoSuchKey|ServiceUnavailable|InternalError|SlowDown)\b/)?.[0];
+        const http = stderr.match(/status\s*code\s*[:=]?\s*([45]\d\d)\b/i)?.[1];
+        throw new Error("R2処理に失敗しました (" + [args[0], error.code || error.status || "timeout", category, http].filter(Boolean).join(" ") + ")");
       }
     };
     const dbPath = process.env.DB_PATH || "/var/data/tournament.db";

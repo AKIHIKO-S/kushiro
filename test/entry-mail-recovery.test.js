@@ -223,17 +223,20 @@ test("申込DBから独立した最新のR2送信記録で、新サーバーの�
   const inbox = [];
   let object, writes = 0;
   const filename = "ktta-entry-mail-accepted-v1.json.gz";
-  const storage = r2Storage("r2:ktta-fixture/db/", (args, bytes) => {
+  const storage = r2Storage("r2:ktta-fixture/db/", args => {
     if (args[0] === "lsf") {
       assert.equal(args[1], "r2:ktta-fixture/");
       return Buffer.from(object ? filename + "\n" : "");
     }
-    assert.equal(args[1], "r2:ktta-fixture/" + filename);
-    if (args[0] === "cat") return Buffer.from(object);
-    assert.equal(args[0], "rcat");
-    assert.equal(Number(args[3]), bytes.length);
+    if (args[0] === "cat") {
+      assert.equal(args[1], "r2:ktta-fixture/" + filename);
+      return Buffer.from(object);
+    }
+    assert.equal(args[0], "copy");
+    assert.equal(path.basename(args[1]), filename);
+    assert.equal(args[2], "r2:ktta-fixture/");
     writes++;
-    object = Buffer.from(bytes);
+    object = fs.readFileSync(args[1]);
   });
   const original = await launch(t, dir, "original", inbox);
   const confirmed = await original.command("seed", { label: "R2採録済み" });

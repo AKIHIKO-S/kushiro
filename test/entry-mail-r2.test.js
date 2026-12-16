@@ -67,13 +67,21 @@ test("送信台帳導入前の受付済みは読み取りで退避し、未受�
 test("R2書き込み後の不一致や読み取り障害を成功にしない", () => {
   const bytes = gzip([[fingerprint, capturedAt]]);
   let writes = 0;
-  const corrupt = r2Storage("r2:ktta-fixture/db/", ([verb], input) => {
-    if (verb === "rcat") { writes++; assert.deepEqual(input, bytes); return Buffer.alloc(0); }
+  let staged;
+  const corrupt = r2Storage("r2:ktta-fixture/db/", ([verb, file]) => {
+    if (verb === "copy") {
+      writes++;
+      staged = file;
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+      return Buffer.alloc(0);
+    }
     if (verb === "cat") return Buffer.from("wrong");
     throw new Error("fixture");
   });
   assert.throws(() => corrupt.writeAndVerify(bytes), /一致を確認できません/);
   assert.equal(writes, 1);
+  assert.equal(fs.existsSync(staged), false, "検証の成否にかかわらず私用の一時ファイルを残さない");
   assert.throws(() => backup("unused", r2Storage("r2:ktta-fixture/db/", () => { throw new Error("R2 unavailable"); })), /R2 unavailable/);
   assert.throws(() => r2Storage("other:ktta-fixture/db/"), /バックアップ先/);
 });
