@@ -77,21 +77,27 @@ wait_for_upload() {
   echo "試験タイマーの第$count世代を確認できませんでした" >&2
   return 1
 }
-wait_for_upload 1
-first=$(systemctl show "$unit.timer" -p LastTriggerUSecMonotonic --value)
+first=$(wait_for_upload 1)
+printf '%s\n' "$first"
 check_version
 phase read1 no
 phase second yes
 
-wait_for_upload 2
-second=$(systemctl show "$unit.timer" -p LastTriggerUSecMonotonic --value)
+second=$(wait_for_upload 2)
+printf '%s\n' "$second"
 systemctl stop "$unit.timer"
-[[ "$first" =~ ^[1-9][0-9]+$ && "$second" =~ ^[1-9][0-9]+$ ]]
-interval=$(((second-first)/1000000))
-[[ "$interval" -ge 294 && "$interval" -le 306 ]]
-printf 'MAIL_TIMER_PROOF {"stage":"real_timer","scheduledRuns":2,"intervalSeconds":%d,"manualBackupStarts":0}\n' "$interval"
 check_version
 phase late yes
 phase recover no
 phase inspect yes
 check_version
+
+# systemctl の表示用時刻ではなく、退避処理が記録した時刻で実際の間隔を測る。
+/usr/bin/node - "$first" "$second" <<'NODE'
+const assert = require("node:assert/strict");
+const runs = process.argv.slice(2).map(line => JSON.parse(line.slice("[entry-mail-r2] ".length)));
+const intervalMilliseconds = Date.parse(runs[1].captured_at) - Date.parse(runs[0].captured_at);
+assert.ok(intervalMilliseconds >= 294000 && intervalMilliseconds <= 306000, "自動退避の間隔: " + intervalMilliseconds + "ミリ秒");
+console.log("MAIL_TIMER_PROOF " + JSON.stringify({ stage: "real_timer", scheduledRuns: runs.length,
+  intervalMilliseconds, manualBackupStarts: 0 }));
+NODE
