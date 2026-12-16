@@ -90,7 +90,7 @@ jobs:
           key: ${{ secrets.ORACLE_SSH_KEY }}
           port: 22
           envs: DEPLOY_SHA,RELEASE_BUMP,PREFLIGHT_ONLY
-          script_stop: true
+          # script_stop は複数行の入力にも終了コード確認を挿入する。停止はリモート側の set -e に任せる。
           script: |
             set -e
             # オーナーが締め出される構成なら、稼働版・DBを書き換える前に停止する。
@@ -169,7 +169,7 @@ jobs:
             echo "=== デプロイ完了 ==="
 
       - name: Notify on failure
-        if: failure()
+        if: failure() && github.ref == 'refs/heads/main' && !inputs.preflight_only
         run: |
           echo "::error::Oracle Cloud デプロイまたは送信記録のR2確認に失敗"
           echo "起動に失敗した場合は、現在の稼働状況と直前の版を確認してからソースだけを戻します。DBは自動で巻き戻しません。"
