@@ -2,6 +2,7 @@ const Database = require("better-sqlite3");
 const crypto = require("crypto");
 const {teamKey:identityTeam,affiliationMatch,rosterEvidence}=require("./lib/historical-affiliation");
 const {createHistoricalIdentityDisplay} = require("./lib/historical-identity-display");
+const {advancementOf} = require("./lib/historical-advance");
 
 const ROUNDS = new Map([
   ["予備戦", 0],
@@ -821,7 +822,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     function group(tid,event) {
       if(!groups.has(tid))groups.set(tid,new Map());
       const events=groups.get(tid);
-      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),saved:0,blocked:0,ready:0,people:0,missing:0,merged:0,paired:isDoubles({event})});
+      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),voided:new Set(),reached:new Map(),candidates:[],
+        saved:0,blocked:0,ready:0,decided:0,registrable:0,people:0,missing:0,merged:0,paired:isDoubles({event})});
       return events.get(event);
     }
     for(const s of sql.prepare("SELECT tournament_id,event,slot,name,team,partner_name,partner_team,player_id,partner_player_id,disposition FROM historical_review_slots").iterate()) {
@@ -832,8 +834,12 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     }
     for(const m of sql.prepare('SELECT tournament_id,event,round,status,result_source,review_state,review_note,player1_name,player2_name,player1_team,player2_team,'+
         'winner_name,loser_name,winner_team,loser_team,winner_id,loser_id,historical_winner_partner_id,historical_loser_partner_id,'+
-        'historical_winner_partner_name,historical_loser_partner_name FROM matches WHERE event<>? AND (status=? OR (status=? AND review_state IN (?,?)))')
-        .iterate("","completed","void","recheck","resolved")) {
+        'historical_winner_partner_name,historical_loser_partner_name FROM matches WHERE event<>? AND (status=? OR (status=? AND review_state IN (?,?,?)))')
+        .iterate("","completed","void","recheck","resolved","void")) {
+      if(m.status==="void" && m.review_state==="void") {
+        groups.get(m.tournament_id)?.get(m.event)?.voided.add(pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser")));
+        continue;
+      }
       const record=bracketReviewNote(m);
       if(m.status==="void" && m.review_state!=="recheck" && !record)continue;
       let g=groups.get(m.tournament_id)?.get(m.event);
@@ -845,24 +851,36 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if(!g?.slots.size)continue;
       g.registered.add(record?pairKey(m.round,key(m.player1_name,m.player1_team),key(m.player2_name,m.player2_team)):
         pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser")));
+      if(m.status==="completed")for(const side of sides) {
+        const k=matchKey(m,side);
+        g.reached.set(k,Math.max(g.reached.get(k) ?? -1,ROUNDS.get(m.round) ?? -1));
+      }
     }
     for(const events of groups.values())for(const g of events.values())for(const s of g.slots.values()) {
       // 同じ選手が複数の回戦に登場しても、出場枠の各人を一度だけ数える。
       s.count=Number(!s.first)+Number(g.paired && !s.partner);
       if(s.count && !s.absent){g.missing++;g.people+=s.count;}
     }
-    for(const c of sql.prepare("SELECT tournament_id,event,round,slot_a,slot_b FROM historical_review_candidates").iterate()){
-      const g=groups.get(c.tournament_id).get(c.event);
-      const a=g.slots.get(c.slot_a),b=g.slots.get(c.slot_b);
-      if(!a || !b || g.registered.has(pairKey(c.round,a.key,b.key)))continue;
-      if(a.count || b.count)g.blocked++;
-      else g.ready++;
+    for(const c of sql.prepare("SELECT tournament_id,event,candidate_no,round,slot_a,slot_b,source FROM historical_review_candidates").iterate())
+      groups.get(c.tournament_id).get(c.event).candidates.push(c);
+    for(const events of groups.values())for(const g of events.values()) {
+      if(!g.candidates.length)continue;
+      const pair=c=>pairKey(c.round,g.slots.get(c.slot_a)?.key,g.slots.get(c.slot_b)?.key);
+      const reached=new Map([...g.slots].flatMap(([slot,s])=>g.reached.has(s.key)?[[slot,g.reached.get(s.key)]]:[]));
+      const decide=advancementOf(g.candidates,{rank:round=>ROUNDS.get(round),reached,voided:c=>g.voided.has(pair(c))});
+      for(const c of g.candidates) {
+        const a=g.slots.get(c.slot_a),b=g.slots.get(c.slot_b);
+        if(!a || !b || g.registered.has(pair(c)))continue;
+        const settled=!!decide(c,[c.slot_a,c.slot_b].filter(slot=>g.slots.get(slot).absent)).slot;
+        if(!a.count && !b.count) {g.ready++;g.registrable+=Number(settled);}
+        else {g.blocked++;g.decided+=Number(settled);}
+      }
     }
     const items=[];
     for(const t of sql.prepare("SELECT id,name,date FROM tournaments ORDER BY date DESC,name,id").iterate()) {
       const events=[];
-      for(const {event,saved,blocked,ready,people,missing,merged} of groups.get(t.id)?.values() || []) {
-        if(saved || blocked || ready || missing)events.push({event,saved,blocked,ready,people,missing,merged});
+      for(const {event,saved,blocked,ready,decided,registrable,people,missing,merged} of groups.get(t.id)?.values() || []) {
+        if(saved || blocked || ready || missing)events.push({event,saved,blocked,ready,decided,registrable,people,missing,merged});
       }
       if(events.length)items.push({...t,events:events.sort((a,b)=>a.event.localeCompare(b.event,"ja",{numeric:true}))});
     }
@@ -982,6 +1000,10 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const rawCandidates = sql.prepare(`SELECT candidate_no,round,slot_a,slot_b,source FROM historical_review_candidates
       WHERE tournament_id=? AND event=? ORDER BY candidate_no`).all(tid,event);
     const absentSlots = new Set(slots.filter(s=>s.disposition==="absent").map(s=>s.slot));
+    const voided = new Set(allMatches.filter(m=>m.status==="void" && m.review_state==="void")
+      .map(m=>pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser"))));
+    const decide = advancementOf(rawCandidates,{rank:round=>ROUNDS.get(round),reached:lastRound,
+      voided:c=>voided.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b)))});
     const candidates = rawCandidates.filter(c => !registered.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))))
       .map(c=>{
         const evidence=resultEvidence(c.source);
@@ -1001,7 +1023,9 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         // 勝者枠の記載と進出が矛盾せず、その枠に確かなゲーム数がある場合だけ返す。
         const sourceGames=confirmedWinner && games && validGameScore(...games) &&
           declared.every(slot=>slot===confirmedWinner) && !UNCERTAIN_RESULT.test(evidence) ? games : null;
-        return {...c, advanced_slots:advanced,source_winner_slot:sourceWinner,
+        const decided=decide(c,absent);
+        return {...c, decided_winner_slot:decided.slot,decided_kind:decided.kind,decided_basis:decided.basis,decided_hold:decided.hold,
+          advanced_slots:advanced,source_winner_slot:sourceWinner,
           confirmed_winner_slot:confirmedWinner,source_games:sourceGames,source_games_winner_slot:sourceGames ? confirmedWinner : null,
           walkover_note:walkover.note,walkover_winner_slot:walkover.winner,result_kind_pending:kindPending};
       });
@@ -1395,16 +1419,17 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         const hinted=candidates.get(n);
         const note=typeof input.evidence==="string" ? input.evidence.trim().slice(0,400) : "";
         const hasEvidence=!!note && !UNCERTAIN_RESULT.test(note);
+        const settled=hinted.decided_winner_slot===winner.slot && hinted.decided_kind===kind;
         if (explicitScore && kind==="played" && hinted.source_games_winner_slot===winner.slot &&
             hinted.source_games && (winner_sets!==hinted.source_games[0] || loser_sets!==hinted.source_games[1]) && !hasEvidence) {
           hold("原本メモのゲーム数と異なります。確認した原本の記載を入力してください");continue;
         }
-        if (kind==="walkover" && hinted.walkover_winner_slot!==winner.slot && !supportsWalkover(note,winner.slot,loser.slot)) {
+        if (kind==="walkover" && !settled && hinted.walkover_winner_slot!==winner.slot && !supportsWalkover(note,winner.slot,loser.slot)) {
           hold("試合の種別を確認し、原本の棄権・不戦勝の記載を入力してください");continue;
         }
         const playedNeedsEvidence=hinted.walkover_winner_slot ||
           (hinted.result_kind_pending && (hinted.walkover_note || input.verified_kind!==true));
-        if (kind==="played" && playedNeedsEvidence && !hasEvidence) {
+        if (kind==="played" && !settled && playedNeedsEvidence && !hasEvidence) {
           hold("試合の種別を確認し、通常試合と判断した原本の記載を入力してください");continue;
         }
         if ((hinted.advanced_slots.length>1 || (hinted.source_winner_slot && hinted.source_winner_slot!==winner.slot)) && !hasEvidence) {
@@ -1433,6 +1458,53 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     }).immediate();
   }
 
+  /**
+   * 原本で勝ち上がりが決まり、両側の選手IDがそろった対戦を登録する。
+   * targets は [種目, 枠番号の配列] の一覧。枠番号を null にすると種目内の全対戦を対象にする。
+   * IDがそろっているのに登録できない対戦は、理由を付けて held に返す。
+   */
+  function advanceDecided(tid,targets,actor,recordOp) {
+    return sql.transaction(() => {
+      const rows=[], held=[], saved=[];
+      for (const [event,only] of targets) {
+        const ledger=getLedger(tid,event);
+        if (ledger.error || !ledger.has_roster) continue;
+        const slots=new Map(ledger.slots.map(s=>[s.slot,s]));
+        const projected={...ledger,matches:[...ledger.matches]};
+        const person=slot=>viewSide(slotPeople(slot,!!slot.partner_name));
+        const listed=ledger.candidates.filter(c=>!only || [c.slot_a,c.slot_b].some(n=>only.includes(n)))
+          .sort((a,b)=>ROUNDS.get(b.round)-ROUNDS.get(a.round) || a.candidate_no-b.candidate_no);
+        const plan=[];
+        for (const c of listed) {
+          const a=slots.get(c.slot_a), b=slots.get(c.slot_b), kind=c.decided_kind;
+          if (!a || !b) continue;
+          const [winner,loser]=c.decided_winner_slot===b.slot ? [b,a] : [a,b];
+          const reason=ledger.issues.length ? "台帳に確認事項があります" :
+            c.decided_winner_slot ? checkMatch(projected,winner,loser,c.round,kind) : c.decided_hold;
+          if (reason) {
+            if (!winner.identity_missing && !loser.identity_missing) held.push({event,round_label:ledger.round_labels[c.round] || c.round,
+              candidate_no:c.candidate_no,people:[winner,loser].map(person),reason});
+            continue;
+          }
+          const sets=kind==="played" ? priorResult(resultEvidence(c.source),winner.slot)?.sets : null;
+          const spec={round:c.round,winner,loser,kind,winnerSets:sets?.[0] ?? null,loserSets:sets?.[1] ?? null,
+            evidence:`原本の勝ち上がりから${kind==="played"?"勝敗":"不戦勝"}を登録（${c.decided_basis}）。 ${c.source}`.slice(0,400)};
+          plan.push(spec);
+          projected.matches.push(projectedMatch(spec));
+          rows.push({event,round:c.round,round_label:ledger.round_labels[c.round] || c.round,candidate_no:c.candidate_no,kind,
+            winner_slot:winner.slot,loser_slot:loser.slot,winner:person(winner),loser:person(loser),sets});
+        }
+        for (const spec of plan) saved.push(writeMatch(tid,event,ledger,spec,actor));
+        if (plan.length) registerStages(tid,event);
+      }
+      // 取り消しは ID の照合と分け、登録した勝敗だけを先に戻せるようにする。
+      if (recordOp && saved.length) recordOp(tid,"historical_match_advance",`勝ち上がりが決まっている過去結果を登録（${saved.length}試合）`,
+        saved,saved.map(id=>({id,status:"void",review_state:"void",public_player_history:0})));
+      const token=crypto.createHash("sha256").update(JSON.stringify([tid,rows])).digest("hex");
+      return {rows,held,token};
+    }).immediate();
+  }
+
   function voidMatch(tid,event,id,actor) {
     return sql.transaction(() => {
       const match = sql.prepare("SELECT id,result_source,status FROM matches WHERE id=? AND tournament_id=? AND event=?").get(id,tid,event);
@@ -1444,7 +1516,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     })();
   }
 
-  return { readIdentityOverview, identityOverview, overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, voidMatch, close: () => { if (!connection) sql.close(); } };
+  return { readIdentityOverview, identityOverview, overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, advanceDecided, voidMatch, close: () => { if (!connection) sql.close(); } };
 }
 
 module.exports = { createHistoricalReviewStore };
