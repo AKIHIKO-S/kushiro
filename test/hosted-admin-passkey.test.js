@@ -1,0 +1,179 @@
+const { test, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const { once } = require("node:events");
+const { authenticator } = require("./_passkey-authenticator");
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-hosted-admin-"));
+const marker = path.join(work, "emergency");
+const origin = "https://hosted.example.invalid";
+const password = "Fixture-pass1";
+Object.assign(process.env, {
+  NODE_ENV: "test", KTTA_TEST_PASSKEY_REQUIRED: "1", KTTA_TEST_EMERGENCY_FILE: marker, KTTA_APP_MODE: "entry",
+  PUBLIC_BASE_URL: origin, DB_PATH: ":memory:", ADMIN_KEY: "fixture-admin", OWNER_KEY: "fixture-owner",
+  ALLOW_LEGACY_KEY_HEADERS: "1",
+});
+const db = require("../db");
+const mailer = require("../mailer");
+const { app } = require("../server");
+const accounts = db.operatorAccounts;
+after(() => fs.rmSync(work, { recursive: true, force: true }));
+
+async function serve(t) {
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  let nextIp = 2;
+  return (url, { cookie, method = "GET", body, ip = "192.0.2." + nextIp++, source = origin, headers } = {}) => fetch(base + url, {
+    method, headers: { Origin: source, "X-Forwarded-For": ip, "Content-Type": "application/json",
+      ...(cookie && { Cookie: cookie }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+const header = r => r.headers.get("set-cookie")?.split(";")[0] || "";
+const cookie = token => "ktta_session=" + token;
+const auth = "/api/auth/admin";
+const sessionPath = "/api/auth/session";
+const role = id => "/api/owner/operators/" + id + "/owner";
+
+async function makeAccount(email, owner = false) {
+  const { token } = accounts.issue(email);
+  const { id } = await accounts.accept(token, password, "合成 担当");
+  if (owner) assert.equal(accounts.setOwner(id, true).ok, true);
+  return { id, email };
+}
+
+test("本番向け: 初回・予備コードは登録専用。個人パスキーで権限付与・復旧・復元の本人確認ができる", async t => {
+  const request = await serve(t);
+  const post = (url, body, who) => request(url, { method: "POST", body, cookie: who });
+  const codes = new Map();
+  t.mock.method(mailer, "isEnabled", () => true);
+  t.mock.method(mailer, "sendOperatorLoginCode", async (address, code) => codes.set(address, code));
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const who = async session => (await request(sessionPath, { cookie: session })).json();
+  const options = async (url, session, reauth = false) => {
+    const result = await post(auth + url, reauth ? { reauth } : {}, session);
+    assert.equal(result.status, 200, await result.clone().text());
+    return result.json();
+  };
+  const deviceLogin = async (device, session, reauth = false) => {
+    const req = await options("/passkey/options", session, reauth);
+    const r = await post(auth + "/passkey/verify", { flow: req.flow, response: device.get(req.options), reauth }, session);
+    assert.equal(r.status, 200, await r.clone().text());
+    return header(r);
+  };
+  const enroll = async (setup, device) => {
+    const opt = await options("/passkeys/options", setup);
+    const result = await post(auth + "/passkeys", { flow: opt.flow, response: device.create(opt.options) }, setup);
+    assert.equal(result.status, 201, await result.clone().text());
+    assert.equal((await who(setup)).enrollment_required, undefined);
+    return deviceLogin(device);
+  };
+  const passwordStep = async (email, trusted) => (await post(auth + "/password", { email, password }, trusted)).json();
+  const owner = await makeAccount("owner-fixture@example.invalid", true);
+  const general = await makeAccount("general-fixture@example.invalid");
+  const old = cookie(accounts.createSession(owner.id).token);
+  assert.equal((await who(old)).authenticated, false);
+  assert.equal((await request("/api/tournaments", { cookie: old })).status, 401);
+
+  const enrollment = async account => {
+    const trusted = "ktta_trusted=" + accounts.security.trust(account.id).token;
+    const step = await passwordStep(account.email, trusted);
+    assert.equal(step.need_code, true, "既存の記憶済み端末も認証を省略しない");
+    assert.equal(step.sent, true);
+    const r = await post(auth + "/code", { challenge: step.challenge, code: codes.get(account.email), remember: true });
+    assert.equal(r.status, 200, await r.clone().text());
+    assert.equal(r.headers.getSetCookie().length, 1);
+    assert.deepEqual(await r.json(), { ok: true, enrollment_required: true });
+    return header(r);
+  };
+  const setup = await enrollment(owner);
+  assert.equal((await who(setup)).enrollment_required, true);
+  assert.equal((await request("/api/tournaments", { cookie: setup })).status, 401);
+  assert.equal((await post(role(general.id), { granted: true }, setup)).status, 403);
+  assert.equal((await post(auth + "/backup-codes", {}, setup)).status, 401);
+
+  const ownerDevice = authenticator(origin);
+  let ownerCookie = await enroll(setup, ownerDevice);
+  assert.equal((await who(ownerCookie)).principal_type, "owner");
+  assert.equal((await request("/api/owner/operators", { cookie: ownerCookie })).status, 200);
+  assert.equal((await post(role(general.id), { granted: true }, ownerCookie)).status, 409, "登録済みパスキーのない相手は昇格させない");
+  assert.equal((await post(role(owner.id), { granted: false }, ownerCookie)).status, 409, "最後のオーナーを維持する");
+
+  const generalDevice = authenticator(origin);
+  const generalCookie = await enroll(await enrollment(general), generalDevice);
+  assert.equal((await who(generalCookie)).principal_type, "admin");
+  assert.equal((await post(role(general.id), { granted: true }, generalCookie)).status, 403);
+  clock += 16 * 60_000;
+  for (const route of [role(general.id), "/api/admin/snapshots/restore", "/api/owner/restore-upload"]) {
+    const stale = await post(route, { granted: true }, ownerCookie);
+    assert.equal(stale.status, 403, route);
+    assert.equal((await stale.json()).relogin, true, route);
+  }
+  const reauth = await options("/passkey/options", ownerCookie, true);
+  assert.equal(reauth.options.allowCredentials.length, 1);
+  ownerCookie = await deviceLogin(ownerDevice, ownerCookie, true);
+  assert.equal((await post(role(general.id), { granted: true }, ownerCookie)).status, 200);
+  assert.equal((await who(generalCookie)).principal_type, "owner");
+  assert.equal((await post(role(general.id), { granted: false }, ownerCookie)).status, 200);
+  assert.equal((await who(generalCookie)).principal_type, "admin");
+
+  const backup = (await (await post(auth + "/backup-codes", {}, ownerCookie)).json()).codes[0];
+  const reset = accounts.issueReset(owner.email);
+  assert.equal((await post(auth + "/activate", { token: reset.token, password })).status, 200);
+  assert.equal((await who(ownerCookie)).authenticated, false, "パスワード変更で既存セッションは失効");
+  const fallback = await passwordStep(owner.email);
+  assert.equal(fallback.backup_only, true);
+  assert.equal(fallback.sent, false, "登録済みのパスキーはメール認証だけでは追加できない");
+  assert.equal((await post(auth + "/code/resend", { challenge: fallback.challenge })).status, 403);
+  const recovery = await post(auth + "/backup-code", { challenge: fallback.challenge, code: backup });
+  assert.equal(recovery.status, 200);
+  const again = await passwordStep(owner.email);
+  assert.equal((await post(auth + "/backup-code", { challenge: again.challenge, code: backup })).status, 401);
+  const renewed = await enroll(header(recovery), authenticator(origin));
+  assert.equal((await who(renewed)).principal_type, "owner");
+  const approved = await post("/api/owner/operators/" + general.id + "/passkey-recovery", {}, renewed);
+  assert.equal(approved.status, 200);
+  assert.equal((await who(generalCookie)).authenticated, false);
+  assert.equal((await passwordStep(general.email)).sent, true, "再登録の許可後、メールで本人確認して再開できる");
+});
+
+test("本番向け: 共通キーは指定した時間・回線だけ。閉じたら既存セッションも失効する", async t => {
+  const request = await serve(t);
+  const ip = "192.0.2.100";
+  const attempt = (type, key, address = ip, source = origin) => request("/api/auth/" + type + "/session", {
+    method: "POST", body: { key }, ip: address, source,
+  });
+  const flags = async () => (await request(sessionPath, { ip })).json();
+  assert.equal((await flags()).emergency_owner, false);
+  assert.equal((await attempt("owner", "fixture-owner")).status, 403);
+  assert.equal((await attempt("admin", "fixture-admin")).status, 403);
+  const old = db.createAuthSession({ principal_type: "owner", principal_id: "fixture-legacy" });
+  assert.equal((await request("/api/owner/operators", { ip, cookie: cookie(old.token) })).status, 403);
+  const open = deadline => fs.writeFileSync(marker, crypto.randomBytes(16).toString("hex") + " " + deadline + " " + ip + "\n", { mode: 0o644 });
+  const now = Math.floor(Date.now() / 1000);
+  open(now + 910);
+  assert.equal((await flags()).emergency_owner, false);
+  open(now + 300);
+  assert.equal((await flags()).emergency_owner, true);
+  assert.equal((await request("/api/owner/operators", { ip, headers: { "X-Owner-Key": "fixture-owner" } })).status, 403);
+  assert.equal((await attempt("owner", "fixture-owner", "192.0.2.101")).status, 403);
+  assert.equal((await attempt("owner", "fixture-owner", ip, "https://other.example.invalid")).status, 403);
+  const admitted = await attempt("owner", "fixture-owner");
+  assert.equal(admitted.status, 200);
+  assert.equal((await request("/api/owner/operators", { ip, cookie: header(admitted) })).status, 200);
+  const admin = await attempt("admin", "fixture-admin");
+  assert.equal(admin.status, 200);
+  assert.equal((await request("/api/tournaments", { ip, cookie: header(admin) })).status, 200);
+  fs.unlinkSync(marker);
+  assert.equal((await request("/api/owner/operators", { ip, cookie: header(admitted) })).status, 403);
+  open(now + 300);
+  assert.equal((await request("/api/owner/operators", { ip, cookie: header(admitted) })).status, 403);
+  open(now - 1);
+  assert.equal((await flags()).emergency_admin, false);
+  assert.ok(db.getOwnerAudit(10).some(row => row.action === "緊急共通キーでログイン (owner)"));
+});

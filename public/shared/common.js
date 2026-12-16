@@ -762,11 +762,18 @@
   }
 
   // ── CSV出力 ──
+  function csvText(rows) {
+    return "\uFEFF" + rows.map(row => row.map(cell => {
+      const raw = String(cell ?? "");
+      const normalized = raw.normalize("NFKC");
+      // CSVの引用符は区切りを守るだけ。文字列を保つ印は、Excelが取り除く半角の引用符にしない。
+      const needsText = typeof cell !== "number" && (/^[\p{White_Space}\p{Cc}\p{Cf}']*[=+@-]/u.test(normalized)
+        || /^[\t\r\n]/.test(normalized));
+      return '"' + (needsText ? "\u2019" : "") + raw.replace(/"/g, '""') + '"';
+    }).join(",")).join("\r\n");
+  }
   function downloadCSV(filename, rows) {
-    const csv = "\uFEFF" + rows.map(r => r.map(c =>
-      `"${String(c == null ? "" : c).replace(/"/g, '""')}"`
-    ).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([csvText(rows)], { type: "text/csv;charset=utf-8;" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = filename;
@@ -1328,7 +1335,7 @@
     lookupFurigana, parsePaste,
     fmtDate, fmtDateShort, fmtDuration, fmtScore, computePlayerStats, playerStatsSection,
     elapsedMinSince, fmtElapsedClock, startElapsedTicker,
-    createPoller, downloadCSV, downloadJSON, openModal,
+    createPoller, csvText, downloadCSV, downloadJSON, openModal,
     logoHTML, statusBadge,
     HOKKAIDO_BRANCHES, DOUKAI_BRANCHES, normalizeBranch, officialBranch, branchColor, branchColorMap, branchBadge,
     branchGradient, branchHeroBg,

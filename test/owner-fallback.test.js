@@ -24,9 +24,11 @@ const routes = [
   ["GET", entry + "/entry-backup.json"], ["GET", entry + "/entry-backup.xlsx"],
   ["POST", entry + "/entry-restore/preview"], ["POST", entry + "/entry-restore"],
 ];
-async function serve(t, env, key) {
+async function serve(t, env, key, standalone = false) {
   process.env.NODE_ENV = env;
   process.env.OWNER_KEY = key;
+  if (standalone) process.env.KTTA_ADMIN_PROFILE = "standalone";
+  else delete process.env.KTTA_ADMIN_PROFILE;
   delete require.cache[require.resolve("../server")];
   const { app } = require("../server");
   const s = await new Promise(resolve => {
@@ -41,10 +43,10 @@ function session(type) {
   return { Cookie: "ktta_session=" + s.token };
 }
 
-for (const [label, env, key] of [["開発・鍵なし", "test", ""], ["本番設定・鍵なし", "production", ""],
+for (const [label, env, key, standalone] of [["開発・鍵なし", "test", ""], ["会場版の本番設定・鍵なし", "production", "", true],
   ["管理鍵と同じ", "test", process.env.ADMIN_KEY]]) {
   test(label + ": 重要ファイルは既存セッションでも停止する", async t => {
-    const call = await serve(t, env, key);
+    const call = await serve(t, env, key, standalone);
     const admin = session("admin"), owner = session("owner");
     assert.equal((await (await call("GET", "/api/owner/configured")).json()).configured, false);
     for (const [method, url] of routes) {
@@ -55,9 +57,16 @@ for (const [label, env, key] of [["開発・鍵なし", "test", ""], ["本番設
     assert.equal(db.listSnapshots().length, 0);
   });
 }
-test("認証済み管理者は大会帳票のみ、オーナーは重要ファイルを扱える", async t => {
-  const call = await serve(t, "production", "synthetic-owner");
-  const owner = session("owner"), admin = session("admin");
+test("本番では共通キーがなくても、個人認証したオーナーは重要ファイルを扱える", async t => {
+  const call = await serve(t, "production", "");
+  const named = async role => {
+    const invited = db.operatorAccounts.issue(role + "@example.invalid");
+    const { id } = await db.operatorAccounts.accept(invited.token, "Fixture-pass1", "合成 担当");
+    if (role === "owner") db.operatorAccounts.setOwner(id, true);
+    return { Cookie: "ktta_session=" + db.operatorAccounts.createSession(id, null, "passkey").token };
+  };
+  const owner = await named("owner"), admin = await named("admin");
+  assert.equal((await call("POST", "/api/auth/owner/session")).status, 403);
   for (const [method, url] of routes) {
     for (const auth of [{}, admin]) {
       const r = await call(method, url, auth);

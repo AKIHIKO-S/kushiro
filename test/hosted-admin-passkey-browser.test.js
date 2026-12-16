@@ -1,0 +1,93 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const path = require("node:path");
+const { authenticator } = require("./_passkey-authenticator");
+
+test("ブラウザ: パスキー初回登録とオーナー権限付与の再確認を通せる", {
+  skip: !process.env.KTTA_PLAYWRIGHT_MODULE && "Playwright の指定時に実行",
+  timeout: 45000,
+}, async t => {
+  Object.assign(process.env, {
+    NODE_ENV: "test", DB_PATH: ":memory:", KTTA_TEST_PASSKEY_REQUIRED: "1", KTTA_APP_MODE: "entry",
+    ADMIN_KEY: "fixture-admin", OWNER_KEY: "fixture-owner",
+  });
+  const db = require("../db");
+  const mailer = require("../mailer");
+  const { app } = require("../server");
+  const accounts = db.operatorAccounts;
+  const password = "Fixture-pass1";
+  const create = async email => {
+    const invite = accounts.issue(email);
+    return (await accounts.accept(invite.token, password, "合成 運営担当")).id;
+  };
+  const email = "browser-owner@example.invalid";
+  const ownerId = await create(email);
+  accounts.setOwner(ownerId, true);
+  const staffEmail = "browser-staff@example.invalid";
+  const staffId = await create(staffEmail);
+  let emailCode;
+  t.mock.method(mailer, "isEnabled", () => true);
+  t.mock.method(mailer, "sendOperatorLoginCode", async (address, code) => { if (address === email) emailCode = code; });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://localhost:" + server.address().port;
+  const site = { rpID: "localhost", origin };
+  const staffOptions = await accounts.security.registrationOptions(accounts.profile(staffId), site);
+  const staffPasskey = authenticator(origin).create(staffOptions.options);
+  assert.equal((await accounts.security.register(staffId, staffOptions.flow, staffPasskey, site, "合成端末")).ok, true);
+  const { chromium } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
+  let browser;
+  t.after(async () => {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  });
+  browser = await chromium.launch({ executablePath: process.env.KTTA_TEST_CHROME });
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(6500);
+  await page.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  const exceptions = [];
+  page.on("pageerror", error => exceptions.push(error.message));
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("WebAuthn.enable");
+  await devtools.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+
+  await page.goto(origin + "/admin/#kanri-key");
+  await page.getByRole("button", { name: "パスキーでログイン" }).waitFor();
+  assert.equal(await page.locator("#legacyLoginKey").count(), 0);
+  const dialogSize = () => page.getByRole("dialog").last().evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth }));
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    const size = await dialogSize();
+    assert.ok(size.scroll <= size.width + 1, JSON.stringify(size));
+    if (process.env.KTTA_AUTH_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.KTTA_AUTH_SCREENSHOTS, `20261216_運営ログイン_${width}.png`), animations: "disabled" });
+  }
+  await page.getByText("初めて使う方・パスキーを使えない方").click();
+  await page.getByLabel("メールアドレス", { exact: true }).fill(email);
+  await page.getByLabel("パスワード", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "本人確認へ進む" }).click();
+  await page.getByLabel("認証コード", { exact: true }).waitFor();
+  assert.match(emailCode, /^\d{6}$/);
+  await page.getByLabel("認証コード", { exact: true }).fill(emailCode);
+  await page.getByRole("button", { name: "確認してパスキーを登録" }).click();
+  await page.getByRole("button", { name: "この端末にパスキーを登録" }).click();
+  await page.getByText("登録しました。新しいパスキーでログインしてください。").waitFor();
+  await page.getByRole("button", { name: "パスキーでログイン" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.operatorRole === "owner");
+  await page.evaluate(() => A.loadPage("#players"));
+
+  now += 16 * 60_000;
+  await page.evaluate(() => { A.openOwnerPanel(); });
+  await page.getByRole("button", { name: "権限付与設定を開く" }).click();
+  page.once("dialog", d => d.accept());
+  await page.getByRole("button", { name: staffEmail + " にオーナー権限を付ける" }).click();
+  await page.getByRole("button", { name: "パスキーで本人確認" }).click();
+  await page.getByText("オーナー権限を付けました。", { exact: true }).waitFor();
+  assert.equal(accounts.isOwner(staffId), true);
+  assert.deepEqual(exceptions, []);
+});

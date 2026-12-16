@@ -29,6 +29,12 @@
       response: { clientDataJSON: toText(r.clientDataJSON), attestationObject: toText(r.attestationObject),
         transports: r.getTransports ? r.getTransports() : [] } };
   }
+  async function registerPasskey() {
+    const start = await api.post("/api/auth/admin/passkeys/options", {});
+    if (!start?.ok) return start;
+    const response = await makePasskey(start.options);
+    return api.post("/api/auth/admin/passkeys", { flow: start.flow, response });
+  }
 
   // ── 画面の部品 ──
   const feedbackLine = id => h("p", { id, role: "status", className: "text-sm ls-feedback" });
@@ -42,33 +48,81 @@
   };
 
   // ── ログイン画面に足す「パスキーでログイン」 ──
-  function passkeyBlock({ finish }) {
+  function passkeyBlock({ finish, preferred = false, reauth = false }) {
     if (!supported()) return null;
     // 結果は、押したボタンのすぐ下に出す
-    const feedback = feedbackLine("lsPasskeyFeedback");
-    const button = secondary("パスキーでログイン", { className: "btn btn-ghost ls-wide ls-passkey" });
+    const feedback = feedbackLine(reauth ? "lsReauthFeedback" : "lsPasskeyFeedback");
+    const button = (preferred ? primary : secondary)(reauth ? "パスキーで本人確認" : "パスキーでログイン",
+      { "aria-describedby": feedback.id });
     button.addEventListener("click", async () => {
       if (button.disabled) return;
       button.disabled = true;
       feedback.textContent = "端末の確認を待っています…";
       try {
-        const start = await api.post("/api/auth/admin/passkey/options", {});
+        const start = await api.post("/api/auth/admin/passkey/options", { reauth });
         if (!start?.ok) { feedback.textContent = start?.error || OFFLINE; return; }
         const response = await askForPasskey(start.options);
-        const result = await api.post("/api/auth/admin/passkey/verify", { flow: start.flow, response });
+        const result = await api.post("/api/auth/admin/passkey/verify", { flow: start.flow, response, reauth });
         if (!result?.ok) { feedback.textContent = result?.error || OFFLINE; return; }
         await finish();
       } catch (error) {
         feedback.textContent = error?.name === "NotAllowedError" || error?.name === "AbortError"
-          ? "パスキーでのログインを中止しました。登録していない場合は、メールアドレスとパスワードでログインしてください。"
-          : "パスキーでログインできませんでした。メールアドレスとパスワードでログインしてください。";
+          ? "パスキーの確認を中止しました。" : "パスキーを確認できませんでした。もう一度お試しください。";
       } finally { button.disabled = false; }
     });
     return h("div", {},
-      h("div", { className: "ls-or" }, "または"),
+      preferred ? null : h("div", { className: "ls-or" }, "または"),
       button,
       feedback,
       h("p", { className: "ls-note" }, "指紋・顔認証や画面ロックで入ります。"));
+  }
+
+  function confirmPasskey(title = "オーナーの本人確認") {
+    if (!supported()) return Promise.resolve(false);
+    return new Promise(resolve => {
+      let accepted = false;
+      const block = passkeyBlock({ preferred: true, reauth: true, finish: () => {
+        if (!modal.isConnected) return;
+        accepted = true;
+        modal.querySelector(".modal-close").click();
+      } });
+      const modal = openModal(title, block, null, { trapFocus: true });
+      const observer = new MutationObserver(() => {
+        if (modal.isConnected) return;
+        observer.disconnect();
+        resolve(accepted);
+      });
+      observer.observe(document.body, { childList: true });
+      block.querySelector("button").focus();
+    });
+  }
+
+  function openEnrollment({ finish, cancel }) {
+    const feedback = feedbackLine("lsEnrollmentFeedback");
+    const stage = h("div", { className: "ls-stack" });
+    const modal = openModal("パスキーを登録", h("div", { "data-login-form": "" }, stage, feedback,
+      link("ログインに戻る", { onClick: async () => { await cancel(modal); } })), null, { trapFocus: true });
+    const add = primary("この端末にパスキーを登録", { "aria-describedby": feedback.id });
+    stage.replaceChildren(h("p", { className: "text-sm" }, "本人確認が済みました。パスキーを登録してから運営画面にログインしてください。"), add);
+    if (!supported()) {
+      add.disabled = true;
+      feedback.textContent = "このブラウザでは登録できません。パスキーに対応するブラウザで開き直してください。";
+    }
+    add.addEventListener("click", async () => {
+      add.disabled = true;
+      feedback.textContent = "端末の確認を待っています…";
+      try {
+        const result = await registerPasskey();
+        if (!result?.ok) { feedback.textContent = result?.error || OFFLINE; return; }
+        const next = passkeyBlock({ preferred: true, finish });
+        stage.replaceChildren(next);
+        feedback.textContent = "登録しました。新しいパスキーでログインしてください。";
+        next.querySelector("button").focus();
+      } catch { feedback.textContent = "登録を完了できませんでした。端末の設定を確認してお試しください。"; }
+      finally { add.disabled = false; }
+    });
+    if (supported()) add.focus();
+    return modal;
   }
 
   // ── 認証コード / 予備コードの入力 ──
@@ -82,7 +136,7 @@
       feedback.textContent = "確認中…";
       try {
         const result = await api.post(url, body);
-        if (result?.ok) { await finish(); close(); return; }
+        if (result?.ok) { close(); await finish(result); return; }
         feedback.textContent = result?.error || OFFLINE;
       } catch { feedback.textContent = OFFLINE; }
       finally { submit.disabled = false; }
@@ -99,7 +153,7 @@
         maxlength: 7, "aria-describedby": "lsCodeFeedback" });
       const remember = h("input", { type: "checkbox", id: "lsRemember" });
       const feedback = feedbackLine("lsCodeFeedback");
-      const submit = h("button", { type: "submit", className: "btn ls-wide" }, "確認してログイン");
+      const submit = h("button", { type: "submit", className: "btn ls-wide" }, step.enrollment ? "確認してパスキーを登録" : "確認してログイン");
       const lead = h("p", { className: "text-sm ls-lead" }, limited
         ? "認証コードを送れる回数の上限に達しました。予備コードを使うか、しばらくしてからログインし直してください。"
         : sent ? step.to + " に6桁の認証コードを送りました。10分以内に入力してください。"
@@ -134,8 +188,8 @@
       } },
         lead,
         h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: input.id }, "認証コード"), input),
-        h("label", { className: "ls-check", for: remember.id }, remember, h("span", {}, "この端末では30日間、コードを聞かない")),
-        h("p", { className: "ls-note ls-note--left" }, "共用のパソコンではチェックしないでください。"),
+        step.enrollment ? null : h("label", { className: "ls-check", for: remember.id }, remember, h("span", {}, "この端末では30日間、コードを聞かない")),
+        step.enrollment ? null : h("p", { className: "ls-note ls-note--left" }, "共用のパソコンではチェックしないでください。"),
         submit);
       modal = openModal("メールで確認", h("div", { "data-login-form": "" }, form, feedback,
         h("div", { className: "ls-links" },
@@ -151,22 +205,24 @@
       const input = h("input", { className: "input ls-code", id: "lsBackup", required: true, inputmode: "numeric", autocomplete: "off",
         maxlength: 10, placeholder: "例 0000-0000", "aria-describedby": "lsBackupFeedback" });
       const feedback = feedbackLine("lsBackupFeedback");
-      const submit = h("button", { type: "submit", className: "btn ls-wide" }, "確認してログイン");
+      const submit = h("button", { type: "submit", className: "btn ls-wide" }, step.enrollment ? "確認してパスキーを登録" : "確認してログイン");
       const form = h("form", { onSubmit: event => {
         event.preventDefault();
         submitCode("/api/auth/admin/backup-code", { challenge: step.challenge, code: input.value }, feedback, submit);
       } },
-        h("p", { className: "text-sm ls-lead" }, "メールが届かないときに使います。控えてある予備コードを1つ入力してください。使ったコードは、次からは使えません。"),
+        h("p", { className: "text-sm ls-lead" }, step.backup_only
+          ? "別のパスキーを登録するには予備コードが必要です。予備コードがない場合は、オーナーへ再登録を依頼してください。"
+          : "メールが届かないときに使います。控えてある予備コードを1つ入力してください。使ったコードは、次からは使えません。"),
         h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: input.id }, "予備コード"), input),
         submit);
-      modal = openModal("予備コードでログイン", h("div", { "data-login-form": "" }, form, feedback,
+      modal = openModal(step.enrollment ? "予備コードで本人確認" : "予備コードでログイン", h("div", { "data-login-form": "" }, form, feedback,
         h("div", { className: "ls-links" },
-          link("認証コードの入力に戻る", { onClick: showMail }),
+          step.backup_only ? null : link("認証コードの入力に戻る", { onClick: showMail }),
           link("ログインに戻る", { onClick: () => { close(); back(); } }))), null, { trapFocus: true });
       input.focus();
     }
 
-    showMail();
+    if (step.backup_only) showBackup(); else showMail();
     return modal;
   }
 
@@ -198,7 +254,9 @@
 
     const fail = (feedback, result) => {
       feedback.textContent = result?.error || OFFLINE;
-      if (result?.relogin) feedback.append(secondary("ログアウトする", { onClick: () => root.A.logout() }));
+      if (result?.relogin) feedback.append(secondary("パスキーで本人確認", { onClick: async () => {
+        if (await confirmPasskey("本人確認")) feedback.textContent = "本人確認が済みました。もう一度、操作のボタンを押してください。";
+      } }));
     };
 
     async function render() {
@@ -216,7 +274,8 @@
         h("div", { className: "ls-key__text" },
           h("strong", {}, key.name || "端末"),
           h("span", {}, day(key.created) + " 登録・" + (key.last_used ? "最後に使った日 " + day(key.last_used) : "まだ使っていません"))),
-        h("button", { type: "button", className: "btn btn-ghost", "aria-label": (key.name || "端末") + " のパスキーを削除", onClick: async () => {
+        h("button", { type: "button", className: "btn btn-ghost", disabled: status.passkey_required && status.passkeys.length === 1 ? true : undefined,
+          "aria-label": (key.name || "端末") + " のパスキーを削除", onClick: async () => {
           if (!root.confirm((key.name || "端末") + " のパスキーを削除しますか。この端末では、パスキーでログインできなくなります。")) return;
           try {
             const result = await api.del("/api/auth/admin/passkeys/" + encodeURIComponent(key.id));
@@ -231,10 +290,7 @@
         add.disabled = true;
         keyFeedback.textContent = "端末の確認を待っています…";
         try {
-          const start = await api.post("/api/auth/admin/passkeys/options", {});
-          if (!start?.ok) return fail(keyFeedback, start);
-          const response = await makePasskey(start.options);
-          const result = await api.post("/api/auth/admin/passkeys", { flow: start.flow, response });
+          const result = await registerPasskey();
           if (!result?.ok) return fail(keyFeedback, result);
           toast("パスキーを登録しました。次から「パスキーでログイン」が使えます", "ok");
           await render();
@@ -267,9 +323,10 @@
           h("h3", {}, "予備コード"),
           h("p", { className: "ls-text" }, status.backup_codes_total
             ? "残り " + status.backup_codes_left + " 個（" + status.backup_codes_total + "個のうち）。作り直すと、前のコードは使えなくなります。"
-            : "まだ作っていません。認証コードのメールが届かないときに、代わりに使います。"),
+            : status.passkey_required ? "まだ作っていません。パスキーを使えなくなったときの再登録に使います。"
+              : "まだ作っていません。認証コードのメールが届かないときに、代わりに使います。"),
           make, codeFeedback),
-        h("section", { className: "ls-section" },
+        status.passkey_required ? null : h("section", { className: "ls-section" },
           h("h3", {}, "コードを聞かない端末"),
           h("p", { className: "ls-text" }, status.trusted_devices
             ? status.trusted_devices + "台を覚えています。端末をなくしたときは解除してください。"
@@ -290,7 +347,7 @@
   // 未登録のアカウントへの案内は、同じログインの間は一度だけにする。
   let promptedSession;
   async function prompt(session, { afterReauth = false } = {}) {
-    if (session?.kind !== "account" || !session.expires_at || !supported()) return;
+    if (session?.passkey_required || session?.kind !== "account" || !session.expires_at || !supported()) return;
     const key = "ktta_passkey_reminder";
     const mark = session.expires_at;
     const alreadyShown = () => {
@@ -312,5 +369,5 @@
         secondary("あとで", { onClick: close }))), null, { trapFocus: true });
   }
 
-  root.LoginSecurity = { supported, passkeyBlock, openCodeStep, openSettings, prompt };
+  root.LoginSecurity = { supported, passkeyBlock, confirmPasskey, openEnrollment, openCodeStep, openSettings, prompt };
 })(window);

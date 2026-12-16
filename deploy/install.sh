@@ -88,7 +88,7 @@ SEAL_DIR=$DATA_DIR/seal
 TZ=Asia/Tokyo
 EOF
   chmod 600 /etc/ktta.env
-  echo "  >> 管理キー (大切に保管): $ADMIN_KEY"
+  echo "  >> 緊急用の管理キーは /etc/ktta.env に保存しました。"
 fi
 
 cp "$APP_DIR/deploy/ktta.service" /etc/systemd/system/ktta.service
@@ -146,7 +146,7 @@ echo "  セットアップ完了!"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  管理画面:    https://$DOMAIN/admin/"
 echo "  観戦ビュー:  https://$DOMAIN/viewer/live/"
-echo "  管理キー:    /etc/ktta.env を確認 ($(grep ADMIN_KEY /etc/ktta.env))"
+echo "  緊急用の管理キー: /etc/ktta.env に保存"
 echo ""
 echo "  ログ確認:    sudo journalctl -u ktta -f"
 echo "  再起動:      sudo systemctl restart ktta"
