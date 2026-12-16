@@ -39,6 +39,7 @@
  "GET /api/owner/audit",
  "GET /api/owner/configured",
  "GET /api/owner/db-download",
+ "GET /api/owner/entry-mail-r2-status",
  "GET /api/owner/operator-broadcasts",
  "GET /api/owner/operators",
  "GET /api/owner/public-players",

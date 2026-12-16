@@ -52,6 +52,7 @@ const importQuality = require("./tools/import_quality");   // 取込プレビュ
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
 const entryForm = require("./entry_form");
 const { releaseVersionLabel } = require("./lib/release-version");
+const { readHealth: readEntryMailR2Health } = require("./lib/entry-mail-r2-health");
 const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
@@ -5015,6 +5016,10 @@ app.get("/api/tournaments/:id/best8", requireAdmin, (req, res) => {
 app.get("/api/admin/snapshots", requireSnapshotOwner, (req, res) => {
   res.json({ snapshots: db.listSnapshots(), auto_enabled: true,
     ongoing: db.hasOngoingTournament() });
+});
+app.get("/api/owner/entry-mail-r2-status", requireArchiveOwner, (_req, res) => {
+  const dbPath = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
+  res.set("Cache-Control", "no-store").json(readEntryMailR2Health(dbPath));
 });
 // 今すぐ保存 (オーナー)
 app.post("/api/admin/snapshots", requireSnapshotOwner, async (req, res) => {

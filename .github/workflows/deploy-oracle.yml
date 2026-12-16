@@ -63,6 +63,9 @@ jobs:
           git diff --exit-code -- public/admin/entry-statistics-ui.js
       - name: 回帰テスト
         run: npm test
+      - name: 隔離環境でR2退避失敗・停止の監視を検査
+        if: matrix.node == 22
+        run: bash test/manual/verify-entry-mail-r2-systemd.sh
 
   deploy:
     if: github.ref == 'refs/heads/main'

@@ -423,6 +423,30 @@ Object.assign(A, {
    : Math.max(1, Math.round(n / 1024)) + " KB";
  const fmtTime = (iso) => { try { return new Date(iso).toLocaleString("ja-JP"); } catch (e) { return iso; } };
  const listWrap = h("div", {});
+ const r2Wrap = h("div", { role: "status", className: "text-sm" }, "確認中…");
+ const r2Time = (iso) => h("time", { datetime: iso },
+   new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }));
+ const loadR2 = async () => {
+   const { ok, json: status } = await A.ownerFetch("/api/owner/entry-mail-r2-status").catch(() => ({}));
+   if (!ok || !status) {
+     r2Wrap.textContent = "退避状況を取得できませんでした。";
+     return;
+   }
+   const labels = {
+     healthy: "正常", waiting: "初回の確認待ち", unconfirmed: "監視の記録なし",
+     failed: "退避に失敗", stopped: "定期退避が停止",
+     stale: "15分以上、成功の記録なし", check_failed: "定期退避の状態を確認できません",
+     monitor_stale: "監視の記録が更新されていません",
+   };
+   const warning = !["healthy", "waiting", "unconfirmed"].includes(status.state);
+   r2Wrap.replaceChildren(h("div", {},
+     h("div", {}, "状態：", h("strong", { style: warning ? { color: "#991b1b" } : null },
+       labels[status.state] || "確認できません")),
+     h("div", {}, "最終成功日時（日本時間）：", status.last_success_at ? r2Time(status.last_success_at) : "未確認"),
+     status.record_count == null ? null : h("div", {}, "退避済み記録：", String(status.record_count), "件"),
+     status.last_alert_at ? h("div", {}, "事務局への通知（日本時間）：", r2Time(status.last_alert_at)) : null,
+   ));
+ };
 
  const downloadSnap = async (name) => {
    try {
@@ -513,13 +537,17 @@ Object.assign(A, {
      "進行中の大会があると約7分ごとに自動でバックアップします。ここでは手動保存・PCへの保存・復元ができます。",
      h("br"), h("strong", { style: { color: "#b45309" } }, "「復元」は現在のデータを上書きします"),
      "（直前の状態は自動で安全網バックアップに残します）。"),
+   h("section", { style: { borderBottom: "1px solid var(--border)", marginBottom: "12px", paddingBottom: "12px" } },
+     h("h3", { className: "text-sm font-bold", style: { margin: "0 0 4px" } }, "メール送信記録の遠隔退避（R2）"),
+     r2Wrap),
    h("div", { className: "flex gap-2 flex-wrap", style: { marginBottom: "12px" } },
      saveBtn,
-     h("button", { className: "btn btn-sm btn-ghost", onClick: () => load() }, "一覧を更新")),
+     h("button", { className: "btn btn-sm btn-ghost", onClick: () => { load(); loadR2(); } }, "一覧と退避状況を更新")),
    listWrap,
    upRestore);
  openModal("データ保護 (バックアップ / 復元)", body, null);
  load();
+ loadR2();
  },
 
  // ── 本番診断パネル (リアルタイムサーバー状態+エラーログ) ──

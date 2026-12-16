@@ -439,6 +439,32 @@ async function sendOperatorLoginCode(to, code) {
   if (!info.accepted?.length) throw new Error("認証コードのメールを受け付けませんでした");
 }
 
+async function sendEntryMailR2Alert({ state, checkedAt, lastSuccessAt }) {
+  const reasons = {
+    failed: "送信記録のR2退避処理が失敗しました。",
+    stopped: "送信記録のR2定期退避が停止しています。",
+    stale: "送信記録のR2退避が15分以上、正常に完了していません。",
+    check_failed: "送信記録のR2退避が動作しているか確認できません。",
+  };
+  const to = ADMIN_EMAIL.trim();
+  if (!isEnabled() || !validRecipient(to) || !Object.hasOwn(reasons, state)) return false;
+  const format = value => value ? new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }) : "記録なし";
+  // 障害通知は、申込メールのアプリ内一括送信枠や送信記録に依存させない。
+  try {
+    const info = await getTransporter().sendMail({
+      from: SMTP_FROM || SMTP_USER, to: { address: to },
+      subject: "KTTA Platform | 送信記録のR2退避に異常があります",
+      text: [reasons[state], "", "確認日時（日本時間）: " + format(checkedAt),
+        "最終成功日時（日本時間）: " + format(lastSuccessAt), "",
+        "管理画面の「システム管理（オーナー）」→「バックアップ / 復元」で状況を確認してください。",
+        "この通知は申込の受付や送信済みメールを変更するものではありません。"].join("\n"),
+    });
+    return recipientOutcome(to, info) === "sent";
+  } catch {
+    return false;
+  }
+}
+
 async function sendOperatorReset(to, link) {
   const info = await getTransporter().sendMail({
     from: SMTP_FROM || SMTP_USER, to,
@@ -478,6 +504,7 @@ module.exports = {
   sendOperatorReset,
   sendOperatorLoginCode,
   sendOperatorRegistrationNotice,
+  sendEntryMailR2Alert,
   sendOperatorBroadcast,
   sendApplicantRecovery,
   sendConfirmationEmail,
