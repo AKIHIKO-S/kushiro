@@ -14229,6 +14229,67 @@ function saveHistoricalIdentity(tid,event,data,actor) {
     throw err;
   }
 }
+// 選手IDがそろった対戦は、原本で勝ち上がりが決まっていれば同じ操作で勝敗まで登録する。
+// 確認画面では保存を実際に試してから取り消し、登録される対戦を先に見せる。
+function saveHistoricalIdentityAndResults(tid,data,actor,save) {
+  const found = data.preview===true ? save(data) : null;
+  if (found?.error) return found;
+  const slots = sqlite.prepare("SELECT event,slot,player_id,partner_player_id FROM historical_review_slots WHERE tournament_id=? ORDER BY event,slot");
+  const rollback = new Error("確認だけで終える");
+  let outcome;
+  try {
+    return sqlite.transaction(()=>{
+      const before = slots.all(tid);
+      const saved = save(found ? {...data,preview:false,attested:true,identity_token:found.identity_token,token:found.token} : data);
+      if (saved.error) { outcome = found ? {...found,results:[]} : saved; throw rollback; }
+      // 今回IDを保存した枠だけを対象にする。以前から保留している対戦は運営が個別に判断する。
+      const changed = new Map();
+      slots.all(tid).forEach((row,i)=>{
+        if (row.player_id===before[i].player_id && row.partner_player_id===before[i].partner_player_id) return;
+        changed.set(row.event,[...(changed.get(row.event) || []),row.slot]);
+      });
+      const {rows,token} = historicalReviewStore().advanceDecided(tid,[...changed],actor,found ? null : recordOp);
+      if (found) outcome = {...found,results:rows,results_token:token};
+      else if (token!==data.results_token) outcome = {error:"続けて登録する試合が変わりました。もう一度確認してください"};
+      else return {...saved,results:rows};
+      throw rollback;
+    }).immediate();
+  } catch (err) {
+    if (err===rollback) return outcome;
+    throw err;
+  }
+}
+function saveHistoricalSlotIdentity(tid,event,data,actor,{results=false}={}) {
+  const save = input=>saveHistoricalIdentity(tid,event,input,actor);
+  if (!results || (data.preview!==true && data.results_token===undefined)) return save(data);
+  const out = saveHistoricalIdentityAndResults(tid,data,actor,save);
+  return out.error || data.preview===true ? out : {...out,...historicalReviewStore().getLedger(tid,event)};
+}
+function saveHistoricalBulkIdentity(tid,event,matchId,data,actor) {
+  const store = historicalReviewStore();
+  const save = input=>store.bulkIdentity(tid,event,matchId,input,actor,recordOp);
+  if (data.preview!==true && data.results_token===undefined) return save(data);
+  const out = saveHistoricalIdentityAndResults(tid,data,actor,save);
+  return out.error || data.preview===true ? out : {...out,ledger:store.getLedger(tid,event)};
+}
+// IDがそろい、勝者が決まっている対戦を大会単位でまとめて登録する。確認では内容を返すだけで保存しない。
+function registerHistoricalDecided(tid,data,actor) {
+  const rollback = new Error("確認だけで終える");
+  let outcome;
+  try {
+    return sqlite.transaction(()=>{
+      const events = sqlite.prepare("SELECT DISTINCT event FROM historical_review_candidates WHERE tournament_id=? ORDER BY event").pluck().all(tid);
+      const {rows,held,token} = historicalReviewStore().advanceDecided(tid,events.map(event=>[event,null]),actor,data.preview===true ? null : recordOp);
+      if (data.preview===true) outcome = {results:rows,held,results_token:token};
+      else if (data.attested!==true || token!==data.results_token) outcome = {error:"登録する試合が変わりました。もう一度確認してください"};
+      else return {results:rows,held};
+      throw rollback;
+    }).immediate();
+  } catch (err) {
+    if (err===rollback) return outcome;
+    throw err;
+  }
+}
 function _readPlayerMatch(e) {
   try { const o = JSON.parse((e && e.player_match) || "{}"); return o && typeof o === "object" ? o : {}; }
   catch (_) { return {}; }
@@ -18156,7 +18217,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
-  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity,
+  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, registerHistoricalDecided,
   historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview, getTournamentAffiliations,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,

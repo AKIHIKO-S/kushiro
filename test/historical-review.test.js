@@ -1851,7 +1851,7 @@ test("大会横断の集計で出場枠を重複計上せず、登録済みと�
   assert.ok(!seeded.error,seeded.error);
   const summary=()=>store.identityOverview().items.find(i=>i.id===t.id).events;
   const row=event=>summary().find(i=>i.event===event);
-  assert.deepEqual(row(one),{event:one,missing:4,people:4,blocked:3,saved:0,ready:0,merged:0});
+  assert.deepEqual(row(one),{event:one,missing:4,people:4,blocked:3,decided:2,registrable:0,saved:0,ready:0,merged:0});
   const insert=sql.prepare(`INSERT INTO matches(id,tournament_id,event,round,round_order,status,result_source,winner_name,loser_name,
     winner_team,loser_team,winner_id,loser_id,public_player_history,winner_sets,loser_sets,player1_name,player2_name)
     VALUES(?,?,?,'1回戦',1,'completed','historical_pdf',?,?,?, ?,NULL,NULL,0,3,1,?,?)`);
@@ -1873,7 +1873,7 @@ test("大会横断の集計で出場枠を重複計上せず、登録済みと�
   assert.equal(row(two).people,3);
   assert.equal(pairs.slots[0].identity_missing,1);
   sql.prepare("UPDATE historical_review_slots SET disposition='absent' WHERE tournament_id=? AND event=? AND slot=2").run(t.id,two);
-  assert.deepEqual(row(two),{event:two,missing:1,people:1,blocked:0,saved:0,ready:0,merged:0});
+  assert.deepEqual(row(two),{event:two,missing:1,people:1,blocked:0,decided:0,registrable:0,saved:0,ready:0,merged:0});
   const target=db.createPlayer({name:"架空 合併先",team:"合成所属"});
   sql.prepare("UPDATE players SET merged_into=? WHERE id=?").run(target.id,p.id);
   assert.equal(row(two).merged,1);

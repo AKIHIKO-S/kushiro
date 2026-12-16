@@ -2904,23 +2904,26 @@ app.post("/api/admin/historical-ledgers/:id/identity", requireSameOrigin, requir
     return res.status(result.error ? 400 : 200).json(result);
   }
   if (data.bulk_identity) return saveHistoricalBulkIdentity(req,res,data,null);
-  if (data.replace_identity===true && isPublicTournament(db.getTournamentMeta(req.params.id)))
+  const isPublic = isPublicTournament(db.getTournamentMeta(req.params.id));
+  if (data.replace_identity===true && isPublic)
     return res.status(400).json({error:"公開中の大会は非公開にしてから照合IDを訂正してください"});
-  const result = db.saveHistoricalIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
+  const result = db.saveHistoricalSlotIdentity(req.params.id, String(data.event || ""), data, ownerAuditCode(req), {results:!isPublic});
   if (!result.error && data.preview !== true) {
     publicPlayers._reset();
     auditOwner(req,data.replace_identity===true ? "historical_identity_correct" :
       data.create_first === true || data.create_partner === true ? "historical_identity_create" : "historical_identity",req.params.id);
+    if (result.results?.length) auditOwner(req,"historical_match_advance",req.params.id);
   }
   res.status(result.error ? 400 : 200).json(result);
 });
 function saveHistoricalBulkIdentity(req,res,data,matchId) {
   res.set("Cache-Control","no-store");
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会は非公開にしてから照合してください"});
-  const result=historicalReviewStore().bulkIdentity(req.params.id,String(data.event || ""),matchId,data,ownerAuditCode(req),db.recordOp);
+  const result=db.saveHistoricalBulkIdentity(req.params.id,String(data.event || ""),matchId,data,ownerAuditCode(req));
   if (!result.error && data.preview!==true) {
     publicPlayers._reset();
     auditOwner(req,"historical_identity_bulk",req.params.id);
+    if (result.results?.length) auditOwner(req,"historical_match_advance",req.params.id);
   }
   res.status(result.error?400:200).json(result);
 }
@@ -2956,6 +2959,12 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const store = historicalReviewStore(), data = req.body || {};
+  if (data.decided === true) {
+    res.set("Cache-Control","no-store");
+    const result = db.registerHistoricalDecided(req.params.id,data,ownerAuditCode(req));
+    if (!result.error && data.preview !== true && result.results.length) auditOwner(req,"historical_match_advance",req.params.id);
+    return res.status(result.error ? 400 : 200).json(result);
+  }
   const batch = Object.hasOwn(data,"batch");
   const result = (batch ? store.addMatchBatch : store.addMatch)(req.params.id, String(data.event || ""), data, ownerAuditCode(req));
   const preview = req.body?.preview === true;
