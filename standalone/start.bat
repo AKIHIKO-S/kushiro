@@ -43,6 +43,7 @@ for /f "usebackq tokens=1,* delims==" %%a in (".env.local") do (
   if "%%a"=="ADMIN_KEY" set ADMIN_KEY=%%b
 )
 set NODE_ENV=production
+set KTTA_ADMIN_PROFILE=standalone
 if "%PORT%"=="" set PORT=3000
 
 REM 4) ブラウザを開いて起動

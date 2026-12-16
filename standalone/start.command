@@ -42,6 +42,7 @@ fi
 # .env.local を環境変数へ
 set -a; . ./.env.local; set +a
 export NODE_ENV=production
+export KTTA_ADMIN_PROFILE=standalone
 export PORT="${PORT:-3000}"
 
 # 4) 起動 + ブラウザを開く

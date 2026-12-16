@@ -22,6 +22,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      preflight_only:
+        description: "既存のオーナー・パスキーの準備だけを確認し、配備しない"
+        type: boolean
+        default: false
       release_bump:
         description: "表示バージョンの更新区分"
         type: choice
@@ -63,9 +67,12 @@ jobs:
           git diff --exit-code -- public/admin/entry-statistics-ui.js
       - name: 回帰テスト
         run: npm test
+      - name: 隔離環境でR2退避失敗・停止の監視を検査
+        if: matrix.node == 22
+        run: bash test/manual/verify-entry-mail-r2-systemd.sh
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner)
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -76,15 +83,49 @@ jobs:
         env:
           DEPLOY_SHA: ${{ github.sha }}
           RELEASE_BUMP: ${{ inputs.release_bump || 'minor' }}
+          PREFLIGHT_ONLY: ${{ github.ref != 'refs/heads/main' || inputs.preflight_only || false }}
         with:
           host: ${{ secrets.ORACLE_HOST }}
           username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
           key: ${{ secrets.ORACLE_SSH_KEY }}
           port: 22
-          envs: DEPLOY_SHA,RELEASE_BUMP
-          script_stop: true
+          envs: DEPLOY_SHA,RELEASE_BUMP,PREFLIGHT_ONLY
+          # script_stop は複数行の入力にも終了コード確認を挿入する。停止はリモート側の set -e に任せる。
           script: |
             set -e
+            # オーナーが締め出される構成なら、稼働版・DBを書き換える前に停止する。
+            # 稼働中のサービスと同じDBを読み取り専用で開き、個々の記録や設定値は出力しない。
+            sudo /usr/bin/node <<'NODE'
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            try {
+              const pid = execFileSync("/bin/systemctl", ["show", "ktta", "-p", "MainPID", "--value"], { encoding: "utf8" }).trim();
+              if (!/^[1-9]\d*$/.test(pid)) throw new Error();
+              const entries = fs.readFileSync("/proc/" + pid + "/environ", "utf8").split("\0");
+              const setting = key => entries.find(e => e.startsWith(key + "="))?.slice(key.length + 1) || "";
+              const origin = new URL(setting("PUBLIC_BASE_URL"));
+              if (origin.protocol !== "https:" || setting("KTTA_ADMIN_PROFILE") === "standalone" || setting("KTTA_APP_MODE") === "spectator") throw new Error();
+              const filename = path.resolve("/opt/ktta", setting("DB_PATH") || "data/tournament.db") + ".operators.db";
+              const ready = execFileSync("sqlite3", ["-readonly", filename, `
+                SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM operator_backup_codes b
+                  WHERE b.account_id=a.id AND b.used_at IS NULL)),0) FROM operator_accounts a
+                WHERE a.approved=1 AND a.disabled=0 AND a.owner_granted=1 AND a.password_hash IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM operator_passkeys p WHERE p.account_id=a.id)`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+              if (!/^\d+\|\d+$/.test(ready)) throw new Error();
+              const [owners, ownersWithCodes] = ready.split("|").map(Number);
+              const keysReady = !!setting("ADMIN_KEY").trim() && !!setting("OWNER_KEY").trim()
+                && setting("ADMIN_KEY") !== setting("OWNER_KEY");
+              console.log("パスキー登録済みオーナー: " + owners + "、うち予備コードあり: " + ownersWithCodes);
+              console.log("緊急用の管理・オーナーキーの分離: " + (keysReady ? "確認済み" : "要確認"));
+              if (!owners || !keysReady) process.exitCode = 1;
+            } catch {
+              console.error("パスキー切替の準備を確認できませんでした。配備は行いません。");
+              process.exitCode = 1;
+            }
+            NODE
+            if [ "$PREFLIGHT_ONLY" = "true" ]; then exit 0; fi
+            if [ -z "$DEPLOY_SHA" ]; then exit 1; fi
             echo "=== KTTA Platform デプロイ開始 ==="
             # 実行ユーザーを切り替えても、バックアップの世代管理が元の場所に戻れるようにする。
             cd /opt/ktta
@@ -128,7 +169,7 @@ jobs:
             echo "=== デプロイ完了 ==="
 
       - name: Notify on failure
-        if: failure()
+        if: failure() && github.ref == 'refs/heads/main' && !inputs.preflight_only
         run: |
           echo "::error::Oracle Cloud デプロイまたは送信記録のR2確認に失敗"
           echo "起動に失敗した場合は、現在の稼働状況と直前の版を確認してからソースだけを戻します。DBは自動で巻き戻しません。"

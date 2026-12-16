@@ -52,6 +52,7 @@ const importQuality = require("./tools/import_quality");   // 取込プレビュ
 const rosterReader = require("./tools/roster_reader");       // ブック内の名簿と突合し取りこぼし/過大/表記揺れを検出
 const entryForm = require("./entry_form");
 const { releaseVersionLabel } = require("./lib/release-version");
+const { readHealth: readEntryMailR2Health } = require("./lib/entry-mail-r2-health");
 const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
@@ -239,9 +240,17 @@ const PORT = process.env.PORT || 3000;
 const BIND_HOST = process.env.BIND_HOST || undefined;
 const ADMIN_KEY = process.env.ADMIN_KEY || "";
 const IS_PROD = process.env.NODE_ENV === "production";
-// ブラウザはCookieセッションのみ使う。旧X-Admin-Key等は開発・自動テストの互換経路としてだけ残し、
-// 本番では明示的にALLOW_LEGACY_KEY_HEADERS=1を設定しない限り受け付けない。
-const ALLOW_LEGACY_KEY_HEADERS = !IS_PROD || process.env.ALLOW_LEGACY_KEY_HEADERS === "1";
+// 公開本番だけを切り替え、会場のオフライン版・独立の観戦デモは今までの入り方を維持する。
+const PASSKEY_REQUIRED = IS_PROD
+  ? process.env.KTTA_ADMIN_PROFILE !== "standalone" && process.env.KTTA_APP_MODE !== "spectator"
+  : process.env.NODE_ENV === "test" && process.env.KTTA_TEST_PASSKEY_REQUIRED === "1";
+const ALLOW_LEGACY_KEY_HEADERS = !PASSKEY_REQUIRED && (!IS_PROD || process.env.ALLOW_LEGACY_KEY_HEADERS === "1");
+const emergencyAdmin = require("./lib/emergency-admin");
+function emergencyGrant(req) {
+  if (!PASSKEY_REQUIRED) return null;
+  const test = !IS_PROD && process.env.KTTA_TEST_EMERGENCY_FILE;
+  return emergencyAdmin.readEmergencyAdmin(test || emergencyAdmin.path, clientIp(req), test ? process.getuid() : 0);
+}
 
 // HTML エラー応答 (本番では内部詳細を隠す — Y3 対策)
 function errHtml(title, e) {
@@ -523,7 +532,16 @@ function effectiveBrowserSession(s, ownerConfigured) {
 function sessionOf(req) {
   if (req.kttaSession !== undefined) return req.kttaSession;
   const token = cookieValue(req, SESSION_COOKIE);
-  req.kttaSession = effectiveBrowserSession(db.getAuthSession(token) || db.operatorAccounts.session(token), !!OWNER_KEY);
+  let s = db.getAuthSession(token) || db.operatorAccounts.session(token);
+  if (PASSKEY_REQUIRED && s && ["admin", "owner"].includes(s.principal_type)) {
+    if (s.kind === "account") {
+      if (s.auth_method === "enroll") s = { ...s, principal_type: "operator_setup" };
+      else if (s.auth_method !== "passkey") s = null;
+    } else if (!s.scope?.emergency || emergencyGrant(req)?.id !== s.scope.emergency) {
+      s = null;
+    }
+  }
+  req.kttaSession = effectiveBrowserSession(s, PASSKEY_REQUIRED || !!OWNER_KEY);
   return req.kttaSession;
 }
 function setSessionCookie(res, token, expiresAt) {
@@ -564,6 +582,7 @@ function requireSession(types) {
 // 管理APIはサーバー側Cookieセッションだけで保護する。旧ヘッダ鍵は開発・自動テスト以外では閉じる。
 function requireAdmin(req, res, next) {
   if (sessionHas(req, "admin", "owner")) return requireSameOrigin(req, res, next);
+  if (PASSKEY_REQUIRED) return res.status(401).json({ error: "パスキーでログインしてください" });
   if (!ADMIN_KEY) {
     // 本番で管理キー未設定なら「フェイルクローズ」: 無保護で通さず拒否する。
     // (キー流出やメール悪用による想定外コストを防ぐ — 開発時のみバイパス)
@@ -584,21 +603,21 @@ function requireAdmin(req, res, next) {
 // requireAdmin と同じ判定の真偽値版。リクエストは拒否せず「秘密フィールドを返すか」の出し分けに使う。
 function isAdminAuthed(req) {
   if (sessionHas(req, "admin", "owner")) return true;
+  if (PASSKEY_REQUIRED) return false;
   if (!ADMIN_KEY) return !IS_PROD;            // 開発時のみ許可 / 本番でキー未設定はフェイルクローズ
   const key = ALLOW_LEGACY_KEY_HEADERS ? req.get("X-Admin-Key") : "";
   if (key && safeEqualStr(key, ADMIN_KEY)) { setPrincipal(req, "admin", "server-key"); return true; }
   return false;
 }
 
-// ── オーナー権限 (管理キーの更に上の「上級管理者」) ──
-// 全選手削除・DB全体の保存(.dbダウンロード)・バックアップ/復元・全データエクスポート・PII一括削除・大会削除など、
-// 取り返しのつかない/全件PIIを動かす操作を、普段使いの ADMIN_KEY から分離した別キー OWNER_KEY の背後に隔離する。
-// フェイルクローズ: OWNER_KEY 未設定なら上級機能は一切使えない(管理キーにフォールバックしない=既存環境を勝手に露出しない)。
+// ── オーナー権限 ──
+// 本番の操作主体は個人アカウント。オーナー用の共通キーは通常管理用と分離し、緊急時だけ使う。
 const configuredOwnerKey = process.env.OWNER_KEY || "";
 // 同じ鍵では管理者を区別できない。ログイン・既存セッション・権限付与でも未設定として扱う。
 const OWNER_KEY = configuredOwnerKey.trim() && !safeEqualStr(configuredOwnerKey, ADMIN_KEY) ? configuredOwnerKey : "";
 // 未設定の期間にアクセスしなかった端末も、鍵の再設定後に古いセッションを使えないようにする。
-if (!OWNER_KEY) db.revokeOwnerKeySessions();
+if (PASSKEY_REQUIRED) db.revokeCommonKeySessions();
+else if (!OWNER_KEY) db.revokeOwnerKeySessions();
 // オーナー鍵は最重要(漏れると全PII持ち出し/全削除が可能)。per-IP の連続失敗で一時ブロック。
 const _ownerFail = new Map(); // ip -> { count, resetAt }
 const OWNER_FAIL_MAX = 8, OWNER_FAIL_WINDOW = 10 * 60000;
@@ -606,16 +625,16 @@ setInterval(() => { const now = Date.now(); for (const [ip, e] of _ownerFail) if
 function ownerBlocked(ip) { const e = _ownerFail.get(ip); return !!(e && Date.now() <= e.resetAt && e.count >= OWNER_FAIL_MAX); }
 function ownerFailMark(ip) { const now = Date.now(), e = _ownerFail.get(ip); if (!e || now > e.resetAt) _ownerFail.set(ip, { count: 1, resetAt: now + OWNER_FAIL_WINDOW }); else e.count++; }
 function ownerOk(ip) { _ownerFail.delete(ip); }
-// 全選手削除など「全消し」系はオーナーキーの実設定を必須にする(未設定でも管理キーに落ちない)。
+// 会場版でも、全件操作を一般の管理キーへ委ねない。
 function requireOwnerStrict(req, res, next) {
-  if (!OWNER_KEY) {
+  if (!PASSKEY_REQUIRED && !OWNER_KEY) {
     return res.status(403).json({ error: "この操作にはオーナーキー(OWNER_KEY)の設定が必要です。サーバ環境変数 OWNER_KEY を設定し、「システム管理（オーナー）」ページから実行してください。" });
   }
   return requireOwner(req, res, next);
 }
 // 全件ファイルは開発環境でも管理者へ委ねない。同じ鍵では権限を区別できない。
 function requireArchiveOwner(req, res, next) {
-  if (!OWNER_KEY) return res.status(503).json({ error: "重要ファイルを扱うには、管理キーとは別のオーナーキーの設定が必要です。" });
+  if (!PASSKEY_REQUIRED && !OWNER_KEY) return res.status(503).json({ error: "重要ファイルを扱うには、管理キーとは別のオーナーキーの設定が必要です。" });
   return requireOwner(req, res, next);
 }
 function requireSnapshotOwner(req, res, next) {
@@ -627,6 +646,7 @@ function requireSnapshotOwner(req, res, next) {
 }
 function requireOwner(req, res, next) {
   if (sessionHas(req, "owner")) return requireSameOrigin(req, res, next);
+  if (PASSKEY_REQUIRED) return res.status(403).json({ error: "オーナー権限が必要です" });
   const ip = clientIp(req);
   if (ownerBlocked(ip)) return res.status(429).json({ error: "試行回数が多すぎます。しばらく待ってから再試行してください。" });
   if (OWNER_KEY) {
@@ -642,7 +662,7 @@ function requireOwner(req, res, next) {
   return requireAdmin(req, res, next);
 }
 function requireLedgerOwner(req, res, next) {
-  if (OWNER_KEY && sessionOf(req)?.principal_type === "admin") {
+  if ((PASSKEY_REQUIRED || OWNER_KEY) && sessionOf(req)?.principal_type === "admin") {
     return res.status(403).json({ error: "削除・台帳の一括整備はオーナーのみ操作できます" });
   }
   return requireOwner(req, res, next);
@@ -690,6 +710,16 @@ function isOwnerKeyHolder(req) {
 function requireOwnerKeyHolder(req, res, next) {
   if (!isOwnerKeyHolder(req)) return res.status(403).json({ error: "この操作はオーナーキーで入った画面からだけ行えます" });
   next();
+}
+function requireOwnerProof(req, res, next) {
+  if (!PASSKEY_REQUIRED) return requireOwnerKeyHolder(req, res, next);
+  const s = sessionOf(req);
+  if (s?.principal_type !== "owner") return res.status(403).json({ error: "オーナー権限が必要です" });
+  if (isOwnerKeyHolder(req)) return next();
+  return requireRecentLogin(req, res, next);
+}
+function requireHostedRestoreProof(req, res, next) {
+  return PASSKEY_REQUIRED ? requireOwnerProof(req, res, next) : next();
 }
 // オーナー操作の実行者名(自由記入・日本語可)を取り出す。監査ログ用。
 // HTTPヘッダは latin1 のみ(日本語不可)なので、ヘッダは encodeURIComponent 済みとして decode する。
@@ -890,28 +920,49 @@ app.get("/api/app-mode", (req, res) => {
 app.get("/api/auth/session", (req, res) => {
   res.set("Cache-Control", "no-store");
   const s = sessionOf(req);
+  const windowOpen = PASSKEY_REQUIRED && !!emergencyGrant(req);
+  const flags = PASSKEY_REQUIRED ? { passkey_required: true, emergency_admin: windowOpen && !!ADMIN_KEY,
+    emergency_owner: windowOpen && !!OWNER_KEY } : {};
+  if (s?.principal_type === "operator_setup") return res.json({ authenticated: false, enrollment_required: true, ...flags });
   // 認証コードのメールを送れないサーバー(会場のオフライン版など)では、他の端末が専用アドレスなしでも
   // 入れるように、管理キーの画面を最初に出させる(出し分けは画面だけ。認証の条件は変わらない)
-  if (!s) return res.json(mailer.isEnabled() ? { authenticated: false } : { authenticated: false, key_login_first: true });
+  if (!s) return res.json({ authenticated: false, ...flags, ...(!PASSKEY_REQUIRED && !mailer.isEnabled() ? { key_login_first: true } : {}) });
   // kind: account=メールで入った運営アカウント / key=管理キー・オーナーの鍵で入ったセッション
   // label: 画面右上に出す名前(アカウントは氏名、未登録ならメールアドレス。鍵は操作担当コード)
   const kind = s.kind === "account" ? "account" : "key";
   const label = kind === "account" ? String(s.name || s.email || "") : String(s.principal_id || "");
-  res.json({ authenticated: true, principal_type: s.principal_type, principal_id: s.principal_id, expires_at: s.expires_at, kind, label: label.slice(0, 120) });
+  res.json({ authenticated: true, principal_type: s.principal_type, principal_id: s.principal_id, expires_at: s.expires_at, kind, label: label.slice(0, 120), ...flags });
 });
-app.delete("/api/auth/session", requireSession(["admin", "owner", "coach", "applicant", "player", "referee"]), (req, res) => {
+app.delete("/api/auth/session", requireSession(["admin", "owner", "coach", "applicant", "player", "referee", "operator_setup"]), (req, res) => {
   const token = cookieValue(req, SESSION_COOKIE);
   if (sessionOf(req).id) db.destroyAuthSession(token);
   else db.operatorAccounts.logout(token);
   clearSessionCookie(res);
   res.json({ ok: true });
 });
-app.post("/api/auth/admin/session", rateLimit({ windowMs: 60000, max: 8, message: "試行回数が多すぎます。しばらく待ってください。" }), (req, res) => {
+function requireSharedKeyWindow(req, res, next) {
+  if (!PASSKEY_REQUIRED) return next();
+  res.set("Cache-Control", "no-store");
+  req.emergencyGrant = emergencyGrant(req);
+  if (!req.emergencyGrant) return res.status(403).json({ error: "共通キーは緊急時のみ使用できます。普段はパスキーでログインしてください。" });
+  return requireSameOrigin(req, res, next);
+}
+function startSharedKeySession(req, res, type, actor, ttl) {
+  const grant = req.emergencyGrant;
+  const made = createBrowserSession(req, res, type, actor, grant ? { emergency: grant.id } : {}, grant ? grant.remaining : ttl);
+  if (!made) return res.status(500).json({ error: "ログインを開始できませんでした" });
+  if (grant) {
+    auditOwner(req, "緊急共通キーでログイン (" + type + ")");
+    console.warn("[owner-audit] 緊急共通キーでログイン (" + type + ")");
+  }
+  return res.json({ ok: true, principal_type: type, principal_id: actor });
+}
+app.post("/api/auth/admin/session", requireSharedKeyWindow,
+  rateLimit({ windowMs: 60000, max: 8, message: "試行回数が多すぎます。しばらく待ってください。" }), (req, res) => {
   const key = String((req.body || {}).key || "");
   if (!ADMIN_KEY || !safeEqualStr(key, ADMIN_KEY)) return res.status(401).json({ error: "管理キーが正しくありません" });
   const actor = plainActor((req.body || {}).operator, "admin");
-  createBrowserSession(req, res, "admin", actor, {}, 60 * 60 * 8);
-  res.json({ ok: true, principal_type: "admin", principal_id: actor });
+  return startSharedKeySession(req, res, "admin", actor, 60 * 60 * 8);
 });
 
 // ── 運営アカウントのログイン(2段階認証とパスキー) ──
@@ -934,8 +985,8 @@ function passkeyDeviceName(ua) {
   return /iPhone/.test(s) ? "iPhone" : /iPad/.test(s) ? "iPad" : /Android/.test(s) ? "Android"
     : /Macintosh/.test(s) ? "Mac" : /Windows/.test(s) ? "Windows" : "端末";
 }
-function finishOperatorLogin(req, res, accountId, passwordHash) {
-  const login = db.operatorAccounts.createSession(accountId, passwordHash);
+function finishOperatorLogin(req, res, accountId, passwordHash, method = "") {
+  const login = db.operatorAccounts.createSession(accountId, passwordHash, method);
   if (!login) return null;
   const previous = cookieValue(req, SESSION_COOKIE);
   if (previous) {
@@ -943,6 +994,7 @@ function finishOperatorLogin(req, res, accountId, passwordHash) {
     else db.operatorAccounts.logout(previous);
   }
   setSessionCookie(res, login.token, login.expires_at);
+  if (method === "enroll") return { ok: true, enrollment_required: true };
   setPrincipal(req, "admin", login.id);
   return { ok: true, principal_type: "admin", principal_id: login.id };
 }
@@ -968,15 +1020,16 @@ app.post("/api/auth/admin/password", requireSameOrigin, operatorLoginLimit, oper
     if (checked.pending) return res.status(403).json({ error: "登録は承認待ちです。オーナーが承認すると、ログインできるようになります", pending: true });
     if (!checked.id) return denied();
     const security = db.operatorAccounts.security;
-    if (security.isTrusted(checked.id, cookieValue(req, TRUSTED_COOKIE))) {
+    if (!PASSKEY_REQUIRED && security.isTrusted(checked.id, cookieValue(req, TRUSTED_COOKIE))) {
       const done = finishOperatorLogin(req, res, checked.id, checked.passwordHash);
       return done ? res.json(done) : denied();
     }
-    const started = security.begin(checked.id, checked.passwordHash);
+    const started = security.begin(checked.id, checked.passwordHash, { requireBackupForPasskey: PASSKEY_REQUIRED });
     // メールを送れなくても認証は省かない(予備コードは使える)
     const sent = started.code ? await sendLoginCode(address, started.code) : false;
     if (started.code && !sent) security.sendFailed(started.challenge);
-    res.json({ need_code: true, challenge: started.challenge, to: maskEmail(address), sent, limited: !!started.limited });
+    res.json({ need_code: true, challenge: started.challenge, to: maskEmail(address), sent, limited: !!started.limited,
+      ...(PASSKEY_REQUIRED ? { enrollment: true, backup_only: !!started.backupOnly } : {}) });
   } catch (error) { next(error); }
 });
 
@@ -985,6 +1038,7 @@ const CODE_ERRORS = {
   expired: [401, "時間が切れました。もう一度、メールアドレスとパスワードからログインしてください"],
   locked: [429, "間違いが続いたため、受け付けを止めました。15分ほどおいて、はじめからログインしてください"],
   code_expired: [401, "認証コードの有効期限が切れています。コードを送り直してください"],
+  backup_required: [403, "登録済みのパスキーがあるため、再登録には予備コードが必要です。ない場合はオーナーにご連絡ください"],
 };
 function codeLogin(backup) {
   return (req, res, next) => {
@@ -992,17 +1046,17 @@ function codeLogin(backup) {
     try {
       const { challenge, code, remember } = req.body || {};
       const security = db.operatorAccounts.security;
-      const result = security.verify(challenge, code, { backup });
+      const result = security.verify(challenge, code, { backup, requireBackupForPasskey: PASSKEY_REQUIRED });
       if (result.error === "format") return res.status(400).json({ error: backup ? "予備コードは8桁の数字です" : "認証コードは6桁の数字です" });
       if (result.error === "invalid") return res.status(401).json({ error: (backup ? "予備コード" : "認証コード") + "が違います。あと" + result.left + "回まで入力できます" });
       if (result.error) {
         const [status, message] = CODE_ERRORS[result.error];
         return res.status(status).json({ error: message, restart: result.error !== "code_expired" });
       }
-      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash);
+      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, PASSKEY_REQUIRED ? "enroll" : "");
       if (!done) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
       if (backup) db.logOwnerAction({ action: "運営アカウント:予備コードでログイン " + accountAuditCode(result.accountId) });
-      else if (remember === true) {
+      else if (!PASSKEY_REQUIRED && remember === true) {
         const trusted = security.trust(result.accountId);
         res.cookie(TRUSTED_COOKIE, trusted.token, { ...trustedCookieOptions(), expires: new Date(trusted.expires) });
       }
@@ -1016,7 +1070,8 @@ app.post("/api/auth/admin/code/resend", requireSameOrigin, operatorCodeLimit, as
   res.set("Cache-Control", "no-store");
   try {
     const security = db.operatorAccounts.security;
-    const result = security.resend(req.body?.challenge);
+    const result = security.resend(req.body?.challenge, { requireBackupForPasskey: PASSKEY_REQUIRED });
+    if (result.error === "backup_required") return res.status(403).json({ error: CODE_ERRORS.backup_required[1] });
     if (result.error === "wait") return res.status(429).json({ error: "あと" + result.wait + "秒で送り直せます", wait: result.wait });
     if (result.error === "limited") return res.status(429).json({ error: "認証コードを送れる回数の上限です。予備コードを使うか、しばらくしてからお試しください" });
     if (result.error) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
@@ -1030,12 +1085,18 @@ app.post("/api/auth/admin/code/resend", requireSameOrigin, operatorCodeLimit, as
 
 const passkeyLimit = rateLimit({ windowMs: 60_000, max: 20 });
 const PASSKEY_UNAVAILABLE = "このサーバーではパスキーを使えません";
+function currentPasskeyAccount(req) {
+  const s = sessionOf(req);
+  return s?.kind === "account" && ["admin", "owner"].includes(s.principal_type) ? s.principal_id : null;
+}
 app.post("/api/auth/admin/passkey/options", requireSameOrigin, passkeyLimit, async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   try {
     const site = passkeySite(req);
     if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
-    res.json({ ok: true, ...(await db.operatorAccounts.security.authenticationOptions(site)) });
+    const account = req.body?.reauth === true ? currentPasskeyAccount(req) : null;
+    if (req.body?.reauth === true && !account) return res.status(401).json({ error: "パスキーでログインし直してください" });
+    res.json({ ok: true, ...(await db.operatorAccounts.security.authenticationOptions(site, account)) });
   } catch (error) { next(error); }
 });
 app.post("/api/auth/admin/passkey/verify", requireSameOrigin, passkeyLimit, async (req, res, next) => {
@@ -1043,9 +1104,12 @@ app.post("/api/auth/admin/passkey/verify", requireSameOrigin, passkeyLimit, asyn
   try {
     const site = passkeySite(req);
     if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
-    const result = await db.operatorAccounts.security.authenticate(req.body?.flow, req.body?.response, site);
-    const done = result.accountId && finishOperatorLogin(req, res, result.accountId);
-    if (!done) return res.status(401).json({ error: "このパスキーではログインできません。メールアドレスとパスワードでログインしてください" });
+    const account = req.body?.reauth === true ? currentPasskeyAccount(req) : null;
+    if (req.body?.reauth === true && !account) return res.status(401).json({ error: "パスキーでログインし直してください" });
+    const result = await db.operatorAccounts.security.authenticate(req.body?.flow, req.body?.response, site, account);
+    const done = result.accountId && finishOperatorLogin(req, res, result.accountId, null, "passkey");
+    if (!done) return res.status(401).json({ error: PASSKEY_REQUIRED ? "このパスキーでは認証できません。登録済みのパスキーを選んでください"
+      : "このパスキーではログインできません。メールアドレスとパスワードでログインしてください" });
     db.logOwnerAction({ action: "運営アカウント:パスキーでログイン " + accountAuditCode(result.accountId) });
     res.json(done);
   } catch (error) { next(error); }
@@ -1062,15 +1126,23 @@ function requireAccount(req, res, next) {
 }
 function requireRecentLogin(req, res, next) {
   if (Date.now() - sessionOf(req).signed_in_at > RECENT_LOGIN_MS) {
-    return res.status(403).json({ error: "安全のため、一度ログアウトして、ログインし直してから操作してください", relogin: true });
+    return res.status(403).json({ error: PASSKEY_REQUIRED ? "安全のため、パスキーで本人確認をやり直してください"
+      : "安全のため、一度ログアウトして、ログインし直してから操作してください", relogin: true });
   }
   next();
 }
 const accountAction = (req, action) => db.logOwnerAction({ action: "運営アカウント:" + action + " " + accountAuditCode(sessionOf(req).principal_id) });
+function requirePasskeyEnrollment(req, res, next) {
+  if (sessionOf(req)?.principal_type === "operator_setup") {
+    res.set("Cache-Control", "no-store");
+    return requireSameOrigin(req, res, next);
+  }
+  return requireAccount(req, res, next);
+}
 app.get("/api/auth/admin/security", requireAccount, (req, res) => {
-  res.json({ ...db.operatorAccounts.security.status(sessionOf(req).principal_id), passkey_available: !!passkeySite(req) });
+  res.json({ ...db.operatorAccounts.security.status(sessionOf(req).principal_id), passkey_available: !!passkeySite(req), passkey_required: PASSKEY_REQUIRED });
 });
-app.post("/api/auth/admin/passkeys/options", requireAccount, requireRecentLogin, passkeyLimit, async (req, res, next) => {
+app.post("/api/auth/admin/passkeys/options", requirePasskeyEnrollment, requireRecentLogin, passkeyLimit, async (req, res, next) => {
   try {
     const site = passkeySite(req);
     if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
@@ -1080,21 +1152,31 @@ app.post("/api/auth/admin/passkeys/options", requireAccount, requireRecentLogin,
     res.json({ ok: true, ...made });
   } catch (error) { next(error); }
 });
-app.post("/api/auth/admin/passkeys", requireAccount, requireRecentLogin, passkeyLimit, async (req, res, next) => {
+app.post("/api/auth/admin/passkeys", requirePasskeyEnrollment, requireRecentLogin, passkeyLimit, async (req, res, next) => {
   try {
     const site = passkeySite(req);
     if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
-    const result = await db.operatorAccounts.security.register(sessionOf(req).principal_id, req.body?.flow, req.body?.response,
-      site, passkeyDeviceName(req.get("user-agent")));
+    const s = sessionOf(req);
+    const token = cookieValue(req, SESSION_COOKIE);
+    const result = await db.operatorAccounts.security.register(s.principal_id, req.body?.flow, req.body?.response,
+      site, passkeyDeviceName(req.get("user-agent")), () => db.operatorAccounts.session(token)?.auth_method === s.auth_method);
     if (!result.ok) {
       return res.status(400).json({ error: result.error === "duplicate" ? "この端末は、すでに登録されています" : "パスキーを登録できませんでした。もう一度お試しください" });
     }
     accountAction(req, "パスキーを登録");
+    if (s.principal_type === "operator_setup") {
+      db.operatorAccounts.logout(token);
+      clearSessionCookie(res);
+    }
     res.status(201).json({ ok: true });
   } catch (error) { next(error); }
 });
 app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
-  if (!db.operatorAccounts.security.removePasskey(sessionOf(req).principal_id, req.params.id)) {
+  const id = sessionOf(req).principal_id;
+  if (PASSKEY_REQUIRED && db.operatorAccounts.security.status(id).passkeys.length <= 1) {
+    return res.status(409).json({ error: "最後のパスキーは削除できません。別のパスキーを登録してから削除してください" });
+  }
+  if (!db.operatorAccounts.security.removePasskey(id, req.params.id)) {
     return res.status(404).json({ error: "パスキーが見つかりません" });
   }
   accountAction(req, "パスキーを削除");
@@ -1171,7 +1253,7 @@ app.post("/api/auth/admin/activate", requireSameOrigin, rateLimit({ max: 8 }), a
   if (name && !validName(name)) return res.status(400).json({ error: "氏名は40文字以内で入力してください" });
   if (!validPassword(password)) return res.status(400).json({ error: PASSWORD_RULE_MESSAGE });
   try {
-    const result = await db.operatorAccounts.accept(token, password, name);
+    const result = await db.operatorAccounts.accept(token, password, name, { keepAuthenticators: PASSKEY_REQUIRED });
     if (result.needName) return res.status(400).json({ error: "氏名を入力してください" });
     if (result.busy) return res.status(429).json({ error: "時間をおいて、もう一度お試しください" });
     if (!result.id) return res.status(400).json({ error: "設定リンクが無効です。オーナーに再発行を依頼してください" });
@@ -1180,8 +1262,10 @@ app.post("/api/auth/admin/activate", requireSameOrigin, rateLimit({ max: 8 }), a
 });
 
 app.get("/api/owner/operators", requireOwnerStrict, (req, res) => {
-  // can_grant: 画面がオーナー権限の付与ボタンを出すかの判断材料(ページ表示後にキーを入れた場合もここで正しく分かる)
-  res.set("Cache-Control", "no-store").json({ accounts: db.operatorAccounts.list(), can_grant: isOwnerKeyHolder(req) });
+  const s = sessionOf(req);
+  res.set("Cache-Control", "no-store").json({ accounts: db.operatorAccounts.list({ withPasskeys: PASSKEY_REQUIRED }),
+    can_grant: PASSKEY_REQUIRED || isOwnerKeyHolder(req),
+    ...(PASSKEY_REQUIRED ? { passkey_required: true, account_id: s?.kind === "account" ? s.principal_id : null } : {}) });
 });
 const operatorBroadcasts = db.operatorAccounts.broadcasts;
 app.get("/api/owner/operator-broadcasts", requireOwnerStrict, (_req, res) => {
@@ -1225,12 +1309,24 @@ app.post("/api/owner/operators/invite", requireSameOrigin, requireOwnerStrict, r
 });
 app.post("/api/owner/operators/:id/disable", requireSameOrigin, requireOwnerStrict, (req, res) => {
   res.set("Cache-Control", "no-store");
-  // オーナー権限を持つアカウントの停止はキー保持者だけ(付与されたアカウント同士で締め出し合わない)
-  if (db.operatorAccounts.isOwner(req.params.id) && !isOwnerKeyHolder(req)) {
-    return res.status(403).json({ error: "オーナー権限のあるアカウントは、オーナーキーで入った画面からだけ停止できます" });
+  const disable = () => {
+    if (PASSKEY_REQUIRED && db.operatorAccounts.isLastPasskeyOwner(req.params.id)) {
+      return res.status(409).json({ error: "パスキー登録済みのオーナーが他にいないため停止できません" });
+    }
+    if (!db.operatorAccounts.disable(req.params.id)) return res.status(404).json({ error: "アカウントが見つかりません" });
+    auditOwner(req, "運営アカウント:停止 " + accountAuditCode(req.params.id));
+    res.json({ ok: true });
+  };
+  return db.operatorAccounts.isOwner(req.params.id) ? requireOwnerProof(req, res, disable) : disable();
+});
+app.post("/api/owner/operators/:id/passkey-recovery", requireSameOrigin, requireOwnerStrict, requireOwnerProof, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!PASSKEY_REQUIRED) return res.status(404).json({ error: "パスキー復旧の対象外です" });
+  if (sessionOf(req)?.kind === "account" && sessionOf(req).principal_id === req.params.id) {
+    return res.status(409).json({ error: "ご自身のパスキーを初期化する場合は、別のオーナーに依頼してください" });
   }
-  if (!db.operatorAccounts.disable(req.params.id)) return res.status(404).json({ error: "アカウントが見つかりません" });
-  auditOwner(req, "運営アカウント:停止 " + accountAuditCode(req.params.id));
+  if (!db.operatorAccounts.resetPasskeys(req.params.id)) return res.status(404).json({ error: "利用中のアカウントが見つかりません" });
+  auditOwner(req, "運営アカウント:パスキー再登録を許可 " + accountAuditCode(req.params.id));
   res.json({ ok: true });
 });
 // 役員の自己登録の承認・却下(オーナー)。承認でログインできるようになる。却下は申請を消す(同じアドレスで申し込み直せる)。
@@ -1264,11 +1360,17 @@ app.post("/api/owner/operators/:id/name", requireSameOrigin, requireOwnerStrict,
   auditOwner(req, "運営アカウント:氏名を" + (r.name ? "登録 " : "未登録に戻す ") + accountAuditCode(req.params.id));
   res.json({ ok: true, name: r.name });
 });
-// 運営アカウントへのオーナー権限の付与・剥奪。オーナーキー保持者だけ・上限つき・監査ログに記録。
-app.post("/api/owner/operators/:id/owner", requireSameOrigin, requireOwnerStrict, requireOwnerKeyHolder, (req, res) => {
+// 本番の権限変更はパスキーで本人確認したオーナーに限る。実施者と対象を監査ログへ記録する。
+app.post("/api/owner/operators/:id/owner", requireSameOrigin, requireOwnerStrict, requireOwnerProof, (req, res) => {
   res.set("Cache-Control", "no-store");
   const granted = (req.body || {}).granted;
   if (typeof granted !== "boolean") return res.status(400).json({ error: "付与するか外すかを指定してください" });
+  if (PASSKEY_REQUIRED && granted && !db.operatorAccounts.security.hasPasskey(req.params.id)) {
+    return res.status(409).json({ error: "対象者がパスキーを登録してから権限を付与してください" });
+  }
+  if (PASSKEY_REQUIRED && !granted && db.operatorAccounts.isLastPasskeyOwner(req.params.id)) {
+    return res.status(409).json({ error: "パスキー登録済みのオーナーが他にいないため権限を外せません" });
+  }
   const result = db.operatorAccounts.setOwner(req.params.id, granted);
   if (result.error === "not_found") return res.status(404).json({ error: "アカウントが見つかりません" });
   if (result.error === "not_active") return res.status(409).json({ error: "パスワード設定済みで利用中のアカウントにだけ付けられます" });
@@ -1277,12 +1379,12 @@ app.post("/api/owner/operators/:id/owner", requireSameOrigin, requireOwnerStrict
   res.json({ ok: true, owner: granted });
 });
 
-app.post("/api/auth/owner/session", rateLimit({ windowMs: 60000, max: 8, message: "試行回数が多すぎます。しばらく待ってください。" }), (req, res) => {
+app.post("/api/auth/owner/session", requireSharedKeyWindow,
+  rateLimit({ windowMs: 60000, max: 8, message: "試行回数が多すぎます。しばらく待ってください。" }), (req, res) => {
   const key = String((req.body || {}).key || "");
   if (!OWNER_KEY || !safeEqualStr(key, OWNER_KEY)) return res.status(401).json({ error: "オーナーキーが正しくありません" });
   const actor = plainActor((req.body || {}).operator, "owner");
-  createBrowserSession(req, res, "owner", actor, {}, 60 * 60);
-  res.json({ ok: true, principal_type: "owner", principal_id: actor });
+  return startSharedKeySession(req, res, "owner", actor, 60 * 60);
 });
 let pendingCoachChecks = 0;
 async function loginCoach(req, res, next) {
@@ -5010,11 +5112,15 @@ app.get("/api/tournaments/:id/best8", requireAdmin, (req, res) => {
 
 // ─── DB スナップショット (試合中の自動バックアップ + 手動保存/復元) ───────────
 // バックアップ/復元/DB全体ダウンロードは「全件PIIを動かす/上書きする」最重要操作のため、
-// 普段使いの管理キーではなく上級の OWNER_KEY (requireOwner) の背後へ隔離した。
+// 本番はオーナーの個人アカウント、会場版はオーナーキーで操作する。
 // 一覧 (名前/サイズ/日時のみ・中身は返さない)
 app.get("/api/admin/snapshots", requireSnapshotOwner, (req, res) => {
   res.json({ snapshots: db.listSnapshots(), auto_enabled: true,
     ongoing: db.hasOngoingTournament() });
+});
+app.get("/api/owner/entry-mail-r2-status", requireArchiveOwner, (_req, res) => {
+  const dbPath = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
+  res.set("Cache-Control", "no-store").json(readEntryMailR2Health(dbPath));
 });
 // 今すぐ保存 (オーナー)
 app.post("/api/admin/snapshots", requireSnapshotOwner, async (req, res) => {
@@ -5028,7 +5134,7 @@ function sendDbFile(res, p, filename) {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.download(p, files.snapshot(filename));
 }
-// ダウンロード (オーナー・POST で X-Owner-Key を送らせる。ファイルをそのまま返す=全PII)
+// ダウンロードはオーナーのPOSTに限定する。ファイル全体を返すため、公開ルートには置かない。
 app.post("/api/admin/snapshots/download", requireSnapshotOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   const p = db.snapshotPath(name);
@@ -5050,7 +5156,7 @@ function _restartAfterResponse(res, label) {
   setTimeout(go, 3000).unref();   // 保険: finish が来なくても3秒で再起動
 }
 // 復元 (オーナー・破壊的)。安全網スナップを取ってから差し替え、プロセス再起動。
-app.post("/api/admin/snapshots/restore", requireSnapshotOwner, (req, res) => {
+app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireHostedRestoreProof, (req, res) => {
   const name = (req.body && req.body.name) || "";
   // 復元はDB全体(=owner_audit表ごと)を差し替えるため、復元後DBには監査が載らない。
   // ① 名前を先に検証 → ② DBクローズ前に監査を書く(prerestore安全網に残る) →
@@ -5085,7 +5191,7 @@ app.put("/api/app-mode", requireOwner, (req, res) => {
   res.json({ mode });
 });
 // オーナー機能が構成されているか(鍵不要・真偽のみ)。UIが入口を出すかの判定用。鍵自体は漏らさない。
-app.get("/api/owner/configured", (req, res) => res.json({ configured: !!OWNER_KEY }));
+app.get("/api/owner/configured", (req, res) => res.json({ configured: PASSKEY_REQUIRED || !!OWNER_KEY }));
 // オーナー監査ログ。
 app.get("/api/owner/audit", requireArchiveOwner, (req, res) => res.json({ log: db.getOwnerAudit(req.query.limit) }));
 app.get("/api/owner/access-audit", requireArchiveOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
@@ -5162,7 +5268,7 @@ function cleanupRestoreUpload(req) {
   try { fs.rmSync(req.restoreUploadDir, { recursive: true, force: true }); }
   catch (_) { console.error("[restore] 専用の一時ディレクトリを削除できませんでした"); }
 }
-app.post("/api/owner/restore-upload", requireSnapshotOwner,
+app.post("/api/owner/restore-upload", requireSnapshotOwner, requireHostedRestoreProof,
   (req, res, next) => uploadDb.single("file")(req, res, (err) => {
     if (!err) return next();
     cleanupRestoreUpload(req);

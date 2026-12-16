@@ -9,11 +9,17 @@ Object.assign(process.env, {
 const db = require("../db");
 const { app } = require("../server");
 
+async function ownerSession() {
+  const invite = db.operatorAccounts.issue("owner-permissions@example.invalid");
+  const account = await db.operatorAccounts.accept(invite.token, "Fixture-pass-31", "合成 オーナー");
+  db.operatorAccounts.setOwner(account.id, true);
+  return db.operatorAccounts.createSession(account.id, null, "passkey");
+}
 test("一般は個人編集と帳票出力のみ、削除と台帳整備はオーナー。記録者は認証済みアカウントで記録する", async t => {
   const invite = db.operatorAccounts.issue("fixture@example.invalid");
   const account = await db.operatorAccounts.accept(invite.token, "Fixture-pass-29", "合成 一般");
-  const admin = db.operatorAccounts.createSession(account.id);
-  const owner = db.createAuthSession({ principal_type: "owner", principal_id: "fixture-owner-code" });
+  const admin = db.operatorAccounts.createSession(account.id, null, "passkey");
+  const owner = await ownerSession();
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -72,7 +78,7 @@ test("一般は個人編集と帳票出力のみ、削除と台帳整備はオ�
   assert.equal((await call("DELETE", playerPath, owner)).status, 200);
   const deleted = await (await call("GET", historyPath, owner)).json();
   assert.equal(deleted.edited.action, "delete");
-  assert.equal(deleted.edited.role, "オーナーキー");
+  assert.equal(deleted.edited.role, "オーナー");
 });
 
 test("375pxとPC幅で、権限付与設定を開けて一般アカウントでは台帳の整備が表示されない", {
@@ -82,8 +88,8 @@ test("375pxとPC幅で、権限付与設定を開けて一般アカウントで�
   const { chromium } = require(process.env.KTTA_PLAYWRIGHT_MODULE);
   const invite = db.operatorAccounts.issue("browser@example.invalid");
   const account = await db.operatorAccounts.accept(invite.token, "Fixture-pass-30", "合成 担当者");
-  const admin = db.operatorAccounts.createSession(account.id);
-  const owner = db.createAuthSession({ principal_type: "owner", principal_id: "fixture-owner-code" });
+  const admin = db.operatorAccounts.createSession(account.id, null, "passkey");
+  const owner = await ownerSession();
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;

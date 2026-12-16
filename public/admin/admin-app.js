@@ -423,6 +423,30 @@ Object.assign(A, {
    : Math.max(1, Math.round(n / 1024)) + " KB";
  const fmtTime = (iso) => { try { return new Date(iso).toLocaleString("ja-JP"); } catch (e) { return iso; } };
  const listWrap = h("div", {});
+ const r2Wrap = h("div", { role: "status", className: "text-sm" }, "確認中…");
+ const r2Time = (iso) => h("time", { datetime: iso },
+   new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }));
+ const loadR2 = async () => {
+   const { ok, json: status } = await A.ownerFetch("/api/owner/entry-mail-r2-status").catch(() => ({}));
+   if (!ok || !status) {
+     r2Wrap.textContent = "退避状況を取得できませんでした。";
+     return;
+   }
+   const labels = {
+     healthy: "正常", waiting: "初回の確認待ち", unconfirmed: "監視の記録なし",
+     failed: "退避に失敗", stopped: "定期退避が停止",
+     stale: "15分以上、成功の記録なし", check_failed: "定期退避の状態を確認できません",
+     monitor_stale: "監視の記録が更新されていません",
+   };
+   const warning = !["healthy", "waiting", "unconfirmed"].includes(status.state);
+   r2Wrap.replaceChildren(h("div", {},
+     h("div", {}, "状態：", h("strong", { style: warning ? { color: "#991b1b" } : null },
+       labels[status.state] || "確認できません")),
+     h("div", {}, "最終成功日時（日本時間）：", status.last_success_at ? r2Time(status.last_success_at) : "未確認"),
+     status.record_count == null ? null : h("div", {}, "退避済み記録：", String(status.record_count), "件"),
+     status.last_alert_at ? h("div", {}, "事務局への通知（日本時間）：", r2Time(status.last_alert_at)) : null,
+   ));
+ };
 
  const downloadSnap = async (name) => {
    try {
@@ -442,7 +466,7 @@ Object.assign(A, {
  };
  const restoreSnap = async (name) => {
    if (!confirm("「" + name + "」で現在のデータを上書き復元します。\n直前の状態は自動で安全網バックアップに保存されます。\n復元後サーバーが再起動します。続行しますか？")) return;
-   const rr = await A.ownerFetch("/api/admin/snapshots/restore", { method: "POST", body: { name } });
+   const rr = await A.withOwnerProof(() => A.ownerFetch("/api/admin/snapshots/restore", { method: "POST", body: { name } }));
    const r = rr.json || {};
    if (r && r.ok) {
      toast("復元しました。サーバー再起動を待っています…", "ok");
@@ -496,10 +520,12 @@ Object.assign(A, {
      const fd = new FormData(); fd.append("file", f);
      const hd = A._ownerHeaders(); delete hd["Content-Type"];   // multipart は境界をブラウザに任せる
      try {
-       const res = await fetch("/api/owner/restore-upload", { method: "POST", headers: hd, body: fd });
-       const j = await res.json().catch(() => ({}));
-       if (res.ok && j.ok) { toast("アップロードから復元しました。サーバー再起動を待っています…", "ok"); setTimeout(() => location.reload(), 5000); }
-       else { upBtn.disabled = false; upBtn.textContent = "アップロードして復元"; toast("復元失敗: " + (j.error || res.status), "err"); }
+       const result = await A.withOwnerProof(async () => {
+         const res = await fetch("/api/owner/restore-upload", { method: "POST", headers: hd, body: fd });
+         return { status: res.status, ok: res.ok, json: await res.json().catch(() => ({})) };
+       });
+       if (result.ok && result.json.ok) { toast("アップロードから復元しました。サーバー再起動を待っています…", "ok"); setTimeout(() => location.reload(), 5000); }
+       else { upBtn.disabled = false; upBtn.textContent = "アップロードして復元"; toast("復元失敗: " + (result.json.error || result.status), "err"); }
      } catch (e) { upBtn.disabled = false; upBtn.textContent = "アップロードして復元"; toast("通信エラー: " + e.message, "err"); }
    } }, "アップロードして復元");
  const upRestore = h("div", { style: { marginTop: "14px", padding: "12px", border: "1px dashed var(--border)", borderRadius: "10px" } },
@@ -513,13 +539,17 @@ Object.assign(A, {
      "進行中の大会があると約7分ごとに自動でバックアップします。ここでは手動保存・PCへの保存・復元ができます。",
      h("br"), h("strong", { style: { color: "#b45309" } }, "「復元」は現在のデータを上書きします"),
      "（直前の状態は自動で安全網バックアップに残します）。"),
+   h("section", { style: { borderBottom: "1px solid var(--border)", marginBottom: "12px", paddingBottom: "12px" } },
+     h("h3", { className: "text-sm font-bold", style: { margin: "0 0 4px" } }, "メール送信記録の遠隔退避（R2）"),
+     r2Wrap),
    h("div", { className: "flex gap-2 flex-wrap", style: { marginBottom: "12px" } },
      saveBtn,
-     h("button", { className: "btn btn-sm btn-ghost", onClick: () => load() }, "一覧を更新")),
+     h("button", { className: "btn btn-sm btn-ghost", onClick: () => { load(); loadR2(); } }, "一覧と退避状況を更新")),
    listWrap,
    upRestore);
  openModal("データ保護 (バックアップ / 復元)", body, null);
  load();
+ loadR2();
  },
 
  // ── 本番診断パネル (リアルタイムサーバー状態+エラーログ) ──
@@ -1672,12 +1702,11 @@ Object.assign(A, {
      return true;
    };
    // 受付用のCSV(Excelで開けるようBOM付き)。電話・メールは含めない
-   const csvOf = (d) => {
-     const cell = (v) => { const x = String(v == null ? "" : v); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+   const saveCSV = (d) => {
      const head = ["団体名", "申込責任者", "確定出場", "承認待ち", "取消・却下", "別団体と重複", "受付", "最終修正"];
-     const lines = [head].concat(d.rows.map(r => [r.team_name, r.contact_name, r.entries, r.pending || 0, r.cancelled || 0, r.cross_dup || 0,
+     const rows = [head].concat(d.rows.map(r => [r.team_name, r.contact_name, r.entries, r.pending || 0, r.cancelled || 0, r.cross_dup || 0,
        r.created_at || "", r.updated_at || ""]));
-     return "﻿" + lines.map(l => l.map(cell).join(",")).join("\r\n");
+     downloadCSV(KTTAFiles.file("申込一覧", t, "csv"), rows);
    };
    const load = async () => {
      body.replaceChildren(h("div", { className: "text-sub", style: { padding: "12px" } }, "読み込み中…"));
@@ -1723,11 +1752,7 @@ Object.assign(A, {
          l + (v === "cross" && crossRows.length ? `（${crossRows.length}）` : ""))));
      parts.push(h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" } },
        search, chips,
-       h("button", { className: "btn btn-sm btn-ghost", onClick: () => {
-         const blob = new Blob([csvOf(d)], { type: "text/csv" });
-         const a = h("a", { href: URL.createObjectURL(blob), download: KTTAFiles.file("申込一覧", t, "csv") });
-         document.body.appendChild(a); a.click(); a.remove();
-       } }, "CSVで保存")));
+       h("button", { className: "btn btn-sm btn-ghost", onClick: () => saveCSV(d) }, "CSVで保存")));
      parts.push(tbWrap);
      const rowsTable = () => {
        const tbl = h("table", { className: "tbl", style: { minWidth: "600px" } });
@@ -7824,15 +7849,13 @@ Object.assign(A, {
    if (!r?.ok || !Array.isArray(r.json?.rows)) return toast("書き出せませんでした。ログイン状態を確認してください。", "err");
    const columns = players ? ["名前", "ふりがな", "所属", "性別", "出場", "試合勝", "試合負"]
      : ["大会", "日付", "種目", "ラウンド", "勝者", "勝者所属", "敗者", "敗者所属", "勝セット", "敗セット", "セット詳細"];
-   downloadCSV(KTTAFiles.exportName(players ? "全選手" : "全試合", "csv"), [columns, ...r.json.rows.map(row => row.map(cell =>
-     typeof cell === "string" && /^[\t\r\n ]*[=+\-@]/.test(cell) ? "'" + cell : cell))]);
+   downloadCSV(KTTAFiles.exportName(players ? "全選手" : "全試合", "csv"), [columns, ...r.json.rows]);
  },
 
  async resetAll() { return A.ownerDeleteAllPlayers(); },   // 全選手削除はオーナー権限の安全フローへ集約
 
  // ═══ オーナー (上級管理者) 権限 ════════════════════════════
- // ADMIN_KEY の更に上。全選手削除・DB全体の保存(.db)・バックアップ/復元・全エクスポート・PII purge・
- // 大会削除・選手マージ など「取り返しのつかない/全件PIIを動かす」操作を OWNER_KEY の背後へ隔離する。
+ // 全件の書き出しや復元など、取り返しのつかない操作は通常の運営権限から分離する。
  // オーナー鍵はブラウザストレージへ保存しない。認可はHttpOnly Cookieだけで保持する。
  ownerKey() { return ""; },
  ownerOperator() { return ""; },
@@ -7848,7 +7871,11 @@ Object.assign(A, {
    let json = null; try { json = await res.clone().json(); } catch (e) {}
    return { res, status: res.status, ok: res.ok, json };
  },
- // オーナーキーのロック解除。未解除/失効ならモーダルで入力→/api/owner/verify。成功で true。
+ async withOwnerProof(send) {
+   const result = await send();
+   // サーバーが処理前に本人確認を求めたときだけ、確認後に同じ操作を続ける。
+   return result.status === 403 && result.json?.relogin && await window.LoginSecurity?.confirmPasskey() ? send() : result;
+ },
  async ensureOwner(requireKey = false) {
    try {
      const result = !requireKey && await A.ownerFetch("/api/owner/verify");
@@ -7859,6 +7886,13 @@ Object.assign(A, {
      }
    } catch (e) {}
    if (!api.adminKey) return false;   // ログイン切れのときは、鍵の入力ではなくログイン画面が先
+   if (A.authPolicy?.passkey_required) {
+     const current = await api.refreshSession().catch(() => null);
+     if (!current?.emergency_owner) {
+       toast("この操作はオーナーだけが行えます。オーナーの個人アカウントでログインしてください。", "err");
+       return false;
+     }
+   }
    return await new Promise((resolve) => {
      const keyInput = h("input", { className: "input", type: "password", placeholder: "オーナーキー", autocomplete: "off" });
      const opInput = h("input", { className: "input", placeholder: "操作担当コード（氏名は入力しない）" });
@@ -7872,7 +7906,7 @@ Object.assign(A, {
          try { A.renderWho(await api.refreshSession()); } catch {}
          bg.remove(); resolve(true); return;
        }
-       msg.textContent = raw.status === 429 ? "試行回数が多すぎます。しばらく待ってから再試行してください。" : "オーナーキーが違います。";
+       msg.textContent = j.error || "オーナー権限を確認できませんでした。";
      };
      keyInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
      const body = h("div", {},
@@ -7911,7 +7945,7 @@ Object.assign(A, {
      busy = send.disabled = true;
      feedback.textContent = "処理中…";
      try {
-       const r = await A.ownerFetch(path, { method: "POST", body: data });
+       const r = await A.withOwnerProof(() => A.ownerFetch(path, { method: "POST", body: data }));
        if (!r.ok) { feedback.textContent = r.json?.error || "操作できませんでした。"; return; }
        feedback.textContent = success;
        if (data.email === email.value.trim()) email.value = "";
@@ -7924,10 +7958,9 @@ Object.assign(A, {
        const r = await A.ownerFetch("/api/owner/operators");
        if (!r.ok) { feedback.textContent = r.json?.error || "アカウントを取得できませんでした。"; return; }
        list.replaceChildren();
-       // 権限の付与・剥奪はオーナーキーで入った人だけに出す。判定はサーバーの今のセッションが正
-       // (ページを開いた後でオーナーキーを入れても、ページ表示時の情報が古いまま残るため)
-       const keyHolder = r.json.can_grant === true;
-       unlock.classList.toggle("hidden", keyHolder || !permissions);
+       const canGrant = r.json.can_grant === true;
+       const passkeyRequired = r.json.passkey_required;
+       unlock.classList.toggle("hidden", passkeyRequired || canGrant || !permissions);
        const accounts = permissions ? r.json.accounts.filter(a => a.status === "active") : r.json.accounts;
        for (const account of accounts) {
          const disabled = account.status === "disabled";
@@ -7945,17 +7978,23 @@ Object.assign(A, {
              if (!window.confirm(who + " の利用を停止しますか？ ログイン中の端末もログアウトします。")) return;
              change("/api/owner/operators/" + encodeURIComponent(account.id) + "/disable", {}, "アカウントを停止しました。");
            } }, "停止");
-         const ownerBtn = keyHolder && (account.owner || account.status === "active")
+         const ownerBtn = canGrant && (account.owner || account.status === "active")
            ? h("button", { className: "btn btn-sm btn-ghost", style: { minHeight: "44px" },
+             disabled: passkeyRequired && !account.owner && !account.has_passkey ? true : undefined,
              "aria-label": account.email + (account.owner ? " のオーナー権限を外す" : " にオーナー権限を付ける"), onClick: () => {
                const ask = account.owner
                  ? who + " のオーナー権限を外しますか？ ログイン中の端末でも、次の操作から運営権限に戻ります。"
-                 : who + " にオーナー権限を付けますか？ このアカウントはメールでログインするだけで、システム管理・運営アカウント管理・個人情報の書き出しなどを使えるようになります。";
+                 : who + " にオーナー権限を付けますか？ システム管理・運営アカウント管理・個人情報の書き出しなどを行えるようになります。";
                if (!window.confirm(ask)) return;
                change("/api/owner/operators/" + encodeURIComponent(account.id) + "/owner", { granted: !account.owner },
                  account.owner ? "オーナー権限を外しました。" : "オーナー権限を付けました。");
              } }, account.owner ? "オーナー権限を外す" : "オーナー権限を付ける")
            : null;
+         const recover = passkeyRequired && account.has_passkey && account.status === "active" && account.id !== r.json.account_id
+           ? h("button", { className: "btn btn-sm btn-ghost", type: "button", "aria-label": who + " のパスキー再登録を許可", onClick: () => {
+               if (!window.confirm(who + " のパスキーと予備コードを無効にし、ログイン中の端末もログアウトします。本人確認済みの場合だけ続けてください。")) return;
+               change("/api/owner/operators/" + encodeURIComponent(account.id) + "/passkey-recovery", {}, "再登録を許可しました。ご本人にメールアドレスとパスワードで初回設定を行うようご案内ください。");
+             } }, "パスキー再登録を許可") : null;
          const nameBtn = h("button", { className: "btn btn-sm btn-ghost", style: { minHeight: "44px" },
            "aria-label": who + " の氏名を" + (account.name ? "直す" : "登録する"), onClick: () => {
              const v = window.prompt("右上の「ログイン中」に表示する氏名(40文字まで・空欄で未登録に戻す)", account.name || "");
@@ -7976,10 +8015,12 @@ Object.assign(A, {
          const item = h("li", { style: { padding: "10px 0", borderBottom: "1px solid var(--border)", ...(awaiting ? { background: "#fffbeb" } : {}) } },
            h("div", { style: { fontWeight: 700, overflowWrap: "anywhere" } }, account.name || "（氏名未登録）"),
            h("div", { className: "text-sm", style: { overflowWrap: "anywhere" } }, account.email),
-           h("div", { className: "text-xs", style: { color: awaiting ? "#92400e" : "var(--sub)", fontWeight: awaiting ? 700 : 400 } }, labels[account.status] + (account.owner ? "・オーナー" : "・一般")),
+           h("div", { className: "text-xs", style: { color: awaiting ? "#92400e" : "var(--sub)", fontWeight: awaiting ? 700 : 400 } },
+             labels[account.status] + (account.owner ? "・オーナー" : "・一般") +
+             (passkeyRequired && account.status === "active" ? account.has_passkey ? "・パスキー登録済み" : "・パスキー未登録" : "")),
            permissions ? ownerBtn : awaiting
              ? h("div", { className: "flex gap-2 flex-wrap" }, approveBtn, rejectBtn)
-             : h("div", { className: "flex gap-2 flex-wrap" }, nameBtn, retry, disabled ? null : stop, ownerBtn));
+             : h("div", { className: "flex gap-2 flex-wrap" }, nameBtn, retry, recover, disabled ? null : stop, ownerBtn));
          if (awaiting) list.prepend(item); else list.append(item);   // 承認待ちは一覧の先頭に出す
        }
        if (!accounts.length) list.append(h("li", { className: "text-sm text-sub" }, permissions ? "利用中の個別アカウントはありません。" : "まだ個別アカウントはありません。"));

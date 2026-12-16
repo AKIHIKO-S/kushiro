@@ -2,6 +2,7 @@
 Description=KTTA R2 entry mail acceptance backup
 Wants=network-online.target
 After=network-online.target ktta.service
+OnFailure=ktta-entry-mail-r2-monitor.service
 
 [Service]
 Type=oneshot

@@ -26,6 +26,7 @@ const A = {
    fetch("/api/app-mode", { credentials: "same-origin" }).then(r => r.json()).catch(() => null),
    api.refreshSession().catch(() => null),
  ]);
+ A.authPolicy = session || {};
  if (m) {
    A.entryOnly = m.mode === "entry";
    A.spectatorOnly = m.mode === "spectator";
@@ -46,20 +47,30 @@ const A = {
  }
 
  // 管理キーの入口はログイン画面に出さず、専用のアドレスでだけ開く(案内画面がハッシュを消す前に覚える)
- A.keyEntry = A.spectatorOnly || location.hash === "#kanri-key";
+ const allowKeyEntry = !!session && (!session.passkey_required || session.emergency_admin || session.emergency_owner);
+ A.keyEntry = A.spectatorOnly || allowKeyEntry && location.hash === "#kanri-key";
  // メールを送れないサーバー(オフライン版)は、認証コードを受け取れないので管理キーの画面を先に出す
  if (session?.key_login_first) A.keyEntry = true;
  if (!api.adminKey) {
    // 未ログイン: 画面の中身は組み立てず、ログインの案内だけを出す。#players 等の直接指定も通さない
    A.showAuthGate();
    if (initialOperatorInvite) A.openLogin(initialOperatorInvite);
+   else if (session?.enrollment_required) A.openPasskeyEnrollment();
    else A.openLogin();
    window.addEventListener("hashchange", () => {
      const token = takeOperatorInvite();
      if (token) { document.querySelector(".modal-bg")?.remove(); A.openLogin(token); return; }
      const keyEntry = location.hash === "#kanri-key";
      if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-     if (keyEntry) { A.keyEntry = true; document.querySelector(".modal-bg")?.remove(); A.openLogin(); }
+     if (keyEntry) {
+       void api.refreshSession().then(current => {
+         A.authPolicy = current;
+         if (current.passkey_required && !current.emergency_admin && !current.emergency_owner) return;
+         A.keyEntry = true;
+         document.querySelector(".modal-bg")?.remove();
+         A.openLogin();
+       }).catch(() => {});
+     }
    });
    return;
  }
@@ -182,9 +193,20 @@ const A = {
    // 期限切れのときはハッシュを残し、ログイン後に同じ画面へ戻る
  if (location.hash && !keepHash) history.replaceState(null, "", location.pathname + location.search);
  },
+ openPasskeyEnrollment() {
+   return window.LoginSecurity.openEnrollment({
+     finish: async () => { if (!(await A.resumeSession?.())) location.reload(); },
+     cancel: async modal => {
+       try { await api.del("/api/auth/session"); } catch { /* 登録用のセッションは短時間で失効する */ }
+       modal.remove();
+       A.openLogin();
+     },
+   });
+ },
  // ─── 設定モーダル ────────────────────────────────
  openLogin(inviteToken, message) {
- if (A.spectatorOnly || (!inviteToken && A.keyEntry)) return A.openKeyLogin(message);
+ const required = A.authPolicy?.passkey_required === true;
+ if (A.spectatorOnly || (!inviteToken && A.keyEntry && (!required || A.authPolicy.emergency_admin || A.authPolicy.emergency_owner))) return A.openKeyLogin(message);
  const field = (label, attrs) => {
    const input = h("input", { className: "input", required: true, "aria-describedby": "adminLoginFeedback", ...attrs });
    return [input, h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: attrs.id }, label), input)];
@@ -197,7 +219,7 @@ const A = {
  const [fullName, nameField] = field("氏名", { id: "adminLoginName", name: "name", type: "text", autocomplete: "name", maxlength: 40 });
  const feedback = h("p", { id: "adminLoginFeedback", role: "status", className: "text-sm", style: { overflowWrap: "anywhere" } }, message || "");
  const submit = h("button", { type: "submit", className: "btn", style: { width: "100%", minHeight: "44px" } },
-   inviteToken ? "パスワードを設定" : "ログイン");
+   inviteToken ? "パスワードを設定" : required ? "本人確認へ進む" : "ログイン");
  const finish = async () => { if (!(await A.resumeSession?.())) location.reload(); };
  let busy = false;
  let modal;
@@ -221,7 +243,15 @@ const A = {
      if (result?.need_code) {
        const address = email.value;
        modal.remove();
-       window.LoginSecurity.openCodeStep(result, { finish, back: () => { A.openLogin().querySelector("#adminLoginEmail").value = address; } });
+       window.LoginSecurity.openCodeStep(result, { finish: done => done.enrollment_required ? A.openPasskeyEnrollment() : finish(),
+         back: () => {
+           const input = A.openLogin().querySelector("#adminLoginEmail");
+           if (input) {
+             if (input.closest("details")) input.closest("details").open = true;
+             input.value = address;
+             input.focus();
+           }
+         } });
        return;
      }
      if (!result?.ok) { feedback.textContent = result?.error || "操作を完了できませんでした。"; return; }
@@ -233,23 +263,33 @@ const A = {
  const form = h("form", { onSubmit: run },
    askName ? h("p", { className: "text-sm text-sub" }, "運営アカウントの登録です。氏名は運営アカウントの一覧で、誰のアドレスかを見分けるために使います。") : null,
    askName ? nameField : null,
-   inviteToken && operatorLinkKind === "reset" ? h("p", { className: "text-sm text-sub" }, "パスワードを設定し直すと、登録したパスキーと予備コードは使えなくなります。ログイン後に、作り直してください。") : null,
+   inviteToken && operatorLinkKind === "reset" ? h("p", { className: "text-sm text-sub" }, required ? "登録済みのパスキーと予備コードは引き続き使えます。"
+     : "パスワードを設定し直すと、登録したパスキーと予備コードは使えなくなります。ログイン後に、作り直してください。") : null,
    inviteToken ? h("p", { className: "text-sm text-sub" }, "パスワードは6文字以上で、英字・数字・記号（! # $ % など）をそれぞれ1つ以上入れてください。") : emailField,
    passField, inviteToken ? confirmField : null, submit);
+ const passkey = inviteToken ? null : window.LoginSecurity?.passkeyBlock({ preferred: required, finish: async () => { await finish(); modal.remove(); } });
+ const enrollment = required && !inviteToken;
  modal = openModal(askName ? "運営アカウントの登録" : inviteToken ? "パスワードを設定" : "運営ログイン",
-   h("div", { "data-login-form": "" }, form, feedback,
-     inviteToken ? null : window.LoginSecurity?.passkeyBlock({ finish: async () => { await finish(); modal.remove(); } }),
+   h("div", { "data-login-form": "" },
+     enrollment ? passkey || h("p", { className: "text-sm", role: "status" }, "パスキーに対応するブラウザで開いてください。") : null,
+     enrollment ? h("details", { className: "ls-section" }, h("summary", {}, "初めて使う方・パスキーを使えない方"), form, feedback) : form,
+     enrollment ? null : feedback, enrollment ? null : passkey,
      inviteToken ? null : h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openPasswordReset(email.value); } }, "パスワードを忘れた場合"),
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openRegister(email.value); } }, "役員登録"))),
    null, { trapFocus: true });
- (askName ? fullName : inviteToken ? password : email).focus();
+ (askName ? fullName : inviteToken ? password : enrollment ? passkey?.querySelector("button") || modal.querySelector("summary") : email)?.focus();
  return modal;
  },
  // 管理キーの入口(非常用)。ログイン画面には出さず、/admin/#kanri-key で開いたときだけ
  openKeyLogin(message) {
+   const emergency = A.authPolicy?.passkey_required === true;
+   const ownerOnly = emergency && !A.authPolicy.emergency_admin;
+   const role = emergency && A.authPolicy.emergency_admin && A.authPolicy.emergency_owner
+     ? h("select", { className: "input", id: "emergencyLoginRole" },
+       h("option", { value: "admin" }, "管理キー"), h("option", { value: "owner" }, "オーナーキー")) : null;
    const key = h("input", { className: "input", id: "legacyLoginKey", type: "password", required: true, autocomplete: "off", "aria-describedby": "adminKeyFeedback" });
    const operator = h("input", { className: "input", id: "legacyLoginOperator", maxlength: 32, autocomplete: "off" });
    const feedback = h("p", { id: "adminKeyFeedback", role: "status", className: "text-sm", style: { overflowWrap: "anywhere" } }, message || "");
@@ -261,18 +301,21 @@ const A = {
      submit.disabled = true;
      feedback.textContent = "確認中…";
      try {
-       const result = await api.loginAdmin(key.value, operator.value);
+       const result = ownerOnly || role?.value === "owner"
+         ? await api.post("/api/auth/owner/session", { key: key.value, operator: operator.value })
+         : await api.loginAdmin(key.value, operator.value);
        if (!result?.ok) { feedback.textContent = result?.error || "ログインできませんでした。"; return; }
        if (!(await A.resumeSession?.())) location.reload();
      } catch { feedback.textContent = "通信できませんでした。もう一度お試しください。"; }
      finally { submit.disabled = false; }
    } },
-     h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginKey" }, "管理キー"), key),
+     role ? h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: role.id }, "キーの種類"), role) : null,
+     h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginKey" }, emergency ? "緊急用の共通キー" : "管理キー"), key),
      h("div", { className: "operator-auth-field" }, h("label", { className: "field-label", for: "legacyLoginOperator" }, "操作担当コード（任意）"), operator),
      submit);
-   modal = openModal("管理キーでログイン", h("div", { "data-login-form": "" }, form, feedback,
+   modal = openModal(emergency ? "緊急ログイン" : "管理キーでログイン", h("div", { "data-login-form": "" }, form, feedback,
      A.spectatorOnly ? null : h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px", marginTop: "8px" },
-       onClick: () => { modal.remove(); A.keyEntry = false; A.openLogin(); } }, "メールアドレスでログイン")), null, { trapFocus: true });
+       onClick: () => { modal.remove(); A.keyEntry = false; A.openLogin(); } }, emergency ? "通常のログインに戻る" : "メールアドレスでログイン")), null, { trapFocus: true });
    key.focus();
    return modal;
  },

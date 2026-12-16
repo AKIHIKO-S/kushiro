@@ -7,6 +7,7 @@ const path = require("node:path");
 const { gzipSync, gunzipSync } = require("node:zlib");
 const Database = require("better-sqlite3");
 const { createJournal, journalPath, privateJournalExists, deliveryKey, deliveryFingerprint } = require("../lib/entry-mail-recovery");
+const { recordSuccess } = require("../lib/entry-mail-r2-health");
 
 const archiveName = "ktta-entry-mail-accepted-v1.json.gz";
 const maxCompressed = 8 * 1024 * 1024;
@@ -164,6 +165,8 @@ if (require.main === module) {
     const dbPath = process.env.DB_PATH || "/var/data/tournament.db";
     const storage = r2Storage(process.env.OFFSITE_R2_REMOTE || "r2:ktta-backups/db/", command);
     const result = (action === "backup" ? backup : recover)(dbPath, storage);
+    // R2上の世代が変わらなくても、この回の正常終了を別に記録する。
+    if (action === "backup") recordSuccess(dbPath, result.count);
     console.log("[entry-mail-r2] " + JSON.stringify({ ...result, captured_at: new Date(result.captured_at).toISOString() }));
   } catch (error) {
     console.error("[entry-mail-r2] " + error.message);

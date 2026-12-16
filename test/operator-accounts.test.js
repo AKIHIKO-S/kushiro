@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { once } = require("node:events");
 
 process.env.NODE_ENV = "production";
+process.env.KTTA_ADMIN_PROFILE = "standalone";
 process.env.KTTA_APP_MODE = "entry";
 process.env.DB_PATH = ":memory:";
 process.env.ADMIN_KEY = "test-admin-key";

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the KTTA R2 entry mail acceptance backup independently
+
+[Timer]
+OnCalendar=*-*-* *:*:30
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -51,7 +51,9 @@ test("本番の公開申込のみ計測用フレームを許可し、管理・�
   assert.ok(open.body.includes(ENTRY_ANALYTICS_RELAY));
   assert.match(open.headers["content-security-policy"], /frame-src .*https:\/\/www\.kushirotta\.jp/);
   assert.doesNotMatch(open.headers["content-security-policy"], /google/);
-  const session = db.createAuthSession({principal_type:"admin",principal_id:"fixture"});
+  const invite = db.operatorAccounts.issue("fixture-analytics@example.invalid");
+  const owner = await db.operatorAccounts.accept(invite.token, "Fixture-pass1", "計測テスト");
+  const session = db.operatorAccounts.createSession(owner.id, null, "passkey");
   for (const other of [await get("/entry/status"), await get("/admin/"),
     await get("/entry/" + tid,{Cookie:"ktta_session=" + session.token}), await get("/entry/" + tid,{ Host:"trial.kushirotta.jp" })]) {
     assert.ok(!other.body.includes(ENTRY_ANALYTICS_RELAY));

@@ -17677,6 +17677,9 @@ function getAuthSession(token) {
 function revokeOwnerKeySessions() {
   sqlite.prepare("DELETE FROM auth_sessions WHERE principal_type='owner'").run();
 }
+function revokeCommonKeySessions() {
+  sqlite.prepare("DELETE FROM auth_sessions WHERE principal_type IN ('admin','owner')").run();
+}
 function destroyAuthSession(token) {
   if (!token) return { ok: true };
   const r = sqlite.prepare("DELETE FROM auth_sessions WHERE token_hash=?").run(_hashAuthSecret(token));
@@ -18085,7 +18088,7 @@ module.exports = {
   kvGet, kvSet, savePushSubscription, getPushSubscriptionsForPlayer, deletePushSubscription, deletePushSubscriptionForPlayer, getPushPlayerIds,
   getPushSubscribersDetailed, deletePushSubscriptionsForPlayer,
   // 認証セッション・本人確認コード・個人情報を含まないアクセス監査
-  createAuthSession, getAuthSession, destroyAuthSession, revokeOwnerKeySessions,
+  createAuthSession, getAuthSession, destroyAuthSession, revokeOwnerKeySessions, revokeCommonKeySessions,
   operatorAccounts: require("./lib/operator-accounts").createOperatorAccounts(DB_PATH),
   issuePlayerAccessCode, verifyPlayerAccessCode, logAccessAudit, listAccessAudit,
   // DB スナップショット (バックアップ/復元)
