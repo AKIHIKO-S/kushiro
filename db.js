@@ -1202,19 +1202,7 @@ const FD = {
   "橋本":"はしもと","浜口":"はまぐち","本間":"ほんま","松井":"まつい","三浦":"みうら","森下":"もりした"
 };
 
-// 姓の旧字・異体字→新字の畳み込みマップ(名寄せ・ふりがな推定の1箇所に集約=identity.md準拠)。
-// 表示名は旧字のまま保持し、照合キーだけをここで新字へ寄せる(例: 髙橋→高橋 として読みを引く)。
-// 表に無い異体字で漏れたら、その字をここへ足す運用。恒等(髙→髙 等)や、別姓化しうる字は入れない。
-const NAME_VARIANT = {
-  "髙":"高","﨑":"崎","邊":"辺","邉":"辺","澤":"沢","齋":"斎","齊":"斉","濵":"浜","濱":"浜","廣":"広",
-  "冨":"富","惠":"恵","栁":"柳","桒":"桑","眞":"真","萬":"万","條":"条","圀":"国","兒":"児","德":"徳",
-  "靑":"青","靏":"鶴","渕":"淵","槗":"橋",
-};
-function _foldNameVariants(s) {
-  let out = "";
-  for (const ch of String(s == null ? "" : s)) out += (NAME_VARIANT[ch] || ch);
-  return out;
-}
+const { foldNameVariants: _foldNameVariants } = require("./lib/name-variants");
 
 // ═══════════════════════════════════════════════════════
 // 名前正規化 (Japanese name handling)
@@ -14263,6 +14251,9 @@ function saveHistoricalSlotIdentity(tid,event,data,actor,{results=false}={}) {
   const out = saveHistoricalIdentityAndResults(tid,data,actor,save);
   return out.error || data.preview===true ? out : {...out,...historicalReviewStore().getLedger(tid,event)};
 }
+function linkHistoricalPeople(links,actor) {
+  return historicalReviewStore().linkPeople(links,actor,recordOp);
+}
 function saveHistoricalBulkIdentity(tid,event,matchId,data,actor) {
   const store = historicalReviewStore();
   const save = input=>store.bulkIdentity(tid,event,matchId,input,actor,recordOp);
@@ -18006,7 +17997,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
-  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, registerHistoricalDecided,
+  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, linkHistoricalPeople, registerHistoricalDecided,
   historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview, getTournamentAffiliations,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,

@@ -175,15 +175,21 @@
       if(r.sets)row.append(node("span",r.sets.join("－")));
       return row;
     };
-    function advanceCup(t,results) {
-      const box=node("div"),label=node("label"),check=node("input"),details=node("details"),lines=node("ul");
-      box.className="hq-advance-cup";
-      check.type="checkbox";check.checked=true;check.onchange=countPlans;
-      label.append(check,node("span",t.name),node("small",results.length+"試合"));
-      details.append(node("summary","試合の内容"),lines);
-      details.ontoggle=()=>{if(details.open && !lines.childElementCount)lines.append(...results.map(resultRow));};
-      box.append(label,details);$("advanceItems").append(box);
+    // 外せるチェックと、開いたときだけ作る明細を1組にする。
+    function choice(title,amount,caption,onChange,rows) {
+      const box=node("li"),label=node("label"),check=node("input"),details=node("details"),lines=node("ul");
+      box.className="hq-choice";
+      check.type="checkbox";check.checked=true;check.onchange=onChange;
+      label.append(check,title,node("small",amount));
+      details.append(node("summary",caption),lines);
+      details.ontoggle=()=>{if(details.open && !lines.childElementCount)lines.append(...rows());};
+      box.append(label,details);
       return {box,check};
+    }
+    function advanceCup(t,results) {
+      const row=choice(node("span",t.name),results.length+"試合","試合の内容",countPlans,()=>results.map(resultRow));
+      $("advanceItems").append(row.box);
+      return row;
     }
     function countPlans() {
       const chosen=plans.filter(p=>p.check.checked && !p.done), n=chosen.reduce((sum,p)=>sum+p.results.length,0);
@@ -247,9 +253,93 @@
     $("hqAdvanceOpen").onclick=previewAdvance;
     commit.onclick=commitAdvance;
     dialog.addEventListener("cancel",e=>{if(saving)e.preventDefault();});
+
+    // 選手DBの本人とみられる人を、根拠を確かめてから全大会まとめて照合する。
+    // 氏名を含むので一覧とは別に読み、上級管理者でログインしていなければ何も出さない。
+    const peopleUrl="/api/admin/historical-ledgers/people",peopleDialog=$("peopleReview"),link=$("peopleCommit"),peopleState=$("peopleStatus");
+    const distant=p=>p.links.some(l=>l.evidence?.days>730), amount=list=>list.reduce((n,p)=>n+p.links.length,0);
+    const headcount=list=>new Set(list.map(p=>p.id)).size+"人・"+amount(list)+"枠分";
+    let people=[],groups=[],peopleToken="",linking=false;
+    async function loadPeople() {
+      let plan={links:[]},problem="";
+      try{plan=await request(peopleUrl,"POST",{});}catch(err){if(!/ログイン/u.test(err.message))problem=err.message;}
+      const before=new Map(people.map(p=>[p.key,p.on])),rows=new Map();
+      for(const l of plan.links) {
+        const key=l.id+(l.step?"+":"");
+        if(!rows.has(key))rows.set(key,{key,id:l.id,step:l.step,number:l.number,name:l.player,team:l.current,links:[],on:before.get(key) ?? !l.step});
+        rows.get(key).links.push(l);
+      }
+      people=[...rows.values()].sort((a,b)=>distant(b)-distant(a) || a.team.localeCompare(b.team,"ja") || a.name.localeCompare(b.name,"ja"));
+      peopleToken=plan.token;
+      $("hqPeople").hidden=!people.length && !problem;
+      $("hqPeopleOpen").hidden=!people.length;
+      $("hqPeopleCount").textContent=problem || "全大会で、選手DBの本人とみられる未照合の人　"+headcount(people);
+    }
+    const linkRow=l=>{
+      const row=node("li"),e=l.evidence;
+      const basis=!e?"選手の統合で本人と確認済み":e.days===0 && e.title===l.title?"同じ大会の別の種目（"+e.team+"）":e.day+"　"+e.title+"（"+e.team+"）";
+      row.append(node("small",[l.day,l.title,l.event].join("　")),
+        node("span","原本　"+(norm(l.name)===norm(l.player)?"":l.name+"　")+(l.team || "所属の記載なし")),node("span","根拠　"+basis));
+      return row;
+    };
+    function personRow(p) {
+      const who=node("span",p.name);
+      who.append(node("small",["ID "+p.number,p.team].filter(Boolean).join("　")));
+      const row=choice(who,p.links.length+"枠分","大会と根拠",()=>{p.on=p.check.checked;countPeople();},()=>p.links.map(linkRow));
+      p.check=row.check;showChoice(p);
+      return row.box;
+    }
+    const unsure=p=>p.step && people.some(x=>!x.step && x.id===p.id && !x.on);
+    function showChoice(p) {
+      if(unsure(p))p.on=false;
+      if(p.check){p.check.checked=p.on;p.check.disabled=linking || unsure(p);}
+    }
+    function countPeople() {
+      people.forEach(showChoice);
+      for(const g of groups) {
+        const on=g.members.filter(p=>p.on).length;
+        g.check.checked=on===g.members.length;g.check.indeterminate=on>0 && on<g.members.length;g.check.disabled=linking;
+      }
+      const chosen=people.filter(p=>p.on);
+      peopleState.textContent=chosen.length ? headcount(chosen)+"を照合します。選手の現在の所属と、登録済みの勝敗は変わりません。" : "照合する人を選んでください。";
+      link.disabled=!chosen.length;
+    }
+    function fillPeople() {
+      const sure=people.filter(p=>!p.step),far=sure.filter(distant).length;
+      groups=[["ほかの大会にも同じ所属で出ている人",far && far<sure.length?"根拠の大会が2年以上離れている"+far+"人を先に並べています。":"",sure],
+        ["進学で学校が変わったとみられる人","学校の種類と年度から見た学年は合いますが、当時の学校で出た記録はありません。照合する場合は選んでください。",people.filter(p=>p.step)],
+      ].filter(([,,members])=>members.length).map(([title,note,members])=>{
+        const {box,check}=choice(node("span",title),headcount(members),"1人ずつ確かめる",()=>{for(const p of members)p.on=check.checked;countPeople();},()=>members.map(personRow));
+        if(note)box.children[0].after(node("p",note));
+        return {members,check,box};
+      });
+      $("peopleItems").replaceChildren(...groups.map(g=>g.box));
+      countPeople();
+    }
+    async function commitPeople() {
+      if(linking)return;
+      const body={attested:true,token:peopleToken,except:people.filter(p=>!p.step && !p.on).map(p=>p.id),step:people.filter(p=>p.step && p.on).map(p=>p.id)};
+      let done,failed="";
+      linking=true;countPeople();link.disabled=true;$("peopleBack").disabled=true;peopleDialog.scrollTop=0;
+      peopleState.textContent="照合しています…";
+      try{done=await request(peopleUrl,"POST",body);}catch(err){failed=err.message;}
+      if(done) {
+        try{({items}=await request("/api/admin/historical-ledgers"));render();}catch{}
+        $("message").textContent=done.people+"人・"+done.slots+"枠分の選手IDを照合しました。"+(items.some(registrableIn)?"続けて、勝敗をまとめて登録できます。":"");
+        $("message").classList.add("ok");
+      }
+      await loadPeople();
+      linking=false;$("peopleBack").disabled=false;
+      if(done)peopleDialog.close();
+      else{fillPeople();peopleState.textContent=failed;}
+    }
+    $("hqPeopleOpen").onclick=()=>{fillPeople();peopleDialog.showModal();};
+    link.onclick=commitPeople;
+    peopleDialog.addEventListener("cancel",e=>{if(linking)e.preventDefault();});
     year.onchange=filter.onchange=search.oninput=render;
     $("idQueue").hidden=false;
     render();
+    loadPeople();
     window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
   }
   function create({$,key,review,onSaved,correctOpponent,openIdentity,openSaved,openBracketReview,beforeNavigation}) {

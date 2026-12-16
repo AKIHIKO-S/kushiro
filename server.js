@@ -2876,6 +2876,28 @@ app.get("/api/admin/historical-ledgers", requireAdmin, async (req, res) => {
     res.status(503).json({error:"集計を読み込めませんでした。もう一度お試しください。"});
   }
 });
+// 選手DBの本人と決められる人を全大会からまとめて照合する。氏名を含むので、確認も上級管理者に限る。
+app.post("/api/admin/historical-ledgers/people", requireSameOrigin, requireOwner, async (req, res) => {
+  res.set("Cache-Control","no-store");
+  const data = req.body || {};
+  let plan;
+  try {
+    plan = await historicalReviewStore().readPeoplePlan();
+  } catch (_) {
+    return res.status(503).json({error:"照合できる人を集計できませんでした。もう一度お試しください。"});
+  }
+  if (data.attested !== true) return res.json(plan);
+  // 進学とみられる枠(step)は、選んだ人だけ。同じ人の確かな枠を外したら、それを頼りにした枠も外す。
+  const except = new Set(Array.isArray(data.except) ? data.except : []), step = new Set(Array.isArray(data.step) ? data.step : []);
+  const links = plan.links.filter(l=>!except.has(l.id) && (!l.step || step.has(l.id)));
+  if (data.token !== plan.token || !links.length) return res.status(400).json({error:"照合できる人が変わりました。もう一度確認してください"});
+  const result = db.linkHistoricalPeople(links,ownerAuditCode(req));
+  if (!result.error) {
+    publicPlayers._reset();
+    auditOwner(req,"historical_identity_bulk");
+  }
+  res.status(result.error ? 400 : 200).json(result);
+});
 app.get("/api/admin/historical-ledgers/:id", requireAdmin, (req, res) => {
   res.set("Cache-Control", "no-store");
   const event = String(req.query.event || "");
