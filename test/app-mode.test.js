@@ -266,6 +266,32 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   assert.equal((await peopleOf({...own,Origin:BASE}).then(r=>r.json())).links.length,1);
   assert.deepEqual(await link({}).then(r=>r.json()),{people:1,slots:1,tournaments:1});
   assert.equal((await link({})).status,400,"同じ確認をもう一度送っても保存しない");
+  // 確かめた一覧（Excel）の登録も上級管理者だけ。確認では保存せず、保存の直前に自動でバックアップを取る。
+  const XLSX=require("xlsx"), listBook=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(listBook,XLSX.utils.aoa_to_sheet([["登録","候補番号","氏名","性別","選手ID"],["○","1","対戦 試験者","",""]]),"選手");
+  XLSX.utils.book_append_sheet(listBook,XLSX.utils.aoa_to_sheet([["候補番号","大会ID","種目","出場枠","出場位置","氏名","当時の所属"],
+    ...past.map(({t})=>["1",t.id,event,2,"本人","対戦 試験者","架空照合クラブ"])]),"出場枠");
+  const listFile=XLSX.write(listBook,{type:"buffer",bookType:"xlsx"}), backups=()=>fs.readdirSync(path.join(dir,"snap")).length;
+  const sendList=({"Content-Type":_,...headers},fields={},file=listFile)=>{
+    const body=new FormData();
+    body.append("file",new Blob([file]),"list.xlsx");
+    for(const [name,value] of Object.entries(fields))body.append(name,value);
+    return fetch(indexURL+"/people-list",{method:"POST",headers,body});
+  };
+  assert.ok([401,403].includes((await sendList({Origin:BASE})).status));
+  assert.ok([401,403].includes((await sendList({...adm,Origin:BASE})).status));
+  assert.equal((await sendList({...own,Origin:"https://example.com"})).status,403);
+  const broken=await sendList({...own,Origin:BASE},{},Buffer.from("氏名,所属"));
+  assert.equal(broken.status,400);
+  assert.match((await broken.json()).error,/シートがありません/);
+  const kept=backups(), proposal=await sendList({...own,Origin:BASE}).then(r=>r.json());
+  assert.deepEqual([proposal.people.map(p=>[p.name,p.id,p.links.length]),proposal.held],[[["対戦 試験者",null,2]],[]]);
+  assert.equal(backups(),kept);
+  assert.equal((await sendList({...own,Origin:BASE},{attested:"true",token:"古い確認"})).status,400);
+  const beforeSave=backups();
+  assert.deepEqual(await sendList({...own,Origin:BASE},{attested:"true",token:proposal.token,except:"[]"}).then(r=>r.json()),{people:1,slots:2,tournaments:2,created:1});
+  assert.equal(backups(),beforeSave+1);
+  assert.deepEqual((await sendList({...own,Origin:BASE}).then(r=>r.json())).people,[],"同じ一覧を読み直しても二重に登録しない");
   const suggestions = await fetch(suggestionURL,{headers:own});
   assert.strictEqual(suggestions.status,200);
   assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");

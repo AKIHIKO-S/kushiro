@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>過去結果の確認・入力 | KTTA</title>
-  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261216f-people">
+  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261217b-list">
   <style>
     :root { --ink:#17253a; --muted:#5c6572; --line:#d9e0e6; --blue:#1f5d91; --pale:#ecf3f8; --warn:#fff1ca; --red:#a63e36; --paper:#fff; --base:#f4f6f7; }
     * { box-sizing:border-box; }
@@ -135,6 +135,7 @@
       </div>
       <p id="hqSummary" role="status"></p>
       <div class="hq-bulk" id="hqPeople" hidden><p id="hqPeopleCount"></p><button type="button" class="primary" id="hqPeopleOpen">選手IDをまとめて照合</button></div>
+      <div class="hq-bulk" id="hqListed" hidden><p>選手DBにいない人は、原本と申込書で確かめた一覧（Excel）から登録できます。</p><button type="button" class="quiet" id="hqListedOpen">一覧を読み込む</button><input type="file" id="hqListedFile" accept=".xlsx" aria-label="確かめた一覧のExcel" hidden></div>
       <div class="hq-bulk" id="hqAdvance" hidden><p id="hqAdvanceCount"></p><button type="button" class="primary" id="hqAdvanceOpen">勝敗をまとめて登録</button></div>
       <div id="hqList"></div>
     </section>
@@ -344,9 +345,10 @@
   </dialog>
   <dialog class="save-preview hq-review" id="peopleReview" aria-labelledby="peopleReviewTitle">
     <h2 id="peopleReviewTitle">選手IDをまとめて照合</h2>
-    <p>原本と同じ氏名の人が、選手DBに1人だけいる枠です。違う人が含まれていたら、チェックを外してください。</p>
+    <p id="peopleIntro"></p>
     <p id="peopleStatus" role="status"></p>
     <ul id="peopleItems"></ul>
+    <details class="hq-hold" id="peopleHold" hidden><summary></summary><ul></ul></details>
     <form method="dialog" class="preview-actions">
       <button class="quiet" id="peopleBack" autofocus>戻る</button>
       <button class="primary" type="button" id="peopleCommit" disabled>この内容で照合</button>
@@ -356,7 +358,7 @@
     <h2 id="advanceReviewTitle">勝敗をまとめて登録</h2>
     <p id="advanceStatus" role="status"></p>
     <ul id="advanceItems"></ul>
-    <details id="advanceHold" hidden><summary></summary><ul></ul></details>
+    <details class="hq-hold" id="advanceHold" hidden><summary></summary><ul></ul></details>
     <form method="dialog" class="preview-actions">
       <button class="quiet" id="advanceBack" autofocus>戻る</button>
       <button class="primary" type="button" id="advanceCommit" disabled>この内容で登録</button>
@@ -400,7 +402,7 @@
       <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261216f-people"></script>
+  <script src="/admin/historical-batch.js?v=20261217b-list"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";
@@ -431,7 +433,7 @@
       el.classList.toggle("error",kind==="error"); el.classList.toggle("ok",kind==="ok");
     }
     async function request(url, method = "GET", body) {
-      const response = await fetch(url, { method, credentials:"same-origin", headers: body ? {"Content-Type":"application/json"} : {}, body:body ? JSON.stringify(body) : undefined });
+      const response = await fetch(url, { method, credentials:"same-origin", headers: body && !(body instanceof FormData) ? {"Content-Type":"application/json"} : {}, body:body instanceof FormData ? body : body ? JSON.stringify(body) : undefined });
       const json = await response.json().catch(() => ({}));
       if (!response.ok) throw Object.assign(new Error(response.status === 401 ? "管理画面にログインしてください" : response.status === 403 ? "オーナー権限でのログインが必要です" : json.error || "通信に失敗しました"),
         {code:json.code,role:json.role,side:json.side,index:json.index,candidateCheck:json.candidate_check});

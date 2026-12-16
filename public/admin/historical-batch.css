@@ -25,11 +25,11 @@
 .hq-choice label span{flex:1}
 .hq-choice label small{font-weight:400;color:var(--muted);white-space:nowrap}
 .hq-choice label span small{display:block;white-space:normal}
-.hq-choice details,#advanceHold{font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-.hq-choice summary,#advanceHold summary{cursor:pointer;min-height:44px;align-content:center;color:var(--blue)}
+.hq-choice details,.hq-hold{font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.hq-choice summary,.hq-hold summary{cursor:pointer;min-height:44px;align-content:center;color:var(--blue)}
 .hq-choice details{margin-left:30px}
 .hq-choice .error{margin:0 0 8px 30px;font-size:13px}
-#advanceHold{border-top:1px solid var(--line);margin-top:4px}
+.hq-hold{border-top:1px solid var(--line);margin-top:4px}
 .hq-review p{margin:0 0 12px}
 .hq-review .preview-actions{position:sticky;bottom:-20px;margin:12px -20px -20px;padding:12px 20px 20px;background:var(--paper);border-top:1px solid var(--line)}
 .save-preview.hq-review ul{padding:0;margin:0}

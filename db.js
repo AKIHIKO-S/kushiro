@@ -2448,7 +2448,8 @@ function deleteRegisteredTeam(id) {
 // 初期シードはこの位置で実行(REGISTERED_TEAMS_SEED 等の const 初期化後・空テーブルのみ投入)。
 _seedRegisteredTeams();
 
-function createPlayer(data, {historicalRosterPrivate=false}={}) {
+// brief: 戦績の集計を付けずに返す。何百人も続けて作るときに、集計で待たせない。
+function createPlayer(data, {historicalRosterPrivate=false,brief=false}={}) {
   // 名前バリデーション (チーム名や項目名が誤って登録されるのを防ぐ)
   const v = looksLikeValidPlayerName(data.name);
   if (!v.ok) {
@@ -2499,7 +2500,7 @@ function createPlayer(data, {historicalRosterPrivate=false}={}) {
     sqlite.prepare(`INSERT INTO affiliations (id, player_id, team, kind, start_date) VALUES (?,?,?,?,?)`)
       .run(uid(), id, data.team, detectSchoolCategory(data.team, data.category) || "", "");
   }
-  return getPlayer(id);
+  return brief ? getPlayerRecord(id) : getPlayer(id);
 }
 
 function updatePlayer(id, data) {
@@ -14254,6 +14255,39 @@ function saveHistoricalSlotIdentity(tid,event,data,actor,{results=false}={}) {
 function linkHistoricalPeople(links,actor) {
   return historicalReviewStore().linkPeople(links,actor,recordOp);
 }
+// 運営が原本と申込書で確かめた一覧の人を、出場枠と照合する。選手DBにいない人には選手IDを発行する。
+function listedHistoricalPeople(list) {
+  return historicalReviewStore().listedPeople(list,name=>historicalRegistrationProfile(name,"").error);
+}
+function registerListedPeople(list,data,actor) {
+  const { teamsByDay } = require("./lib/historical-people-list");
+  const rollback = new Error("一覧の登録を確定しない"), off = new Set(data.except);
+  let outcome;
+  try {
+    return sqlite.transaction(()=>{
+      const plan = listedHistoricalPeople(list), chosen = plan.people.filter(p=>!off.has(p.key));
+      if (data.token!==plan.token || !chosen.length) return {error:"登録する内容が変わりました。一覧を読み込み直してください"};
+      const links = chosen.flatMap(p=>{
+        let id = p.id;
+        if (!id) {
+          id = createPlayer({name:normalizeName(p.name),gender:p.gender},{historicalRosterPrivate:true,brief:true}).id;
+          // 所属は原本で確かめた開催日の分だけを残し、現在の所属は推定しない。
+          for (const {day,team} of teamsByDay(p.links)) {
+            const next = new Date(Date.parse(day+"T00:00:00Z")+864e5).toISOString().slice(0,10);
+            addAffiliation(id,{team,start_date:day,end_date:next,note:"大会原本で確認した当時の所属"});
+          }
+        }
+        return p.links.map(l=>({...l,id}));
+      });
+      outcome = historicalReviewStore().linkPeople(links,actor,recordOp);
+      if (outcome.error) throw rollback;
+      return {...outcome,created:chosen.filter(p=>!p.id).length};
+    }).immediate();
+  } catch (err) {
+    if (err===rollback) return outcome;
+    throw err;
+  }
+}
 function saveHistoricalBulkIdentity(tid,event,matchId,data,actor) {
   const store = historicalReviewStore();
   const save = input=>store.bulkIdentity(tid,event,matchId,input,actor,recordOp);
@@ -17997,7 +18031,7 @@ module.exports = {
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
   importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
-  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, linkHistoricalPeople, registerHistoricalDecided,
+  matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, linkHistoricalPeople, listedHistoricalPeople, registerListedPeople, registerHistoricalDecided,
   historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview, getTournamentAffiliations,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,
   resolveFieldConfig, DEFAULT_FIELD_CONFIG, fieldLabelOf, sanitizeFieldConfig,

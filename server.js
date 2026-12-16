@@ -2876,8 +2876,11 @@ app.get("/api/admin/historical-ledgers", requireAdmin, async (req, res) => {
     res.status(503).json({error:"集計を読み込めませんでした。もう一度お試しください。"});
   }
 });
+// 多くの枠をまとめて書き換える前に、自動でバックアップを取る。確認だけの呼び出しでは取らない。
+const backupWhenAttested = (req,res,next)=>
+  [true,"true"].includes(req.body?.attested) ? backupBeforeBulk(req,res,next) : next();
 // 選手DBの本人と決められる人を全大会からまとめて照合する。氏名を含むので、確認も上級管理者に限る。
-app.post("/api/admin/historical-ledgers/people", requireSameOrigin, requireOwner, async (req, res) => {
+app.post("/api/admin/historical-ledgers/people", requireSameOrigin, requireOwner, backupWhenAttested, async (req, res) => {
   res.set("Cache-Control","no-store");
   const data = req.body || {};
   let plan;
@@ -2895,6 +2898,26 @@ app.post("/api/admin/historical-ledgers/people", requireSameOrigin, requireOwner
   if (!result.error) {
     publicPlayers._reset();
     auditOwner(req,"historical_identity_bulk");
+  }
+  res.status(result.error ? 400 : 200).json(result);
+});
+// 運営が原本と申込書で確かめた一覧（Excel）の人を、新規登録して出場枠と照合する。一覧はメモリ上だけで扱い、残さない。
+const peopleListUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1}}).single("file");
+app.post("/api/admin/historical-ledgers/people-list", requireSameOrigin, requireOwner, peopleListUpload, backupWhenAttested, (req, res) => {
+  res.set("Cache-Control","no-store");
+  const data = req.body || {};
+  let people, except;
+  try {
+    people = require("./lib/historical-people-list").readPeopleList(req.file?.buffer);
+    except = JSON.parse(data.except || "[]");
+  } catch (err) {
+    return res.status(400).json({error:err.message});
+  }
+  if (data.attested !== "true") return res.json(db.listedHistoricalPeople(people));
+  const result = db.registerListedPeople(people,{token:data.token,except},ownerAuditCode(req));
+  if (!result.error) {
+    publicPlayers._reset();
+    auditOwner(req,"historical_people_list");
   }
   res.status(result.error ? 400 : 200).json(result);
 });
@@ -2978,7 +3001,9 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
   const items = db.suggestPlayers(query,team,5,{requireNumber:true,historical:{tid:req.params.id,event}});
   res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
 });
-app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner, (req, res) => {
+// 全大会を続けて登録するときは、最初の1大会だけ backup を付けて呼ぶ。毎回取ると古いバックアップを押し出してしまう。
+app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner,
+  (req,res,next)=>req.body?.backup===true ? backupWhenAttested(req,res,next) : next(), (req, res) => {
   if (isPublicTournament(db.getTournament(req.params.id))) return res.status(400).json({error:"公開中の大会には過去結果を追加できません"});
   const store = historicalReviewStore(), data = req.body || {};
   if (data.decided === true) {

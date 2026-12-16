@@ -235,7 +235,7 @@
       for(const [i,p] of chosen.entries()) {
         state.textContent="登録しています…　"+(i+1)+"／"+chosen.length;
         try {
-          saved+=(await request(endpoint(p.t),"POST",{decided:true,attested:true,results_token:p.token})).results.length;
+          saved+=(await request(endpoint(p.t),"POST",{decided:true,attested:true,results_token:p.token,...(i?{}:{backup:true})})).results.length;
           p.done=true;p.box.remove();
         } catch(err) {
           failed++;
@@ -254,86 +254,156 @@
     commit.onclick=commitAdvance;
     dialog.addEventListener("cancel",e=>{if(saving)e.preventDefault();});
 
-    // 選手DBの本人とみられる人を、根拠を確かめてから全大会まとめて照合する。
+    // 選手IDをまとめて照合する。選手DBから見つかった人(found)も、運営が確かめた一覧(Excel)の人(listed)も、同じ画面で確かめて保存する。
     // 氏名を含むので一覧とは別に読み、上級管理者でログインしていなければ何も出さない。
-    const peopleUrl="/api/admin/historical-ledgers/people",peopleDialog=$("peopleReview"),link=$("peopleCommit"),peopleState=$("peopleStatus");
+    const peopleUrl="/api/admin/historical-ledgers/people",peopleDialog=$("peopleReview"),link=$("peopleCommit"),peopleState=$("peopleStatus"),peopleHold=$("peopleHold");
     const distant=p=>p.links.some(l=>l.evidence?.days>730), amount=list=>list.reduce((n,p)=>n+p.links.length,0);
     const headcount=list=>new Set(list.map(p=>p.id)).size+"人・"+amount(list)+"枠分";
-    let people=[],groups=[],peopleToken="",linking=false;
+    const nextStep=()=>items.some(registrableIn)?"続けて、勝敗をまとめて登録できます。":"";
+    const found={title:"選手IDをまとめて照合",intro:"原本と同じ氏名の人が、選手DBに1人だけいる枠です。違う人が含まれていたら、チェックを外してください。",
+      commit:"この内容で照合",empty:"照合する人を選んでください。",people:[],held:[],token:"",
+      summary:chosen=>headcount(chosen)+"を照合します。選手の現在の所属と、登録済みの勝敗は変わりません。",
+      groups() {
+        const sure=this.people.filter(p=>!p.step),far=sure.filter(distant).length;
+        return [["ほかの大会にも同じ所属で出ている人",far && far<sure.length?"根拠の大会が2年以上離れている"+far+"人を先に並べています。":"",sure],
+          ["進学で学校が変わったとみられる人","学校の種類と年度から見た学年は合いますが、当時の学校で出た記録はありません。照合する場合は選んでください。",this.people.filter(p=>p.step)]];
+      },
+      save() {
+        return request(peopleUrl,"POST",{attested:true,token:this.token,except:this.people.filter(p=>!p.step && !p.on).map(p=>p.id),step:this.people.filter(p=>p.step && p.on).map(p=>p.id)});
+      },
+      report:r=>r.people+"人・"+r.slots+"枠分の選手IDを照合しました。"+nextStep()};
+    const listed={title:"確かめた一覧から登録",intro:"一覧の「登録」に○を付けた人です。保存の前に、自動でバックアップを取ります。",
+      commit:"この内容で登録",people:[],held:[],done:0,token:"",file:null,
+      get empty() {
+        return this.people.length?"登録する人を選んでください。":this.done?"一覧の"+this.done+"人は登録済みです。":"登録できる人がいません。理由は下で確認できます。";
+      },
+      summary(chosen) {
+        return headcount(chosen)+"を登録します。新しく選手IDを発行するのは"+chosen.filter(p=>!p.number).length+"人で、非公開で登録します。"+
+          (this.done?"登録済みの"+this.done+"人は変わりません。":"");
+      },
+      groups() {
+        return [["新しく選手IDを発行する人","選手DBに同じ氏名の人がいないか、別人と確かめた人です。当時の所属は、開催日ごとの記録として残します。",this.people.filter(p=>!p.number)],
+          ["選手DBにいる人と照合する人","一覧に選手IDが入っている人です。",this.people.filter(p=>p.number)]];
+      },
+      send(fields) {
+        const body=new FormData();
+        body.append("file",this.file,"list.xlsx");
+        for(const [name,value] of Object.entries(fields))body.append(name,value);
+        return request(peopleUrl+"-list","POST",body);
+      },
+      save() { return this.send({attested:"true",token:this.token,except:JSON.stringify(this.people.filter(p=>!p.on).map(p=>p.key))}); },
+      report:r=>(r.created?r.created+"人に選手IDを発行し、":"")+r.people+"人・"+r.slots+"枠分を照合しました。"+nextStep()};
+    let source=found,groups=[],linking=false;
     async function loadPeople() {
-      let plan={links:[]},problem="";
-      try{plan=await request(peopleUrl,"POST",{});}catch(err){if(!/ログイン/u.test(err.message))problem=err.message;}
-      const before=new Map(people.map(p=>[p.key,p.on])),rows=new Map();
+      let plan={links:[]},problem="",owner=true;
+      try{plan=await request(peopleUrl,"POST",{});}catch(err){owner=!/ログイン/u.test(err.message);if(owner)problem=err.message;}
+      const before=new Map(found.people.map(p=>[p.key,p.on])),rows=new Map();
       for(const l of plan.links) {
         const key=l.id+(l.step?"+":"");
         if(!rows.has(key))rows.set(key,{key,id:l.id,step:l.step,number:l.number,name:l.player,team:l.current,links:[],on:before.get(key) ?? !l.step});
         rows.get(key).links.push(l);
       }
-      people=[...rows.values()].sort((a,b)=>distant(b)-distant(a) || a.team.localeCompare(b.team,"ja") || a.name.localeCompare(b.name,"ja"));
-      peopleToken=plan.token;
-      $("hqPeople").hidden=!people.length && !problem;
-      $("hqPeopleOpen").hidden=!people.length;
-      $("hqPeopleCount").textContent=problem || "全大会で、選手DBの本人とみられる未照合の人　"+headcount(people);
+      found.people=[...rows.values()].sort((a,b)=>distant(b)-distant(a) || a.team.localeCompare(b.team,"ja") || a.name.localeCompare(b.name,"ja"));
+      found.token=plan.token;
+      $("hqPeople").hidden=!found.people.length && !problem;
+      $("hqPeopleOpen").hidden=!found.people.length;
+      $("hqPeopleCount").textContent=problem || "全大会で、選手DBの本人とみられる未照合の人　"+headcount(found.people);
+      $("hqListed").hidden=!owner;
+    }
+    async function loadListed() {
+      const before=new Map(listed.people.map(p=>[p.key,p.on]));
+      const plan=await listed.send({});
+      listed.people=plan.people.map(p=>({...p,id:p.id || p.key,on:before.get(p.key) ?? true,
+        team:p.number?p.current:[...new Set(p.links.map(l=>l.team).filter(Boolean))].join("／")}));
+      Object.assign(listed,{held:plan.held,done:plan.done,token:plan.token});
     }
     const linkRow=l=>{
       const row=node("li"),e=l.evidence;
-      const basis=!e?"選手の統合で本人と確認済み":e.days===0 && e.title===l.title?"同じ大会の別の種目（"+e.team+"）":e.day+"　"+e.title+"（"+e.team+"）";
       row.append(node("small",[l.day,l.title,l.event].join("　")),
-        node("span","原本　"+(norm(l.name)===norm(l.player)?"":l.name+"　")+(l.team || "所属の記載なし")),node("span","根拠　"+basis));
+        node("span","原本　"+(l.player===undefined || norm(l.name)!==norm(l.player)?l.name+"　":"")+(l.team || "所属の記載なし")));
+      if(l.player!==undefined)row.append(node("span","根拠　"+(!e?"選手の統合で本人と確認済み":
+        e.days===0 && e.title===l.title?"同じ大会の別の種目（"+e.team+"）":e.day+"　"+e.title+"（"+e.team+"）")));
       return row;
     };
     function personRow(p) {
       const who=node("span",p.name);
-      who.append(node("small",["ID "+p.number,p.team].filter(Boolean).join("　")));
-      const row=choice(who,p.links.length+"枠分","大会と根拠",()=>{p.on=p.check.checked;countPeople();},()=>p.links.map(linkRow));
+      who.append(node("small",[p.number && "ID "+p.number,p.team,p.listed && norm(p.listed)!==norm(p.name) && "一覧の氏名は "+p.listed].filter(Boolean).join("　")));
+      const row=choice(who,p.links.length+"枠分",source===found?"大会と根拠":"出場した大会",()=>{p.on=p.check.checked;countPeople();},()=>p.links.map(linkRow));
       p.check=row.check;showChoice(p);
       return row.box;
     }
-    const unsure=p=>p.step && people.some(x=>!x.step && x.id===p.id && !x.on);
+    const unsure=p=>p.step && source.people.some(x=>!x.step && x.id===p.id && !x.on);
     function showChoice(p) {
       if(unsure(p))p.on=false;
       if(p.check){p.check.checked=p.on;p.check.disabled=linking || unsure(p);}
     }
     function countPeople() {
-      people.forEach(showChoice);
+      source.people.forEach(showChoice);
       for(const g of groups) {
         const on=g.members.filter(p=>p.on).length;
         g.check.checked=on===g.members.length;g.check.indeterminate=on>0 && on<g.members.length;g.check.disabled=linking;
       }
-      const chosen=people.filter(p=>p.on);
-      peopleState.textContent=chosen.length ? headcount(chosen)+"を照合します。選手の現在の所属と、登録済みの勝敗は変わりません。" : "照合する人を選んでください。";
+      const chosen=source.people.filter(p=>p.on);
+      peopleState.textContent=chosen.length ? source.summary(chosen) : source.empty;
       link.disabled=!chosen.length;
     }
     function fillPeople() {
-      const sure=people.filter(p=>!p.step),far=sure.filter(distant).length;
-      groups=[["ほかの大会にも同じ所属で出ている人",far && far<sure.length?"根拠の大会が2年以上離れている"+far+"人を先に並べています。":"",sure],
-        ["進学で学校が変わったとみられる人","学校の種類と年度から見た学年は合いますが、当時の学校で出た記録はありません。照合する場合は選んでください。",people.filter(p=>p.step)],
-      ].filter(([,,members])=>members.length).map(([title,note,members])=>{
+      for(const p of source.people)p.check=null;
+      groups=source.groups().filter(([,,members])=>members.length).map(([title,note,members])=>{
         const {box,check}=choice(node("span",title),headcount(members),"1人ずつ確かめる",()=>{for(const p of members)p.on=check.checked;countPeople();},()=>members.map(personRow));
         if(note)box.children[0].after(node("p",note));
         return {members,check,box};
       });
       $("peopleItems").replaceChildren(...groups.map(g=>g.box));
+      peopleHold.hidden=!source.held.length;
+      peopleHold.querySelector("summary").textContent="登録しない人と枠　"+source.held.length+"件";
+      peopleHold.querySelector("ul").replaceChildren(...source.held.map(h=>{
+        const row=node("li");
+        row.append(node("small","候補番号 "+h.key+"　"+h.entries+"枠分"),node("span",h.name),node("div",h.reason));
+        return row;
+      }));
       countPeople();
+    }
+    function showPeople(next) {
+      source=next;groups=[];peopleHold.hidden=true;link.disabled=true;
+      $("peopleReviewTitle").textContent=next.title;$("peopleIntro").textContent=next.intro;link.textContent=next.commit;
+      $("peopleItems").replaceChildren();
+      peopleDialog.showModal();
     }
     async function commitPeople() {
       if(linking)return;
-      const body={attested:true,token:peopleToken,except:people.filter(p=>!p.step && !p.on).map(p=>p.id),step:people.filter(p=>p.step && p.on).map(p=>p.id)};
+      const now=source;
       let done,failed="";
       linking=true;countPeople();link.disabled=true;$("peopleBack").disabled=true;peopleDialog.scrollTop=0;
-      peopleState.textContent="照合しています…";
-      try{done=await request(peopleUrl,"POST",body);}catch(err){failed=err.message;}
+      peopleState.textContent="保存しています…";
+      try{done=await now.save();}catch(err){failed=err.message;}
       if(done) {
         try{({items}=await request("/api/admin/historical-ledgers"));render();}catch{}
-        $("message").textContent=done.people+"人・"+done.slots+"枠分の選手IDを照合しました。"+(items.some(registrableIn)?"続けて、勝敗をまとめて登録できます。":"");
-        $("message").classList.add("ok");
+        $("message").textContent=now.report(done);
+        $("message").className="ok";
       }
       await loadPeople();
+      if(!done && now===listed)try{await loadListed();}catch{}
       linking=false;$("peopleBack").disabled=false;
       if(done)peopleDialog.close();
       else{fillPeople();peopleState.textContent=failed;}
     }
-    $("hqPeopleOpen").onclick=()=>{fillPeople();peopleDialog.showModal();};
+    $("hqPeopleOpen").onclick=()=>{showPeople(found);fillPeople();};
+    $("hqListedOpen").onclick=()=>$("hqListedFile").click();
+    $("hqListedFile").onchange=async e=>{
+      const file=e.target.files[0];
+      if(!file)return;
+      showPeople(listed);
+      peopleState.textContent="一覧を確認しています…";
+      listed.people=[];listed.held=[];
+      try {
+        // 確認のあとでExcelを保存し直しても、確かめた内容のまま登録できるように、ここで読み切る。
+        listed.file=new Blob([await file.arrayBuffer()]);
+        await loadListed();
+        if(source===listed && peopleDialog.open)fillPeople();
+      } catch(err){if(source===listed)peopleState.textContent=err.message;}
+      e.target.value="";
+    };
     link.onclick=commitPeople;
     peopleDialog.addEventListener("cancel",e=>{if(linking)e.preventDefault();});
     year.onchange=filter.onchange=search.oninput=render;

@@ -4,6 +4,7 @@ const {teamKey:identityTeam,affiliationMatch,rosterEvidence}=require("./lib/hist
 const {createHistoricalIdentityDisplay} = require("./lib/historical-identity-display");
 const {advancementOf} = require("./lib/historical-advance");
 const {planPeople} = require("./lib/historical-people");
+const { planPeopleList } = require("./lib/historical-people-list");
 const {evidenceSql} = require("./lib/tournament-affiliations");
 
 const ROUNDS = new Map([
@@ -891,8 +892,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     return {items};
   }
 
-  // 全大会の未照合の枠から、選手DBの本人と決められる人を集める。決められない枠は理由ごとの数だけを返す。
-  function peoplePlan() {
+  // 出場枠の人について、登録済みの試合に入っている選手ID（未照合なら null）の一覧を返す。
+  function savedIdentities() {
     const saved=new Map();
     for(const m of sql.prepare(`SELECT tournament_id,event,winner_name,loser_name,winner_team,loser_team,winner_id,loser_id,
       historical_winner_partner_name,historical_loser_partner_name,historical_winner_partner_id,historical_loser_partner_id
@@ -901,20 +902,31 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if(!saved.has(k))saved.set(k,[]);
       saved.get(k).push([m[side+"_id"],m[`historical_${side}_partner_id`]]);
     }
-    const found=planPeople({
-      slots:sql.prepare(`SELECT tournament_id,event,slot,name,team,partner_name,partner_team,player_id,partner_player_id,
-        verified_team,verified_partner_team,disposition FROM historical_review_slots ORDER BY tournament_id,event,slot`).all(),
-      tournaments:sql.prepare("SELECT id,name,date,public_view_enabled FROM tournaments").all(),
-      players:sql.prepare("SELECT id,player_no,name,team,gender,name_aliases,merged_into FROM players").all(),
-      records:sql.prepare(evidenceSql()).all(),
-      savedIds:(s,index)=>(saved.get(JSON.stringify([s.tournament_id,s.event,slotKey(s)])) || []).map(ids=>ids[index] || null),
-    });
+    return (s,index)=>(saved.get(JSON.stringify([s.tournament_id,s.event,slotKey(s)])) || []).map(ids=>ids[index] || null);
+  }
+  const ledgerPeople=()=>({
+    slots:sql.prepare(`SELECT tournament_id,event,slot,name,team,partner_name,partner_team,player_id,partner_player_id,
+      verified_team,verified_partner_team,disposition FROM historical_review_slots ORDER BY tournament_id,event,slot`).all(),
+    tournaments:sql.prepare("SELECT id,name,date,public_view_enabled FROM tournaments").all(),
+    players:sql.prepare("SELECT id,player_no,name,team,gender,name_aliases,merged_into FROM players").all(),
+    savedIds:savedIdentities(),
+  });
+
+  // 全大会の未照合の枠から、選手DBの本人と決められる人を集める。決められない枠は理由ごとの数だけを返す。
+  function peoplePlan() {
+    const found=planPeople({...ledgerPeople(),records:sql.prepare(evidenceSql()).all()});
     const links=found.links.map(({tid,event,slot,index,name,raw,before,id,number,player,current,cup,evidence,step})=>
       ({tid,title:cup.name,day:cup.day,event,slot,index,name,team:raw,before,id,number,player,current,evidence,step}));
     const held={};
     for(const {reason} of found.held)held[reason]=(held[reason] || 0)+1;
     const token=crypto.createHash("sha256").update(JSON.stringify(links.map(l=>[l.tid,l.event,l.slot,l.index,l.name,l.before,l.id,l.step]))).digest("hex");
     return {links,held,token};
+  }
+
+  // 運営が確かめた一覧の人を、今の台帳の出場枠に当てる。選手IDの発行と保存は呼び出し側で行う。
+  function listedPeople(people,nameError) {
+    const found=planPeopleList({...ledgerPeople(),people,nameError});
+    return {...found,token:crypto.createHash("sha256").update(JSON.stringify(found.people)).digest("hex")};
   }
 
   function linkPeople(links,actor,recordOp) {
@@ -1589,7 +1601,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     })();
   }
 
-  return { readIdentityOverview, identityOverview, readPeoplePlan, peoplePlan, linkPeople, overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, advanceDecided, voidMatch, close: () => { if (!connection) sql.close(); } };
+  return { readIdentityOverview, identityOverview, readPeoplePlan, peoplePlan, listedPeople, linkPeople, overview, getLedger, getIdentitySlot, getMatchReview, saveMatchReview, saveBracketReentry, saveMatchIdentity, bulkIdentity, seedRoster, setIdentity, setDisposition, addMatch, addMatchBatch, advanceDecided, voidMatch, close: () => { if (!connection) sql.close(); } };
 }
 
 module.exports = { createHistoricalReviewStore };
