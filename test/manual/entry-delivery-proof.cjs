@@ -11,7 +11,7 @@ const live = process.argv[2] === "deliver";
 const root = live ? "/opt/ktta" : process.env.KTTA_PROOF_ROOT || process.cwd();
 const playwrightModule = live ? "" : process.env.KTTA_PLAYWRIGHT_MODULE;
 const chrome = process.env.KTTA_TEST_CHROME;
-const marker = "KTTAE2E20261216Q732";
+const marker = "KTTAE2E20261216Q733";
 const office = live ? String(process.env.ADMIN_EMAIL || "").trim().toLowerCase() : "office@example.invalid";
 const hash = value => createHash("sha256").update(value).digest("hex");
 const productionPath = live ? process.env.DB_PATH || "/var/data/tournament.db" : "";
@@ -94,6 +94,7 @@ nodemailer.createTransport = (...args) => {
     assert.equal(result.accepted?.length, 1);
     assert.equal(result.rejected?.length || 0, 0);
     accepted.set(channel, { id: msg.messageId, attachments });
+    if (live) say({ step: "smtp-accepted", channel, id: msg.messageId, pdfs: attachments.length });
     return result;
   } };
 };
@@ -204,6 +205,7 @@ async function main() {
     assert.deepEqual(db.getEntrants(t.id).map(p => p.name), [names.first]);
     assert.equal(db.getSubmissionById(sid).total_amount, 700);
     phase = "new-send-fail-and-retry";
+    await poll(async () => matchMail(await readDesk(), "admin")?.state === "sent", "初回の事務局通知が確定しない");
     const failed = await failToLimit(sid, "applicant", "new-applicant");
     assert.equal(failed.row.entries, 1);
     assert.equal(matchMail({ rows: [failed.row] }, "admin").state, "sent");
