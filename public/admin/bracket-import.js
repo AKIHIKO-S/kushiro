@@ -13,7 +13,7 @@
   const named = (x) => x.label + (x.team && x.team !== x.label ? "（" + x.team + "）" : "");
   // 申込の人の書き方。同じ氏名の申込を見分けられるよう、所属から分からない申込団体・承認待ち・相方未定を添える
   const applicant = (e) => [named(e), e.org && !e.team.split(" / ").some(t => t.startsWith(e.org)) && "申込団体 " + e.org,
-    e.status === "pending" && "承認待ち", e.alone && "相方未定"].filter(Boolean).join("・");
+    e.status === "pending" && "承認待ち", e.alone && "相方未定"].filter(Boolean).join("、");
   const plain = (s) => String(s || "").normalize("NFKC").replace(/\s+/g, "");
   const sum = (list) => list.reduce((a, b) => a + b, 0);
 
@@ -27,7 +27,7 @@
         ev.needs_force ? "結果を入力した試合が" + ev.played_count + "件あります。" : ev.error));
       return { el, waiting: () => [], answer: () => ({ event: ev.event }), none: () => 0, absent: () => 0 };
     }
-    el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "・申込 " + ev.applicants + n));
+    el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "、申込 " + ev.applicants + n));
     if (ev.entry_events) {
       el.append(h("p", { className: "bi-warn" }, h("b", {}, "この種目名の申込はありません。"), "申込があるのは「" + ev.entry_events.join("」「")
         + "」です。種目名が申込と違うと、申込とは別の種目になります。"));
@@ -40,12 +40,12 @@
     // 書き方がまったく同じ申込が2件以上あるときは、申込の日時で見分けられるようにする
     const same = new Map();
     ev.not_in_table.forEach(e => same.set(applicant(e), (same.get(applicant(e)) || 0) + 1));
-    const entry = (e) => applicant(e) + (same.get(applicant(e)) > 1 && e.received_at ? "・" + e.received_at.slice(5, 16).replace("-", "/") + " の申込" : "");
+    const entry = (e) => applicant(e) + (same.get(applicant(e)) > 1 && e.received_at ? "、" + e.received_at.slice(5, 16).replace("-", "/") + " の申込" : "");
 
     const field = (o) => {
       const options = [], like = usable(o), why = "bi-why-" + (++ids);
       const option = (e, note, blocked) => {
-        const op = h("option", { value: e.entrant_id }, [entry(e), note].filter(Boolean).join("・"));
+        const op = h("option", { value: e.entrant_id }, [entry(e), note].filter(Boolean).join("、"));
         options.push({ el: op, id: e.entrant_id, blocked: !!blocked });
         return op;
       };
@@ -100,7 +100,8 @@
 
     const absentHead = h("h4", {}), absentRows = ev.not_in_table.map(e => ({ id: e.entrant_id, li: h("li", {}, entry(e)) }));
     const absent = h("div", {}, absentHead,
-      h("p", { className: "bi-sub" }, "表には載りません。申込と参加料はそのまま残り、取り消しにはなりません。" + (ask.length ? "上で申込を選ぶと、ここから外れます。" : "")),
+      h("p", { className: "bi-sub" }, "表には載りません。申込と参加料はそのまま残ります。出ない" + n + "は、取り込む前に「申込集計」モードで取り消してください。"
+        + (ask.length ? "上で申込を選ぶと、ここから外れます。" : "")),
       h("ul", { className: "bi-names" }, ...absentRows.map(x => x.li)));
     if (absentRows.length) el.append(absent);
 
@@ -111,7 +112,7 @@
       const all = ev.linked.length === ev.total && !ev.not_in_table.length;
       el.append(h("details", { className: "bi-linked ed-fold", open: noted ? "" : null },
         h("summary", {}, (all ? "全員の申込が見つかりました（" : "申込が見つかった" + n + "（") + ev.linked.length + n
-          + (differ ? "・うち書き方の違う" + n + " " + differ + n : "") + "）"),
+          + (differ ? "、うち書き方の違う" + n + " " + differ + n : "") + "）"),
         h("p", { className: "bi-sub" }, "表には、申込に書かれた名前と所属で載ります。"),
         h("ul", { className: "bi-names" }, ...rows.map(({ x, other }) => h("li", {}, applicant(x.entry),
           other ? h("div", { className: "bi-sub" }, "組合せでは " + named(x)) : null,
@@ -168,7 +169,7 @@
       const show = () => {
         const left = sum(sections.map(s => s.waiting().length)), none = sum(sections.map(s => s.none())), absent = sum(sections.map(s => s.absent()));
         status.textContent = left ? "あと" + left + unit + "、どの申込か選んでください。"
-          : "申込のない" + (unit === "件" ? "出場者" : unit) + " " + none + unit + "・組合せにない申込 " + absent + unit;
+          : "申込のない" + (unit === "件" ? "出場者" : unit) + " " + none + unit + "、組合せにない申込 " + absent + unit;
       };
       const draw = (list, message) => {
         touched = false;
@@ -176,7 +177,8 @@
         T.clear(body);
         if (message) body.append(h("p", { className: "bi-warn", role: "alert" }, h("b", {}, message)));
         body.append(h("p", {}, replace ? "取り込むと、今ある同じ種目のトーナメント表は消えて、この組合せに入れ替わります。" : "今あるトーナメント表は残したまま、この組合せを足します。",
-          h("b", {}, "申込は消えません。"), "申込の氏名・所属・参加料・連絡先も変わりません。"), unsetNote(list), ...sections.map(s => s.el));
+          h("b", {}, "申込は消えません。"), "氏名、所属、参加料、連絡先も申込のままです。",
+          "取り込んだあとは、その種目の申込の変更や取り消しができなくなります。"), unsetNote(list), ...sections.map(s => s.el));
         show();
       };
       const go = h("button", { type: "button", className: "btn" }, "この内容で取り込む");
@@ -236,7 +238,7 @@
   // 取り込んだあとに添える、申込との対応の人数(申込のない種目では空)
   function countsText(c) {
     return c ? "（" + ["申込のある出場者 " + c.linked, c.no_entry && "申込のない出場者 " + c.no_entry,
-      c.not_in_table && "組合せにない申込 " + c.not_in_table].filter(Boolean).join("・") + "）" : "";
+      c.not_in_table && "組合せにない申込 " + c.not_in_table].filter(Boolean).join("、") + "）" : "";
   }
 
   // 複数種目のうち取り込めなかった種目と理由(なければ空)

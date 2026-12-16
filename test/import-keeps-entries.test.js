@@ -1,6 +1,6 @@
 // 申込を受けた種目に組合せ(JSON)を取り込んでも、申込とのつながり・申込番号の画面・参加料の合計が消えないこと。
 //   ・以前は、取り込みが種目の出場者を全部消して作り直していたので、申込が宙に浮き、参加料が0円になっていた
-//   ・申込に結びついた出場者は行を使い回し、変えるのは表の中の場所(組番号・ブロック・左右・登場回戦)だけ
+//   ・申込に結びついた出場者は行を使い回し、変えるのは表の中の場所(シード・枠番号・ブロック・左右・登場回戦)だけ
 //   ・だれの申込か1つに決められない人は結びつけない
 // 氏名・団体はすべて架空。
 // 実行: node --test test/import-keeps-entries.test.js
@@ -157,6 +157,21 @@ test("登場回戦つきの取り込み: 表にいない申込者と取り消し
   assert.equal(byName(tid, MS, "架空 一郎")[0].entry_round, 3);
   assert.equal(applied(tid, MS).length, 8, "取り消した記録も残る");
   assert.equal(feeOf(a, b), 4900, "取り消した1人ぶんを除いた合計のまま");
+});
+
+test("表にいない申込者の取り消し: 表があるうちはできない。表を消すと取り消せて、取り込み直せる(OPERATIONS.md §4.8.2 の手順)", () => {
+  const { tid, a, b } = eight();
+  assert.ok(!db.importBracket(tid, seedList(MS, SEVEN)).error);
+  const out = byName(tid, MS, "見本 四郎")[0];
+  const cancel = () => db.editSubmission(out.submission_id, { entries: [{ entrant_id: out.id, cancel: true }] }, { actor: "admin" });
+  assert.match(cancel().error, /組合せの作成後は/);
+  assert.ok(!db.deleteEventMatches(tid, MS, {}).error);
+  assert.ok(cancel().ok);
+  const r = db.importBracket(tid, seedList(MS, SEVEN), { require_review: true });
+  assert.ok(r.success, r.error || "取り消した人は、もう一覧に出ない");
+  assert.deepEqual(r.entry_counts, { applicants: 7, linked: 7, not_in_table: 0, no_entry: 0 });
+  assert.equal(byName(tid, MS, "見本 四郎")[0].status, "cancelled");
+  assert.equal(feeOf(a, b), 4900);
 });
 
 test("左右の指定(side)が申込の出場者に入り、前の左右は残らない", () => {
