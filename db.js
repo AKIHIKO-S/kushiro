@@ -18,7 +18,7 @@ const { prepareEntryPlayerLinks, isMiddleSchoolEntry } = require("./lib/entry-pl
 const { participantFees } = require("./lib/participant-fees");
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
-const entryMailJournal = entryMailRecovery.createJournal(DB_PATH === ":memory:" ? DB_PATH : path.resolve(DB_PATH) + ".entry-mail.db");
+const entryMailJournal = entryMailRecovery.createJournal(entryMailRecovery.journalPath(DB_PATH));
 const MANUAL_TID = "__manual_records__";
 if (DB_PATH !== ":memory:" && fs.lstatSync(path.resolve(DB_PATH) + ".restore-lock", { throwIfNoEntry: false })) {
   throw new Error("復元用の排他ロックが残っているため起動を停止しました。復元状態を確認してください: " + DB_PATH + ".restore-lock");

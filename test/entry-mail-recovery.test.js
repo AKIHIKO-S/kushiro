@@ -8,6 +8,7 @@ const { gzipSync } = require("node:zlib");
 const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const Database = require("better-sqlite3");
+const { backup: backupAcceptance, recover: recoverAcceptance, decode, r2Storage } = require("../deploy/entry-mail-r2");
 
 const worker = path.join(__dirname, "fixtures/entry-mail-recovery-worker.cjs");
 const admin = { "X-Admin-Key": "fixture-admin" };
@@ -215,4 +216,71 @@ test("元DBの送信済み記録がなくても別台帳で照合でき、両方
   assert.ok(row.mail.every(mail => mail.state === "sent"));
   await recovered.command("drain");
   assert.equal(inbox.length, 4);
+});
+
+test("申込DBから独立した最新のR2送信記録で、新サーバーの復元後に二重送信を防ぐ", { timeout: 30000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-mail-restore-r2-"));
+  const inbox = [];
+  let object, writes = 0;
+  const filename = "ktta-entry-mail-accepted-v1.json.gz";
+  const storage = r2Storage("r2:ktta-fixture/db/", (args, bytes) => {
+    if (args[0] === "lsf") {
+      assert.equal(args[1], "r2:ktta-fixture/");
+      return Buffer.from(object ? filename + "\n" : "");
+    }
+    assert.equal(args[1], "r2:ktta-fixture/" + filename);
+    if (args[0] === "cat") return Buffer.from(object);
+    assert.equal(args[0], "rcat");
+    assert.equal(Number(args[3]), bytes.length);
+    writes++;
+    object = Buffer.from(bytes);
+  });
+  const original = await launch(t, dir, "original", inbox);
+  const confirmed = await original.command("seed", { label: "R2採録済み" });
+  const gap = await original.command("seed", { label: "R2保存後",
+    fail: { "entry:applicant": "unsent", "change:admin": "unsent" } });
+  const snapshot = await original.req("/api/owner/db-download", undefined, owner);
+  assert.equal(snapshot.status, 200);
+  const archive = gzipSync(Buffer.from(await snapshot.arrayBuffer()));
+  await original.command("drain");
+  assert.equal(inbox.length, 6);
+  const lastBackup = backupAcceptance(original.dbPath, storage);
+  assert.equal(lastBackup.activity, "uploaded_and_verified");
+  assert.equal(lastBackup.count, 6, "別ファイルの受理済みだけを保存する");
+  assert.equal(decode(object).accepted.has(confirmed.ids["change:admin"].slice(1, 65)), true);
+  assert.equal(decode(object).accepted.has(gap.ids["entry:applicant"].slice(1, 65)), false);
+  const { gunzipSync } = require("node:zlib");
+  const json = gunzipSync(object).toString();
+  assert.doesNotMatch(json, /example\.invalid|合成|unsent|unknown/);
+  assert.equal(json.includes(confirmed.sid), false, "元の申込IDは退避しない");
+  assert.equal(backupAcceptance(original.dbPath, storage).activity, "existing_verified");
+  assert.equal(writes, 1);
+
+  // 退避直後の受理はR2にない。古い「未受理」を復元しないため、再送は許可されない。
+  await original.command("allow", [gap.ids["entry:applicant"]]);
+  assert.equal((await retry(original, gap, "applicant")).status, 202);
+  await waitFor(async () => (await getDesk(original, gap)).mail.find(x => x.recipient === "applicant")?.state === "sent");
+  assert.equal(inbox.length, 7);
+  await original.stop();
+
+  const replacement = await launch(t, dir, "replacement", inbox);
+  await upload(replacement, archive);
+  const before = fs.readFileSync(replacement.dbPath);
+  const imported = recoverAcceptance(replacement.dbPath, storage);
+  assert.deepEqual(imported, { ...lastBackup, activity: "acceptance_imported" });
+  assert.deepEqual(fs.readFileSync(replacement.dbPath), before, "送信記録の取込は申込DBを変更しない");
+  const restored = await launch(t, dir, "replacement", inbox, nextDay);
+  t.after(async () => { await restored.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  assert.ok((await getDesk(restored, confirmed)).mail.every(m => m.state === "sent"));
+  const pending = (await getDesk(restored, gap)).mail_recovery;
+  assert.deepEqual(pending.map(x => [x.kind,x.recipient,x.status,x.evidence_state]).sort(), [
+    ["change","admin","held","unknown"], ["entry","applicant","held","unknown"],
+  ]);
+  await restored.command("drain");
+  assert.equal((await retry(restored, gap, "applicant")).status, 409);
+  assert.equal((await confirm(restored, gap, "entry", "applicant")).status, 409);
+  assert.equal((await confirm(restored, gap, "change", "admin")).status, 409);
+  assert.equal(inbox.length, 7, "既送信・未照合のどちらも再送しない");
+  assert.equal(backupAcceptance(restored.dbPath, storage).activity, "existing_verified");
+  assert.equal(writes, 1, "復旧先の少ない記録でR2を巻き戻さない");
 });

@@ -1,0 +1,20 @@
+[Unit]
+Description=KTTA R2 entry mail acceptance backup
+Wants=network-online.target
+After=network-online.target ktta.service
+
+[Service]
+Type=oneshot
+User=ktta
+WorkingDirectory=/opt/ktta
+EnvironmentFile=-/etc/ktta.env
+ExecCondition=/bin/systemctl is-active --quiet ktta.service
+ExecStart=/usr/bin/node /opt/ktta/deploy/entry-mail-r2.js backup
+TimeoutStartSec=110
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# rclone の既存設定を読み、SQLite が必要とする共有メモリだけを作れるようにする。
+ProtectHome=read-only
+ReadWritePaths=/var/data

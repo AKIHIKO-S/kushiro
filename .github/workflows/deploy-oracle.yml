@@ -121,6 +121,8 @@ jobs:
             fi
             # 番号は全ヘルスチェックが通過してから確定する。単独の再起動では変更しない。
             sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
+            # 申込DBとは別の送信記録を実際にR2で読み戻してから完了とする。
+            sudo bash /opt/ktta/deploy/enable-entry-mail-r2.sh
             echo ""
 
             echo "=== デプロイ完了 ==="
@@ -128,7 +130,7 @@ jobs:
       - name: Notify on failure
         if: failure()
         run: |
-          echo "::error::Oracle Cloud デプロイ失敗"
+          echo "::error::Oracle Cloud デプロイまたは送信記録のR2確認に失敗"
           echo "起動に失敗した場合は、現在の稼働状況と直前の版を確認してからソースだけを戻します。DBは自動で巻き戻しません。"
           echo "確認後の操作: 'sudo -u ktta git -C /opt/ktta switch --detach \$(cat /opt/ktta/.last_good_sha) && sudo systemctl restart ktta'"
           echo "(.last_good_sha = 今回更新前=直前に稼働していたコミット。HEAD~1 は shallow 環境で失敗するため使わない)"

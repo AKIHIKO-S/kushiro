@@ -171,6 +171,18 @@ elif [ -s "$DBF" ]; then echo "   $DBF が既にあるので、復元はしま�
 elif [ "$HAS_R2" = "1" ]; then DB_PATH="$DBF" bash "$DEPLOY_DIR/standby-sync.sh"
 else echo "   >> R2 の設定が無いので復元できません。上の案内のあと、もう一度流してください。"; fi
 
+if [ "$DRY" = "1" ]; then
+  echo "[DRY] DB復元とは別に、R2のメール受付済み記録を起動前に照合台帳へ取り込む"
+elif [ "${SKIP_RESTORE:-0}" != "1" ] && [ "$HAS_R2" = "1" ] && [ -s "$DBF" ] && ! systemctl is-active --quiet ktta; then
+  # 通知の設定や認証情報を読まず、既存バックアップ先の指定だけを引き継ぐ。
+  R2_DB_REMOTE="${OFFSITE_R2_REMOTE:-}"
+  if [ -z "$R2_DB_REMOTE" ] && [ -f "$ENV_FILE" ]; then
+    R2_DB_REMOTE="$(sed -n 's/^OFFSITE_R2_REMOTE=//p' "$ENV_FILE" | head -1)"
+  fi
+  sudo -u "$APP_USER" -H env DB_PATH="$DBF" OFFSITE_R2_REMOTE="$R2_DB_REMOTE" \
+    node "$DEPLOY_DIR/entry-mail-r2.js" recover || echo "   [警告] 送信記録は未取得です。送信状況を確認できない分は保留します。"
+fi
+
 say "10/10 cron(ktta ユーザー。印のある行だけ入れ替える)"
 CRON_MARK="# ktta-managed"
 CRON_LINES="0 3 * * * cd / && $APP_DIR/deploy/backup.sh && $APP_DIR/deploy/offsite-r2.sh >> $DATA_DIR/backups/offsite-r2.log 2>&1 $CRON_MARK"
@@ -188,7 +200,14 @@ elif [ ! -s "$DBF" ]; then echo "   >> DB が無いので起動しません(復�
 else
   systemctl enable --now ktta
   sleep 5
-  curl -fsS http://127.0.0.1:3000/api/health && echo " <- health OK" || echo "   [警告] health が通りません。journalctl -u ktta -n 50"
+  if curl -fsS http://127.0.0.1:3000/api/health; then
+    echo " <- health OK"
+    if [ "$HAS_R2" = "1" ]; then
+      bash "$DEPLOY_DIR/enable-entry-mail-r2.sh" || echo "   [警告] 送信記録のR2への退避を確認できません。"
+    fi
+  else
+    echo "   [警告] health が通りません。journalctl -u ktta -n 50"
+  fi
 fi
 
 echo
