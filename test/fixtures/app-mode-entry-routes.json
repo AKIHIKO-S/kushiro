@@ -110,6 +110,7 @@
  "POST /api/admin/historical-ledgers/:id/matches/:matchId/review",
  "POST /api/admin/historical-ledgers/:id/matches/:matchId/void",
  "POST /api/admin/historical-ledgers/:id/roster",
+ "POST /api/admin/historical-ledgers/people",
  "POST /api/admin/purge-submission-pii",
  "POST /api/admin/snapshots",
  "POST /api/admin/snapshots/download",

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>過去結果の確認・入力 | KTTA</title>
-  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261216e-decided">
+  <link rel="stylesheet" href="/admin/historical-batch.css?v=20261216f-people">
   <style>
     :root { --ink:#17253a; --muted:#5c6572; --line:#d9e0e6; --blue:#1f5d91; --pale:#ecf3f8; --warn:#fff1ca; --red:#a63e36; --paper:#fff; --base:#f4f6f7; }
     * { box-sizing:border-box; }
@@ -134,7 +134,8 @@
         <label>大会・種目<input id="hqSearch" type="search" placeholder="大会名・種目で検索" autocomplete="off"></label>
       </div>
       <p id="hqSummary" role="status"></p>
-      <div id="hqAdvance" hidden><p id="hqAdvanceCount"></p><button type="button" class="primary" id="hqAdvanceOpen">勝敗をまとめて登録</button></div>
+      <div class="hq-bulk" id="hqPeople" hidden><p id="hqPeopleCount"></p><button type="button" class="primary" id="hqPeopleOpen">選手IDをまとめて照合</button></div>
+      <div class="hq-bulk" id="hqAdvance" hidden><p id="hqAdvanceCount"></p><button type="button" class="primary" id="hqAdvanceOpen">勝敗をまとめて登録</button></div>
       <div id="hqList"></div>
     </section>
     <a href="?queue=1" id="queueBack" hidden>全大会の未照合一覧</a>
@@ -341,10 +342,20 @@
       <button class="primary" type="button" id="bulkIdentityCommit" disabled>まとめて照合する</button>
     </form>
   </dialog>
-  <dialog class="save-preview" id="advanceReview" aria-labelledby="advanceReviewTitle">
+  <dialog class="save-preview hq-review" id="peopleReview" aria-labelledby="peopleReviewTitle">
+    <h2 id="peopleReviewTitle">選手IDをまとめて照合</h2>
+    <p>原本と同じ氏名の人が、選手DBに1人だけいる枠です。違う人が含まれていたら、チェックを外してください。</p>
+    <p id="peopleStatus" role="status"></p>
+    <ul id="peopleItems"></ul>
+    <form method="dialog" class="preview-actions">
+      <button class="quiet" id="peopleBack" autofocus>戻る</button>
+      <button class="primary" type="button" id="peopleCommit" disabled>この内容で照合</button>
+    </form>
+  </dialog>
+  <dialog class="save-preview hq-review" id="advanceReview" aria-labelledby="advanceReviewTitle">
     <h2 id="advanceReviewTitle">勝敗をまとめて登録</h2>
     <p id="advanceStatus" role="status"></p>
-    <div id="advanceItems"></div>
+    <ul id="advanceItems"></ul>
     <details id="advanceHold" hidden><summary></summary><ul></ul></details>
     <form method="dialog" class="preview-actions">
       <button class="quiet" id="advanceBack" autofocus>戻る</button>
@@ -389,7 +400,7 @@
       <button class="quiet">閉じる</button><button class="primary" type="button" id="bracketReviewSave" disabled>この内容で保存</button>
     </form>
   </dialog>
-  <script src="/admin/historical-batch.js?v=20261216e-decided"></script>
+  <script src="/admin/historical-batch.js?v=20261216f-people"></script>
   <script>
     const params = new URLSearchParams(location.search);
     const tid = params.get("tournament") || "";

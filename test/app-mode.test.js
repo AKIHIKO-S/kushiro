@@ -242,6 +242,30 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   const overview=await index.json();
   assert.equal(overview.items.find(t=>t.id===c.id).events.find(e=>e.event===event).people,2);
   assert.doesNotMatch(JSON.stringify(overview),/合成確認者|対戦試験者/);
+  // まとめて照合する人の一覧は氏名を含むので、確認も保存も上級管理者だけ。確認では保存しない。
+  const past=[];
+  for(const [i,date] of ["2019-05-01","2020-05-01"].entries()) {
+    const t=await fetch(BASE+"/api/tournaments",{method:"POST",headers:adm,body:JSON.stringify({name:"まとめて照合 "+date,date})}).then(r=>r.json());
+    const p=i?null:await fetch(BASE+"/api/players",{method:"POST",headers:adm,body:JSON.stringify({name:"照合 架空人",team:"架空照合クラブ"})}).then(r=>r.json());
+    past.push({t,p});
+    const url=BASE+"/api/admin/historical-ledgers/"+t.id;
+    assert.strictEqual((await fetch(url+"/roster",{method:"POST",headers:{...own,Origin:BASE},body:JSON.stringify({event,
+      roster:[{slot:1,name:"照合 架空人",team:"架空照合クラブ",...(p?{player_id:p.id}:{})},{slot:2,name:"対戦 試験者",team:"架空照合クラブ"}]})})).status,201);
+  }
+  const peopleOf=(headers,body={})=>fetch(indexURL+"/people",{method:"POST",headers,body:JSON.stringify(body)});
+  assert.ok([401,403].includes((await peopleOf({"Content-Type":"application/json",Origin:BASE})).status));
+  assert.ok([401,403].includes((await peopleOf({...adm,Origin:BASE})).status));
+  assert.equal((await peopleOf({...own,Origin:"https://example.com"})).status,403);
+  const review=await peopleOf({...own,Origin:BASE});
+  assert.equal(review.headers.get("cache-control"),"no-store");
+  const listed=await review.json();
+  assert.deepEqual(listed.links.map(l=>[l.tid,l.number,l.evidence.day]),[[past[1].t.id,past[0].p.player_no,"2019-05-01"]]);
+  const link=body=>peopleOf({...own,Origin:BASE},{attested:true,token:listed.token,...body});
+  assert.equal((await link({token:"古い確認"})).status,400);
+  assert.equal((await link({except:[past[0].p.id]})).status,400,"全員を外したら保存しない");
+  assert.equal((await peopleOf({...own,Origin:BASE}).then(r=>r.json())).links.length,1);
+  assert.deepEqual(await link({}).then(r=>r.json()),{people:1,slots:1,tournaments:1});
+  assert.equal((await link({})).status,400,"同じ確認をもう一度送っても保存しない");
   const suggestions = await fetch(suggestionURL,{headers:own});
   assert.strictEqual(suggestions.status,200);
   assert.strictEqual(suggestions.headers.get("cache-control"),"no-store");
