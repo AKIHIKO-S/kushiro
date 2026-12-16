@@ -2486,9 +2486,13 @@ app.post("/api/players/rename-teams", requireOwner, backupBeforeBulk, (req, res)
   res.json(withBackup(req, r));
 });
 // 所属名の統一(表記ゆれの一括変更 例:鳥取中学→鳥取中学校)。dry_run で件数プレビュー。
+app.get("/api/players/rename-team/candidates", requireLedgerOwner, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(db.getTeamRenameCandidates());
+});
 app.post("/api/players/rename-team", requireLedgerOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
-  const r = db.renameTeam(b.from, b.to, { dry_run: !!b.dry_run });
+  const r = db.renameTeam(b.from, b.to, { dry_run: !!b.dry_run, exact: b.exact === true });
   if (r.error) return res.status(400).json(r);
   res.json(withBackup(req, r));
 });

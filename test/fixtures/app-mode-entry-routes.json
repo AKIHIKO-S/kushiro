@@ -57,6 +57,7 @@
  "GET /api/players/:id/match-records",
  "GET /api/players/:id/match-report",
  "GET /api/players/jtta-summary",
+ "GET /api/players/rename-team/candidates",
  "GET /api/players/teams-without-branch",
  "GET /api/pub/players",
  "GET /api/pub/players/:pid",

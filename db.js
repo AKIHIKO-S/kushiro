@@ -2214,9 +2214,14 @@ function inferPlayerFurigana(opts) {
 // opts.dry_run=true で件数プレビュー(DB不変)。
 function renameTeam(from, to, opts) {
   opts = opts || {};
-  from = String(from == null ? "" : from).trim();
-  to = String(to == null ? "" : to).trim();
-  if (!from || !to) return { error: "変更前・変更後の所属名を入力してください" };
+  from = String(from == null ? "" : from);
+  to = String(to == null ? "" : to);
+  if (!from.trim() || !to.trim()) return { error: "変更前・変更後の所属名を入力してください" };
+  // 候補から選んだ表記は、前後に空白がある旧データも元の文字列で指定する。
+  if (!opts.exact) {
+    from = from.trim();
+    to = to.trim();
+  }
   if (from === to) return { error: "変更前と変更後が同じです" };
   const n = (sql, ...a) => { try { return sqlite.prepare(sql).get(...a).n; } catch (e) { return 0; } };
   const counts = {
@@ -2355,6 +2360,33 @@ function normalizeTeam(s) {
   t = t.replace(/俱/g, "倶");   // 俱(U+4FF1) → 倶(U+5036)
   t = t.toLowerCase();
   return t;
+}
+
+function getTeamRenameCandidates() {
+  const spellings = sqlite.prepare(`
+    SELECT name, SUM(players) AS players FROM (
+      SELECT team AS name, COUNT(*) AS players FROM players WHERE merged_into IS NULL GROUP BY team
+      UNION ALL SELECT DISTINCT team, 0 FROM entrants
+      UNION ALL SELECT DISTINCT partner_team, 0 FROM entrants
+      UNION ALL SELECT DISTINCT team, 0 FROM affiliations
+    ) WHERE name <> '' GROUP BY name ORDER BY name
+  `).all();
+  const mostRegisteredFirst = (a, b) => b.players - a.players || a.name.localeCompare(b.name, "ja");
+  spellings.sort(mostRegisteredFirst);
+  const candidates = new Map();
+  for (const item of spellings) {
+    const name = normalizeTeam(item.name).replace(/[‐‑‒–—―−]/gu, "-");
+    if (!name || /^(?:個人|無所属|なし|(?:所属)?(?:不明|未定|未記載)|bye|[-ー?]+)$/u.test(name)) continue;
+    // 学校だと分かる表記だけに絞り、地域名だけのクラブ名やチームのA・Bはそのまま区別する。
+    const school = /(?:中学校|中学|中|高等学校|高校|高)$/u.test(name) ? historicalAffiliation.schoolName(name) : "";
+    const key = school || name.replace(/(.+)中学$/u, "$1中学校").replace(/(.+)高等学校$/u, "$1高校")
+      .replace(/(.+)小学$/u, "$1小学校");
+    if (!candidates.has(key)) candidates.set(key, []);
+    candidates.get(key).push(item);
+  }
+  const groups = [...candidates.values()].filter(items => items.length > 1)
+    .sort((a, b) => mostRegisteredFirst(a[0], b[0]));
+  return { teams: spellings.map(p => p.name).filter(name => name.trim()), groups };
 }
 let _regTeamCache = null;   // 正規化文字列の Set(メモリキャッシュ)
 function _invalidateRegTeamCache() { _regTeamCache = null; }
@@ -17990,7 +18022,7 @@ module.exports = {
   getCoachDashboard, saveCoachSubscription, deleteCoachSubscription, expireCoachSubscription, getCoachSubscriptionsForPlayer,
   getAllCoachSubscriptions, createCoachAnnouncement, listCoachAnnouncements, deleteCoachAnnouncement,
   getGlobalMatchAverages, getPublicBreakdowns, detectSchoolCategory, normalizePlayerCategories, normalizePlayerBranches,
-  inferPlayerBranches, inferPlayerFurigana, applyInferredFill, renameTeam,
+  inferPlayerBranches, inferPlayerFurigana, applyInferredFill, renameTeam, getTeamRenameCandidates,
   findPlayerByName, looksLikeValidPlayerName, cleanupInvalidPlayers,
   addAchievement, deleteAchievement,
   getTournaments, getTournament, getTournamentMeta, createTournament, updateTournament, deleteTournament,

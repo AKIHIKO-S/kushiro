@@ -7008,61 +7008,114 @@ Object.assign(A, {
          onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる")));
  },
 
- // 所属名の統一(表記ゆれの一括変更 例: 鳥取中学 → 鳥取中学校)。件数プレビュー→適用。
+ // 所属名の候補を探し、元の表記と統一先を確認してから変更する。
  async openRenameTeamDialog() {
-   // 既存の所属名を候補(datalist)に出す。現在の一覧データから収集。
-   let teams = [];
-   try {
-     const list = await api.get("/api/players");
-     const arr = Array.isArray(list) ? list : (list && list.players) || [];
-     teams = [...new Set(arr.map(p => (p.team || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ja"));
-   } catch (e) {}
-   const fromIn = h("input", { className: "input", id: "rtFrom", placeholder: "変更前の所属名", list: "rtTeamList" });
-   const toIn = h("input", { className: "input", id: "rtTo", placeholder: "変更後の所属名(統一先)", list: "rtTeamList" });
-   const preview = h("div", { className: "text-sm", style: { minHeight: "22px", margin: "8px 0", color: "var(--sub)" } });
-   const applyBtn = h("button", { className: "btn", disabled: "" }, "統一する");
-   let lastCounts = null;
-   const doPreview = async () => {
-     const from = fromIn.value.trim(), to = toIn.value.trim();
-     applyBtn.disabled = ""; lastCounts = null;
-     if (!from || !to || from === to) { preview.textContent = from === to && from ? "変更前と変更後が同じです" : "変更前・変更後の所属名を入力してください"; return; }
-     let r;
-     try { r = await api.post("/api/players/rename-team", { from, to, dry_run: true }); }
-     catch (e) { preview.textContent = "確認に失敗: " + e.message; return; }
-     if (!r || r.error) { preview.textContent = (r && r.error) || "確認できません"; return; }
-     lastCounts = r;
-     preview.replaceChildren(
-       h("b", {}, "「" + from + "」→「" + to + "」"),
-       h("span", {}, "　選手 " + r.counts.players + "名 / 参加記録 " + (r.counts.entrants + r.counts.partners) +
-         "件 / 所属履歴 " + r.counts.affiliations + "件 を統一します（計 " + r.total + " 件）"));
-     applyBtn.disabled = r.total ? null : "";
-     if (!r.total) preview.appendChild(h("div", { className: "text-xs", style: { color: "#b45309", marginTop: "4px" } }, "該当する所属がありません"));
+   const trigger = document.activeElement;
+   if (!(await A.ensureOwner())) return;
+   const fromIn = h("input", { className: "input", id: "rtFrom", list: "rtTeamList", "aria-describedby": "rtPreview" });
+   const toIn = h("input", { className: "input", id: "rtTo", list: "rtTeamList", "aria-describedby": "rtPreview" });
+   const teams = h("datalist", { id: "rtTeamList" });
+   const suggestions = h("div", { "aria-busy": "true" });
+   const preview = h("div", { id: "rtPreview", className: "rt-preview text-sm", role: "status" }, "変更前と統一先を入力してください。");
+   const applyBtn = h("button", { type: "button", className: "btn", disabled: "" }, "統一する");
+   let selectedFrom = null, selectedTo = null;
+   let timer, request = 0, confirmed = null, applying = false;
+
+   const updatePreview = (delay = 0, reveal = false) => {
+     clearTimeout(timer);
+     const current = ++request;
+     confirmed = null;
+     applyBtn.disabled = true;
+     const from = selectedFrom ?? fromIn.value.trim(), to = selectedTo ?? toIn.value.trim();
+     if (!from || !to || from === to) {
+       preview.textContent = from && to ? "変更前と統一先が同じです。" : "変更前と統一先を入力してください。";
+       return;
+     }
+     const names = { from, to, exact: true };
+     preview.textContent = "対象件数を確認しています。";
+     timer = setTimeout(async () => {
+       const r = await api.post("/api/players/rename-team", { ...names, dry_run: true }).catch(() => null);
+       if (!preview.isConnected || current !== request) return;
+       if (!r?.ok || !r.total) {
+         preview.textContent = r?.error || (r?.ok ? "変更前の所属名に該当する登録がありません。" : "対象件数を確認できませんでした。");
+         if (reveal) preview.scrollIntoView({ block: "nearest" });
+         return;
+       }
+       confirmed = names;
+       preview.replaceChildren(h("b", {}, "「", from, "」から「", to, "」に統一"),
+         h("div", {}, "選手 " + r.counts.players + "名、参加記録 " + (r.counts.entrants + r.counts.partners) +
+           "件、所属履歴 " + r.counts.affiliations + "件（計 " + r.total + "件）"));
+       applyBtn.disabled = false;
+       if (reveal) preview.scrollIntoView({ block: "nearest" });
+     }, delay);
    };
-   fromIn.addEventListener("input", () => { clearTimeout(fromIn._t); fromIn._t = setTimeout(doPreview, 300); });
-   toIn.addEventListener("input", () => { clearTimeout(toIn._t); toIn._t = setTimeout(doPreview, 300); });
+   fromIn.addEventListener("input", () => { selectedFrom = null; updatePreview(250); });
+   toIn.addEventListener("input", () => { selectedTo = null; updatePreview(250); });
+   const close = () => {
+     bg.remove();
+     if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+   };
+   const closeBtn = h("button", { type: "button", className: "btn btn-ghost", style: { marginLeft: "auto" }, onClick: close }, "閉じる");
    applyBtn.addEventListener("click", async () => {
-     if (!lastCounts) return;
-     applyBtn.disabled = "";
-     let r;
-     try { r = await api.post("/api/players/rename-team", { from: fromIn.value.trim(), to: toIn.value.trim() }); }
-     catch (e) { return toast("統一に失敗: " + e.message, "err"); }
-     if (!r || r.error) return toast((r && r.error) || "統一に失敗しました", "err");
-     document.querySelector(".modal-bg")?.remove();
+     if (!confirmed || applying) return;
+     applying = true;
+     applyBtn.disabled = closeBtn.disabled = fromIn.disabled = toIn.disabled = true;
+     suggestions.inert = true;
+     preview.textContent = "所属名を統一しています。";
+     const r = await api.post("/api/players/rename-team", confirmed).catch(() => null);
+     if (!r?.ok) {
+       applying = false;
+       applyBtn.disabled = closeBtn.disabled = fromIn.disabled = toIn.disabled = false;
+       suggestions.inert = false;
+       preview.textContent = r?.error || "統一できませんでした。";
+       return;
+     }
+     close();
      await A.reload();
-     A.showBulkResult({ title: "所属名を統一しました", summary: `計${r.total}件（選手${r.counts.players}名ほか）を統一しました。`,
-       check: "「選手」の一覧を統一後の所属名で検索して確かめてください。", backup: r.backup });
+     A.showBulkResult({ title: "所属名を統一しました", summary: "選手 " + r.counts.players + "名を含む計 " + r.total + "件を統一しました。",
+       check: "選手一覧で統一後の所属名を確認できます。", backup: r.backup });
    });
    const body = h("div", {},
-     h("div", { className: "text-sm text-sub", style: { marginBottom: "10px", lineHeight: "1.6" } },
-       "所属名の表記ゆれを一つに統一します(例: 鳥取中学 → 鳥取中学校)。変更前の所属名と完全一致する選手・参加記録・所属履歴だけを変更します(部分一致で別チームを巻き込みません)。過去の試合結果の表記は当時の記録として残ります。"),
-     h("div", { className: "field" }, h("label", { className: "field-label" }, "変更前の所属名"), fromIn),
-     h("div", { className: "field", style: { marginTop: "8px" } }, h("label", { className: "field-label" }, "変更後の所属名(統一先)"), toIn),
-     h("datalist", { id: "rtTeamList" }, ...teams.map(t => h("option", { value: t }))),
-     preview);
-   openModal("所属名を統一", body,
-     h("div", { className: "flex gap-2", style: { alignItems: "center" } }, applyBtn,
-       h("button", { className: "btn btn-ghost", style: { marginLeft: "auto" },
-         onClick: () => document.querySelector(".modal-bg")?.remove() }, "閉じる")));
+     h("h3", { id: "rtCandidatesTitle", className: "rt-candidate-title" }, "統合候補"),
+     h("p", { className: "text-sm text-sub" }, "全角・半角や空白、学校名の略記などの表記ゆれを、登録選手数が多い順に表示します。"),
+     h("p", { className: "text-sm text-sub", id: "rtCandidatesStatus", role: "status" }, "候補を読み込んでいます。"),
+     suggestions,
+     h("div", { className: "field" }, h("label", { className: "field-label", for: "rtFrom" }, "変更前の所属名"), fromIn),
+     h("div", { className: "field" }, h("label", { className: "field-label", for: "rtTo" }, "統一先の所属名"), toIn),
+     teams, preview);
+   const bg = openModal("所属名を統一", body, h("div", { className: "flex gap-2" }, applyBtn, closeBtn),
+     { trapFocus: true, canDismiss: () => !applying });
+   bg.classList.add("rt-dialog");
+   const result = await api.get("/api/players/rename-team/candidates").catch(() => null);
+   if (!bg.isConnected) return;
+   suggestions.setAttribute("aria-busy", "false");
+   const status = body.querySelector("#rtCandidatesStatus");
+   if (!Array.isArray(result?.groups)) {
+     status.textContent = result?.error || "候補を取得できませんでした。";
+     return;
+   }
+   teams.replaceChildren(...result.teams.map(name => h("option", { value: name })));
+   status.textContent = result.groups.length ? result.groups.length + "組の候補" : "統合候補はありません。";
+   if (!result.groups.length) return;
+   const count = item => h("span", { className: "rt-candidate-count text-sm" }, item.players + "名");
+   const groups = h("ul", { className: "rt-candidate-groups", "aria-labelledby": "rtCandidatesTitle" });
+   for (const [first, ...other] of result.groups) {
+     const target = h("div", { className: "rt-candidate-row" },
+       h("strong", { className: "rt-candidate-name" }, first.name), count(first),
+       h("span", { className: "text-sm text-sub" }, "統一先候補"));
+     const variants = other.map(item => {
+       const select = h("button", { type: "button", className: "btn btn-ghost btn-sm",
+         "aria-label": "「" + item.name + "」を「" + first.name + "」に統一する内容を確認",
+         onClick: () => {
+           fromIn.value = selectedFrom = item.name;
+           toIn.value = selectedTo = first.name;
+           updatePreview(0, true);
+         } }, "内容を確認");
+       return h("li", { className: "rt-candidate-row" }, h("span", { className: "rt-candidate-name" }, item.name), count(item), select);
+     });
+     groups.append(h("li", {}, target, h("ul", { className: "rt-candidate-variants" }, variants)));
+   }
+   suggestions.append(groups);
  },
 
  // 所属名の一括統一(オーナーのみ): 一覧(CSV/Excel)を読み込む → 内容を確認(何も変わらない) → 適用。

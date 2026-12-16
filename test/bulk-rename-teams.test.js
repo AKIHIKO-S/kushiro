@@ -74,6 +74,35 @@ test("入力の検査: 空の一覧・多すぎる行", () => {
   assert.ok(db.bulkRenameTeams(Array.from({ length: 2001 }, (_, i) => ({ from: "a" + i, to: "b" + i })), {}).error);
 });
 
+test("所属の候補を登録選手数の多い順に表示し、全半角や空白の違いを元の表記のまま選べる", () => {
+  const majority = "ＫＴＴＡ　ﾃｽﾄ";
+  const padded = "　KTTA テスト ";
+  mk("候補 甲", majority);
+  mk("候補 乙", majority);
+  const player = mk("候補 丙", padded);
+  mk("候補 丁", "KTTA テストB");
+  mk("候補 戊", "架空中学");
+  mk("候補 己", "架空中学校");
+  mk("候補 庚", "架空高校");
+  const t = db.createTournament({ name: "所属候補の試験", date: "2028-02-08" });
+  db.createEntrant({ tournament_id: t.id, event: "男子ダブルス", name: "候補 一", team: "別の所属",
+    partner_name: "候補 二", partner_team: "kttaテスト" });
+  const lookup = () => db.getTeamRenameCandidates();
+  const before = teamsOf(), { teams, groups } = lookup();
+  assert.ok(teams.includes("KTTA テストB"));
+  assert.deepEqual(groups[0], [
+    { name: majority, players: 2 }, { name: padded, players: 1 }, { name: "kttaテスト", players: 0 },
+  ]);
+  assert.ok(groups.some(g => g.map(p => p.name).join("/") === "架空中学/架空中学校"));
+  assert.ok(groups.flat().every(p => !["KTTA テストB", "架空高校"].includes(p.name)));
+  assert.deepEqual(teamsOf(), before);
+  assert.equal(db.renameTeam(padded, majority, { dry_run: true, exact: true }).counts.players, 1);
+  assert.equal(db.getPlayer(player.id).team, padded);
+  db.renameTeam(padded, majority, { exact: true });
+  assert.equal(db.getPlayer(player.id).team, majority);
+  assert.deepEqual(lookup().groups[0], [{ name: majority, players: 3 }, { name: "kttaテスト", players: 0 }]);
+});
+
 test("⑤ 一覧の読み取り: CSV(BOM・見出し・空行・他の列)・Excel(反映の順番シート)", () => {
   const csv = "﻿順,変更前,変更後,人数\n1,共栄中,共栄中学校,10\n\n2,\"A,B\",\"C\"\"D\",1\n";
   const r = sheet.parse(Buffer.from(csv, "utf8"), "x.csv");

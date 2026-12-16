@@ -228,6 +228,14 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   // 元に戻す: オーナー権限だけが切り替えられ(一般の運営は不可)、データはそのまま
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"mode":"full"}' })).status), "ログインなしでは切り替えられない");
   const own = { ...adm, "X-Owner-Key": OWNER };
+  const teamCandidates = BASE + "/api/players/rename-team/candidates";
+  for (const headers of [{}, adm]) {
+    assert.ok([401, 403].includes((await fetch(teamCandidates, { headers })).status));
+  }
+  const teamCandidateResponse = await fetch(teamCandidates, { headers: own });
+  assert.equal(teamCandidateResponse.status, 200);
+  assert.equal(teamCandidateResponse.headers.get("cache-control"), "no-store");
+  assert.ok(Array.isArray((await teamCandidateResponse.json()).groups));
   const ledgerURL = BASE + "/api/admin/historical-ledgers/" + c.id;
   const event = "照合候補テスト";
   assert.strictEqual((await fetch(ledgerURL + "/roster", {method:"POST",headers:{...own,Origin:BASE},
