@@ -1,26 +1,33 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "試験処理が失敗しました（行 %s）\n" "$LINENO" >&2' ERR
 
 work=$(cd -- "$(dirname -- "$0")" && pwd)
 id="${1:-}"
 [[ "$(id -u)" == 0 && "$id" =~ ^[0-9]{6,20}-[0-9]{1,3}$ && "$work" == "/var/lib/ktta-r2-mail-proof-$id."* ]]
 unit="ktta-r2-mail-proof-$id"
 data="$work/data"
-app=/opt/ktta
+app="$work/app"
+live=/opt/ktta
+group=$(id -gn ktta)
 home=$(getent passwd ktta | cut -d: -f6)
 [[ "$home" == /* && "$home" != / ]]
-expected=6a222fd34fdab31ea1752e92e1d2dfcf1416182e
-check_version() {
-  [[ "$(sudo -n -u ktta git -C "$app" rev-parse HEAD)" == "$expected" ]]
-}
-check_version
+revision=$(sudo -n -u ktta git -C "$live" rev-parse HEAD)
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 
-install -d -m 0700 -o ktta -g "$(id -gn ktta)" "$data"
+# 試験の途中で本番が配備されても、開始時のコードと依存関係だけを使う。
+install -d -m 0750 -o root -g "$group" "$app"
+sudo -n -u ktta git -C "$live" archive "$revision" | tar --no-same-owner --no-same-permissions -xf - -C "$app"
+cp -a --reflink=auto -- "$live/node_modules" "$app/node_modules"
+[[ -f "$app/deploy/entry-mail-r2.js" && -d "$app/node_modules/better-sqlite3" ]]
+printf 'MAIL_TIMER_PROOF {"stage":"isolated_version","revision":"%s"}\n' "$revision"
+
+install -d -m 0700 -o ktta -g "$group" "$data"
 chmod 0755 "$work/r2-mail-proof-rclone.cjs"
 unit_props=(
   --property=User=ktta --property=Type=oneshot --property=PrivateTmp=yes --property=NoNewPrivileges=yes
   --property=ProtectSystem=strict --property=ProtectHome=read-only
-  "--property=ReadWritePaths=$data" "--property=InaccessiblePaths=/var/data /etc/ktta.env"
+  "--property=ReadWritePaths=$data" "--property=InaccessiblePaths=/var/data /etc/ktta.env $live"
   "--setenv=HOME=$home" --property=UMask=0077 --property=TimeoutStartSec=110s
 )
 phase() {
@@ -79,18 +86,15 @@ wait_for_upload() {
 }
 first=$(wait_for_upload 1)
 printf '%s\n' "$first"
-check_version
 phase read1 no
 phase second yes
 
 second=$(wait_for_upload 2)
 printf '%s\n' "$second"
 systemctl stop "$unit.timer"
-check_version
 phase late yes
 phase recover no
 phase inspect yes
-check_version
 
 # systemctl の表示用時刻ではなく、退避処理が記録した時刻で実際の間隔を測る。
 /usr/bin/node - "$first" "$second" <<'NODE'

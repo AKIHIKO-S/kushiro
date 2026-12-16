@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { decode } = require("/opt/ktta/deploy/entry-mail-r2.js");
+const { decode } = require("./app/deploy/entry-mail-r2.js");
 
 const id = /^ktta-r2-mail-proof-(\d{6,20}-\d{1,3})\.[A-Za-z0-9]+$/.exec(path.basename(__dirname))?.[1];
 assert.ok(id, "試験ディレクトリからしか実行できません");

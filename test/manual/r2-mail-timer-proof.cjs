@@ -9,7 +9,8 @@ const { createRequire } = require("node:module");
 
 assert.match(path.basename(__dirname), /^ktta-r2-mail-proof-\d{6,20}-\d{1,3}\.[A-Za-z0-9]+$/);
 process.umask(0o077);
-const app = createRequire("/opt/ktta/package.json");
+const appDir = path.join(__dirname, "app");
+const app = createRequire(path.join(appDir, "package.json"));
 const { decode } = app("./deploy/entry-mail-r2");
 const { deliveryKey, deliveryFingerprint, journalPath, createJournal } = app("./lib/entry-mail-recovery");
 const data = path.join(__dirname, "data");
@@ -99,7 +100,7 @@ function recover() {
   assert.equal(fs.existsSync(journalPath(restored)), false);
   app("./lib/database-restore").prepareRestore(snapshot, restored);
   const before = digest(fs.readFileSync(restored));
-  const output = execFileSync("/usr/bin/node", ["/opt/ktta/deploy/entry-mail-r2.js", "recover"], {
+  const output = execFileSync("/usr/bin/node", [path.join(appDir, "deploy", "entry-mail-r2.js"), "recover"], {
     timeout: 60000, env: { PATH: process.env.PATH, HOME: process.env.HOME, DB_PATH: restored, OFFSITE_R2_REMOTE: logical + "db/", RCLONE_CMD: wrapper },
   }).toString().trim();
   const result = JSON.parse(output.slice(output.indexOf("{")));
