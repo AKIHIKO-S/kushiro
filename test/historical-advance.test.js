@@ -283,3 +283,19 @@ test("選手IDが足りない対戦は、まとめて登録の対象にも確認
   assert.equal(saved.results.length,1);
   assert.equal(matches().length,1);
 });
+
+test("相手を訂正して登録したあとに残った古い対戦は、件数に数えず理由を付けて残す",()=>{
+  const {t,event,players}=bracket("相手の訂正",{linked:[1,2,3,4],notes:["勝者枠1","勝者枠4","勝者枠1"]});
+  const run=()=>db.registerHistoricalDecided(t.id,{preview:true},"owner");
+  const count=()=>store.identityOverview().items.find(x=>x.id===t.id).events[0].registrable;
+  // 原本の読み直しで、準決勝は枠1対枠3、枠2対枠4だったと分かった場合。
+  for(const [winner,loser] of [[1,3],[4,2]]) {
+    const saved=store.addMatch(t.id,event,{winner_slot:winner,loser_slot:loser,round:"準決勝",kind:"played",evidence:"原本を再確認"},"owner");
+    assert.ok(!saved.error,saved.error);
+  }
+  const {results,held}=run();
+  assert.deepEqual(results.map(r=>[r.round,r.winner]),[["決勝",players[0].name]]);
+  assert.deepEqual(held.map(h=>h.reason),Array(2).fill("この回戦は、別の相手との試合で登録済みです"));
+  assert.equal(count(),1);
+  assert.ok(store.getLedger(t.id,event).candidates.filter(c=>c.round==="準決勝").every(c=>c.decided_winner_slot===null));
+});

@@ -822,7 +822,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     function group(tid,event) {
       if(!groups.has(tid))groups.set(tid,new Map());
       const events=groups.get(tid);
-      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),voided:new Set(),reached:new Map(),candidates:[],
+      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),voided:new Set(),reached:new Map(),played:new Set(),candidates:[],
         saved:0,blocked:0,ready:0,decided:0,registrable:0,people:0,missing:0,merged:0,paired:isDoubles({event})});
       return events.get(event);
     }
@@ -854,6 +854,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if(m.status==="completed")for(const side of sides) {
         const k=matchKey(m,side);
         g.reached.set(k,Math.max(g.reached.get(k) ?? -1,ROUNDS.get(m.round) ?? -1));
+        g.played.add(m.round+"\n"+k);
       }
     }
     for(const events of groups.values())for(const g of events.values())for(const s of g.slots.values()) {
@@ -867,7 +868,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if(!g.candidates.length)continue;
       const pair=c=>pairKey(c.round,g.slots.get(c.slot_a)?.key,g.slots.get(c.slot_b)?.key);
       const reached=new Map([...g.slots].flatMap(([slot,s])=>g.reached.has(s.key)?[[slot,g.reached.get(s.key)]]:[]));
-      const decide=advancementOf(g.candidates,{rank:round=>ROUNDS.get(round),reached,voided:c=>g.voided.has(pair(c))});
+      const decide=advancementOf(g.candidates,{rank:round=>ROUNDS.get(round),reached,voided:c=>g.voided.has(pair(c)),
+        played:(round,slot)=>g.played.has(round+"\n"+g.slots.get(slot)?.key)});
       for(const c of g.candidates) {
         const a=g.slots.get(c.slot_a),b=g.slots.get(c.slot_b);
         if(!a || !b || g.registered.has(pair(c)))continue;
@@ -961,6 +963,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const losses = new Map();
     const wins = new Map();
     const lastRound = new Map();
+    const played = new Set();
     const issues = [];
     for (const m of matches) {
       const loser = roster.get(matchKey(m, "loser"));
@@ -971,7 +974,9 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if (!winner) issues.push(`試合 ${m.id}: 勝者が出場枠台帳にありません`);
       else wins.set(winner.slot, (wins.get(winner.slot) || 0) + 1);
       for (const s of [winner,loser]) {
-        if (s) lastRound.set(s.slot, Math.max(lastRound.get(s.slot) ?? -1, roundRank(m)));
+        if (!s) continue;
+        lastRound.set(s.slot, Math.max(lastRound.get(s.slot) ?? -1, roundRank(m)));
+        played.add(m.round+":"+s.slot);
       }
     }
     const finals = matches.filter(m => m.round === "決勝");
@@ -1003,7 +1008,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const voided = new Set(allMatches.filter(m=>m.status==="void" && m.review_state==="void")
       .map(m=>pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser"))));
     const decide = advancementOf(rawCandidates,{rank:round=>ROUNDS.get(round),reached:lastRound,
-      voided:c=>voided.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b)))});
+      voided:c=>voided.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))),
+      played:(round,slot)=>played.has(round+":"+slot)});
     const candidates = rawCandidates.filter(c => !registered.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))))
       .map(c=>{
         const evidence=resultEvidence(c.source);
