@@ -57,6 +57,30 @@ test("失敗の集中は同一アカウントでも検知し、通知失敗を�
   assert.equal(fs.statSync(file).mode & 0o077, 0);
 });
 
+test("セキュリティ通知だけを止め、監査と宛先別の未送信を残す。再開後は未送信だけを送る", async t => {
+  let paused = true;
+  const deliveries = [];
+  const monitor = createSecurityMonitor(":memory:", async ({ recipient }) => {
+    deliveries.push(recipient);
+    paused = true;
+    return true;
+  }, Date.now, () => paused);
+  t.after(() => monitor.close());
+  monitor.record("critical");
+  await monitor.flush();
+  assert.deepEqual(deliveries, []);
+  assert.equal(monitor.report().events[0].kind, "critical");
+  assert.ok(monitor.report().alerts.every(a => a.sent === null));
+  paused = false;
+  await monitor.flush();
+  assert.deepEqual(deliveries, ["office"]);
+  assert.equal(monitor.report().alerts.find(a => a.recipient === "owner").sent, null);
+  paused = false;
+  await monitor.flush();
+  assert.deepEqual(deliveries, ["office", "owner"]);
+  assert.ok(monitor.report().alerts.every(a => a.sent !== null));
+});
+
 test("通知は本人と事務局に別送し、接続元・相互のアドレス・認証情報を含めない", async t => {
   Object.assign(process.env, { SMTP_USER: "sender@example.invalid", SMTP_PASS: "fixture-only", ADMIN_EMAIL: "office@example.invalid" });
   const send = t.mock.fn(async mail => ({ accepted: [mail.to.address], rejected: [] }));
