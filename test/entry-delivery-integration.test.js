@@ -2,14 +2,18 @@ const { test, before, beforeEach, after, mock } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
-process.env.DB_PATH = ":memory:";
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-entry-delivery-"));
+process.env.DB_PATH = path.join(tempDir, "isolated.sqlite");
 process.env.KTTA_APP_MODE = "entry";
 process.env.NODE_ENV = "test";
 process.env.ADMIN_KEY = "synthetic-delivery-integration";
 process.env.OWNER_KEY = "";
 process.env.TRUST_PROXY = "false";
-process.env.TURNSTILE_SECRET = "";
+process.env.TURNSTILE_SECRET = "synthetic-only";
 process.env.SMTP_USER = "";
 process.env.SMTP_PASS = "";
 process.env.PUBLIC_BASE_URL = "";
@@ -26,9 +30,13 @@ try { db = require("../db"); } finally { Database.prototype.prepare = prepare; }
 let clock = Date.now();
 mock.method(Date, "now", () => clock);
 const nativeFetch = global.fetch;
-let externalCalls = 0, smtpCalls = 0;
+let externalCalls = 0, smtpCalls = 0, verifications = 0;
 mock.method(global, "fetch", (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+  if (url.href === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+    verifications++;
+    return Response.json({ success: init.body.get("response") === "synthetic-valid" });
+  }
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
     externalCalls++;
     throw new Error("合成テストで外部通信は禁止");
@@ -70,6 +78,7 @@ after(async () => {
   assert.equal(smtpCalls, 0, "メール送信は0件");
   mock.restoreAll();
   raw.close();
+  fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
 function fixture() {
@@ -82,7 +91,7 @@ function application(n) {
   return { opId: crypto.randomUUID(), body: {
     team_name: "合成クラブ" + n, contact_name: "合成 担当" + n,
     contact_email: "synthetic-" + n + "@example.invalid", contact_tel: "000-0000-0000",
-    receipt_key: crypto.randomBytes(32).toString("hex"),
+    receipt_key: crypto.randomBytes(32).toString("hex"), cf_turnstile_token: "synthetic-valid",
     entries: [{ event, name: "合成 選手" + n, team: "合成クラブ" + n, fee: 1 }],
   } };
 }
@@ -106,11 +115,11 @@ function post(tid, application, review, headers = {}) {
     method: "POST", body: JSON.stringify(application.body), headers: { "X-Op-Id": application.opId, ...headers },
   });
 }
-function counts(tid) {
-  const count = table => raw.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tournament_id=?`).get(tid).n;
+function counts(tid, connection = raw) {
+  const count = table => connection.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tournament_id=?`).get(tid).n;
   return { submissions: count("entry_submissions"), entries: count("entrants"), receipts: count("entry_receipts"),
     sheets: count("sheet_backup_log"),
-    mail: raw.prepare(`SELECT COUNT(*) AS n FROM entry_mail_jobs m JOIN entry_submissions s
+    mail: connection.prepare(`SELECT COUNT(*) AS n FROM entry_mail_jobs m JOIN entry_submissions s
       ON s.id=m.submission_id WHERE s.tournament_id=?`).get(tid).n };
 }
 const backups = tid => raw.prepare("SELECT * FROM sheet_backup_log WHERE tournament_id=? ORDER BY id").all(tid);
@@ -145,9 +154,19 @@ function assertLimited(result, seconds) {
   assertCors(result);
 }
 
-test("同じ実IPから100申込・1,200出場枠を並行処理し、原本・受付番号・両配送待ちを全件保存する", { timeout: 20_000 }, async () => {
-  const t = fixture(), applications = Array.from({ length: 100 }, (_, n) => application(n));
-  db.updateEntrySettings(t.id, { entries_open: 1, event_config: [
+// フォームを先に開き、OSの新規接続待ち行列とは切り分けて全件同時に送信する。
+async function openForms(tid, size) {
+  for (let i = 0; i < size; i += 75) {
+    const forms = await Promise.all(Array.from({ length: Math.min(75, size - i) }, () => request("/entry/" + tid)));
+    assert.ok(forms.every(r => r.status === 200));
+    await immediate();
+  }
+}
+
+async function checkParallelEntries(size, deadline = "") {
+  if (deadline) clock = Date.parse(deadline + "T23:59:30+09:00");
+  const t = fixture(), applications = Array.from({ length: size }, (_, n) => application(n));
+  db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: deadline, event_config: [
     { name: event, type: "singles", fee: 700 }, { name: doublesEvent, type: "doubles", fee: 1000 },
   ] });
   for (const item of applications) {
@@ -158,12 +177,17 @@ test("同じ実IPから100申込・1,200出場枠を並行処理し、原本・�
         name1: first.name + "複甲" + i, name2: first.name + "複乙" + i, team1: first.team, team2: first.team })),
     ];
   }
-  const results = await Promise.all(applications.map(async item => {
-    for (let n = 0; n < 2; n++) {
+  await openForms(t.id, size);
+  const beforeVerification = verifications;
+  for (let n = 0; n < 2; n++) {
+    await Promise.all(applications.map(async item => {
       const review = await post(t.id, item, "duplicates");
       assert.equal(review.status, 200, JSON.stringify(review.data));
       assert.equal(review.data.review_ok, true);
-    }
+    }));
+    await immediate();
+  }
+  const results = await Promise.all(applications.map(async item => {
     const result = await post(t.id, item);
     assert.equal(result.status, 201, JSON.stringify(result.data));
     assertCors(result);
@@ -171,36 +195,52 @@ test("同じ実IPから100申込・1,200出場枠を並行処理し、原本・�
     assert.equal(result.data.total_amount, 9600);
     assert.equal(result.data.mail.queued, true);
     assert.ok(result.data.applicant_token);
-    for (let n = 0; n < 2; n++) {
+    return result.data;
+  }));
+  for (let n = 0; n < 2; n++) {
+    await immediate();
+    await Promise.all(applications.map(async (item, index) => {
       const receipt = await post(t.id, item, "receipt");
       assert.equal(receipt.status, 200);
       assert.equal(receipt.data.receipt_state, "accepted");
-      assert.equal(receipt.data.submission_id, result.data.submission_id);
-      assert.equal(receipt.data.applicant_token, result.data.applicant_token);
+      assert.equal(receipt.data.submission_id, results[index].submission_id);
+      assert.equal(receipt.data.applicant_token, results[index].applicant_token);
       assert.equal(receipt.data.created_entries.length, 12);
-    }
-    return result.data;
-  }));
-  assert.equal(new Set(results.map(r => r.submission_id)).size, 100);
-  assert.equal(new Set(results.map(r => r.applicant_token)).size, 100);
-  assert.deepEqual(counts(t.id), { submissions: 100, entries: 1200, receipts: 100, sheets: 100, mail: 200 });
-  assert.equal(raw.prepare("SELECT COUNT(*) n FROM entrants WHERE tournament_id=? AND event=? AND partner_name<>''").get(t.id, doublesEvent).n, 400);
+    }));
+  }
+  assert.equal(verifications - beforeVerification, size);
+  assert.equal(new Set(results.map(r => r.submission_id)).size, size);
+  assert.equal(new Set(results.map(r => r.applicant_token)).size, size);
+  const reader = new Database(process.env.DB_PATH, { readonly: true });
+  try {
+    assert.deepEqual(counts(t.id, reader), { submissions: size, entries: size * 12, receipts: size, sheets: size, mail: size * 2 });
+    const ids = reader.prepare("SELECT id FROM entry_submissions WHERE tournament_id=?").pluck().all(t.id);
+    assert.deepEqual(ids.sort(), results.map(r => r.submission_id).sort());
+  } finally {
+    reader.close();
+  }
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM entrants WHERE tournament_id=? AND event=? AND partner_name<>''").get(t.id, doublesEvent).n, size * 4);
   for (const row of raw.prepare(`SELECT s.id,COUNT(m.recipient) AS n,MIN(m.state) AS state,MAX(m.attempts) AS attempts
     FROM entry_submissions s JOIN entry_mail_jobs m ON m.submission_id=s.id WHERE s.tournament_id=? GROUP BY s.id`).all(t.id)) {
     assert.equal(row.n, 2); assert.equal(row.state, "pending"); assert.equal(row.attempts, 0);
   }
-  assert.equal(db.getEntryDesk(t.id).totals.entries, 1200);
-  for (let n = 0; n < 30 && db.getBackupState(t.id).ok < 100; n++) await deliver(t.id);
-  assert.equal(db.getBackupState(t.id).ok, 100);
+  assert.equal(db.getEntryDesk(t.id).totals.entries, size * 12);
+  for (let n = 0; n < size && db.getBackupState(t.id).ok < size; n++) await deliver(t.id);
+  assert.equal(db.getBackupState(t.id).ok, size);
   const calls = sheetCalls.filter(c => c.rows[0][3] === t.name);
-  assert.equal(calls.length, 100);
-  assert.equal(new Set(calls.map(c => c.deliveryId)).size, 100);
+  assert.equal(calls.length, size);
+  assert.equal(new Set(calls.map(c => c.deliveryId)).size, size);
   assert.deepEqual(calls.map(c => c.rows[0][2]).sort(), results.map(r => r.submission_id).sort());
   for (const job of backups(t.id)) {
     assert.equal(job.status, "ok"); assert.equal(job.attempts, 1);
     assert.deepEqual(calls.find(c => c.deliveryId === job.delivery_id).rows, JSON.parse(job.rows_json));
   }
-});
+}
+
+test("通常時の同一回線100申込・1200出場枠で確認2回、送信、照会2回と両配送予約を照合",
+  { timeout: 45_000 }, () => checkParallelEntries(100));
+test("締切30秒前の同一回線150申込・1800出場枠で確認2回、送信、照会2回と両配送予約を照合",
+  { timeout: 45_000 }, () => checkParallelEntries(150, "2099-04-29"));
 
 test("テンプレート60回・受付照合30回・事前確認30回の各上限は互いと送信を妨げない", { timeout: 15_000 }, async () => {
   const t = fixture(), item = application("separation");
@@ -357,31 +397,42 @@ test("シート429はretry_atまで再配送せず、期限後に同じdeliveryI
   assert.equal(calls.length, 2); assert.deepEqual(calls[0], calls[1]);
 });
 
-test("同一回線150件を締切30秒前に送り、120件だけ受理、残り30件は締切超過を案内する", { timeout: 20000 }, async () => {
+test("締切前の追加枠でも認証失敗は拒否し、保存・配送しない", async () => {
+  clock = Date.parse("2099-04-30T23:56:00+09:00");
+  const t = fixture();
+  db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: "2099-04-30" });
+  for (let n = 0; n < 121; n++) {
+    const item = application("unverified-" + n);
+    item.body.cf_turnstile_token = "synthetic-invalid";
+    const reply = await post(t.id, item);
+    assert.equal(reply.status, 403);
+    assert.equal(reply.data.captcha, true);
+  }
+  assert.deepEqual(counts(t.id), { submissions: 0, entries: 0, receipts: 0, sheets: 0, mail: 0 });
+});
+
+test("同一回線150件を締切30秒前に全件受理し、151件目は制限、締切後は既存の受付だけ照会できる", { timeout: 20_000 }, async () => {
   clock = Date.parse("2099-04-30T23:59:30+09:00");
   const t = fixture();
   db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: "2099-04-30" });
   const attempts = Array.from({ length: 150 }, (_, i) => application("cutoff-" + i));
+  await openForms(t.id, attempts.length);
   const result = await Promise.all(attempts.map(async item => ({ item, reply: await post(t.id, item) })));
-  const accepted = result.filter(({ reply }) => reply.status === 201);
-  const waiting = result.filter(({ reply }) => reply.status === 429);
-  assert.equal(accepted.length, 120);
-  assert.equal(waiting.length, 30);
-  for (const { reply } of waiting) {
-    assertLimited(reply, 60);
-    assert.equal(reply.data.retry_past_deadline, true);
-  }
+  assert.equal(result.filter(({ reply }) => reply.status === 201).length, 150);
+  assert.equal(new Set(result.map(({ reply }) => reply.data.applicant_token)).size, 150);
+  const extra = application("cutoff-extra");
+  const limited = await post(t.id, extra);
+  assertLimited(limited, 60);
+  assert.equal(limited.data.retry_past_deadline, true);
   clock += 60_000;
   const found = await Promise.all(result.map(({ item }) => post(t.id, item, "receipt")));
-  assert.equal(found.filter(r => r.data.receipt_state === "accepted" && r.data.applicant_token).length, 120);
-  assert.equal(found.filter(r => r.data.receipt_state === "not_found").length, 30);
+  assert.equal(found.filter(r => r.data.receipt_state === "accepted" && r.data.applicant_token).length, 150);
+  assert.equal((await post(t.id, extra, "receipt")).data.receipt_state, "not_found");
   for (let i = 0; i < result.length; i++) {
-    if (result[i].reply.status === 201) assert.equal(found[i].data.applicant_token, result[i].reply.data.applicant_token);
+    assert.equal(found[i].data.applicant_token, result[i].reply.data.applicant_token);
   }
-  const retries = await Promise.all(waiting.map(({ item }) => post(t.id, item)));
-  for (const r of retries) {
-    assert.equal(r.status, 400);
-    assert.match(r.data.error, /申込締切/);
-  }
-  assert.deepEqual(counts(t.id), { submissions: 120, entries: 120, receipts: 120, sheets: 120, mail: 240 });
+  const late = await post(t.id, extra);
+  assert.equal(late.status, 400);
+  assert.match(late.data.error, /申込締切/);
+  assert.deepEqual(counts(t.id), { submissions: 150, entries: 150, receipts: 150, sheets: 150, mail: 300 });
 });

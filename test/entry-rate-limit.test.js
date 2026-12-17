@@ -92,14 +92,61 @@ test("残り秒を切り上げて正確に返し、拒否では待ち時間を�
   assert.equal(f.call("submit", request()).passed, true);
 });
 
-test("締切前に制限が解除されない場合も、受付結果の照会は可能", () => {
+test("締切前の追加枠も送信150・確認300・照会300まで。上限到達時も照会は別枠", () => {
   const f = fixture(options => createEntryRateLimit({ ...options, deadlineAt: () => 130_000 }));
-  for (let n = 1; n <= 120; n++) assert.equal(f.call("submit", request(n)).passed, true);
-  const waiting = f.call("submit", request(121));
+  for (let n = 1; n <= 150; n++) {
+    for (let i = 0; i < 2; i++) assert.equal(f.call("review", request(n, "duplicates")).passed, true);
+    assert.equal(f.call("submit", request(n)).passed, true);
+  }
+  assert.equal(f.call("review", request(151, "duplicates")).status, 429);
+  const waiting = f.call("submit", request(151));
   assert.equal(waiting.status, 429);
   assert.equal(waiting.body.retry_after_seconds, 60);
   assert.equal(waiting.body.retry_past_deadline, true);
-  assert.equal(f.call("receipt", request(1, "receipt")).passed, true);
+  for (let n = 1; n <= 300; n++) assert.equal(f.call("receipt", request(n, "receipt")).passed, true);
+  assert.equal(f.call("receipt", request(301, "receipt")).status, 429);
+});
+
+test("追加枠はサーバーの締切前5分のみ。大会を切り替えても同じ回線の枠を共有する", () => {
+  for (const [remaining, submit, receipt] of [[300_001, 120, 240], [300_000, 150, 300], [1, 150, 300], [0, 120, 300], [-300_000, 120, 240]]) {
+    const f = fixture(options => createEntryRateLimit({ ...options, deadlineAt: () => 100_000 + remaining }));
+    for (const [kind, query, max] of [["submit", undefined, submit], ["review", "duplicates", submit * 2], ["receipt", "receipt", receipt]]) {
+      for (let n = 1; n <= max; n++) {
+        const req = request(n, query);
+        req.params.id = "event-" + n % 2;
+        assert.equal(f.call(kind, req).passed, true, kind + " 残り" + remaining);
+      }
+      assert.equal(f.call(kind, request(max + 1, query)).status, 429);
+    }
+  }
+});
+
+test("締切直前でも同じ操作の連打と確認情報のない送信には追加枠を与えない", () => {
+  const f = fixture(options => createEntryRateLimit({ ...options, deadlineAt: () => 130_000 }));
+  for (let n = 1; n <= 110; n++) assert.ok(f.call("submit", request(n)).passed);
+  for (let n = 0; n < 10; n++) assert.ok(f.call("submit", request(111)).passed);
+  assert.equal(f.call("submit", request(111)).status, 429);
+  const legacy = request(112);
+  delete legacy.body.receipt_key;
+  assert.equal(f.call("submit", legacy).status, 429);
+  const invalid = request(113);
+  invalid.body.receipt_key = "invalid";
+  assert.equal(f.call("submit", invalid).status, 429);
+  const noId = request(114);
+  noId.get = () => undefined;
+  assert.equal(f.call("submit", noId).status, 429);
+  assert.ok(f.call("submit", request(115)).passed);
+});
+
+test("追加枠が終了しても超過分が失効するまでの待ち秒数を返す", () => {
+  const f = fixture(options => createEntryRateLimit({ ...options, deadlineAt: () => 130_000 }));
+  for (let n = 1; n <= 30; n++) assert.ok(f.call("submit", request(n)).passed);
+  f.advance(10_000);
+  for (let n = 31; n <= 150; n++) assert.ok(f.call("submit", request(n)).passed);
+  f.advance(20_000);
+  assert.equal(f.call("submit", request(151)).body.retry_after_seconds, 40);
+  f.advance(40_000);
+  assert.ok(f.call("submit", request(151)).passed);
 });
 
 test("時間差のある連打でも最古の有効ヒットが消える秒を返す", () => {
