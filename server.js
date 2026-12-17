@@ -536,7 +536,7 @@ function sessionOf(req) {
   if (PASSKEY_REQUIRED && s && ["admin", "owner"].includes(s.principal_type)) {
     if (s.kind === "account") {
       if (s.auth_method === "enroll") s = { ...s, principal_type: "operator_setup" };
-      else if (s.auth_method !== "passkey") s = null;
+      else if (s.auth_method !== "passkey" && s.auth_method !== "email_otp") s = null;
     } else if (!s.scope?.emergency || emergencyGrant(req)?.id !== s.scope.emergency) {
       s = null;
     }
@@ -935,7 +935,8 @@ app.get("/api/auth/session", (req, res) => {
   // label: 画面右上に出す名前(アカウントは氏名、未登録ならメールアドレス。鍵は操作担当コード)
   const kind = s.kind === "account" ? "account" : "key";
   const label = kind === "account" ? String(s.name || s.email || "") : String(s.principal_id || "");
-  res.json({ authenticated: true, principal_type: s.principal_type, principal_id: s.principal_id, expires_at: s.expires_at, kind, label: label.slice(0, 120), ...flags });
+  res.json({ authenticated: true, principal_type: s.principal_type, principal_id: s.principal_id, expires_at: s.expires_at, kind, label: label.slice(0, 120), ...flags,
+    ...(s.auth_method === "email_otp" ? { passkey_prompt: s.passkey_prompt } : {}) });
 });
 app.delete("/api/auth/session", requireSession(["admin", "owner", "coach", "applicant", "player", "referee", "operator_setup"]), (req, res) => {
   const target = req.get("X-Applicant-Submission");
@@ -1036,7 +1037,7 @@ app.post("/api/auth/admin/password", requireSameOrigin, operatorLoginLimit, oper
     const sent = started.code ? await sendLoginCode(address, started.code) : false;
     if (started.code && !sent) security.sendFailed(started.challenge);
     res.json({ need_code: true, challenge: started.challenge, to: maskEmail(address), sent, limited: !!started.limited,
-      ...(PASSKEY_REQUIRED ? { enrollment: true, backup_only: !!started.backupOnly } : {}) });
+      ...(PASSKEY_REQUIRED ? { enrollment: !!started.backupOnly, backup_only: !!started.backupOnly, require_code: true } : {}) });
   } catch (error) { next(error); }
 });
 
@@ -1060,7 +1061,9 @@ function codeLogin(backup) {
         const [status, message] = CODE_ERRORS[result.error];
         return res.status(status).json({ error: message, restart: result.error !== "code_expired" });
       }
-      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, PASSKEY_REQUIRED ? "enroll" : "");
+      // 未登録の本人のみメール認証で通常業務に入れる。予備コードは再登録専用のまま。
+      const method = PASSKEY_REQUIRED ? (backup ? "enroll" : "email_otp") : "";
+      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, method);
       if (!done) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
       if (backup) db.logOwnerAction({ action: "運営アカウント:予備コードでログイン " + accountAuditCode(result.accountId) });
       else if (!PASSKEY_REQUIRED && remember === true) {
@@ -1133,6 +1136,9 @@ function requireAccount(req, res, next) {
 }
 function requireRecentLogin(req, res, next) {
   if (Date.now() - sessionOf(req).signed_in_at > RECENT_LOGIN_MS) {
+    if (sessionOf(req).auth_method === "email_otp") {
+      return res.status(403).json({ error: "安全のため、もう一度ログインしてからパスキーを登録してください。" });
+    }
     return res.status(403).json({ error: PASSKEY_REQUIRED ? "安全のため、パスキーで本人確認をやり直してください"
       : "安全のため、一度ログアウトして、ログインし直してから操作してください", relogin: true });
   }
@@ -1148,6 +1154,12 @@ function requirePasskeyEnrollment(req, res, next) {
 }
 app.get("/api/auth/admin/security", requireAccount, (req, res) => {
   res.json({ ...db.operatorAccounts.security.status(sessionOf(req).principal_id), passkey_available: !!passkeySite(req), passkey_required: PASSKEY_REQUIRED });
+});
+app.post("/api/auth/admin/passkey-reminder/defer", requireAccount, (req, res) => {
+  const s = sessionOf(req);
+  if (s.auth_method !== "email_otp") return res.status(403).json({ error: "パスキーの登録案内の対象ではありません" });
+  db.operatorAccounts.deferPasskeyReminder(s.principal_id);
+  res.json({ ok: true });
 });
 app.post("/api/auth/admin/passkeys/options", requirePasskeyEnrollment, requireRecentLogin, passkeyLimit, async (req, res, next) => {
   try {
@@ -1171,11 +1183,11 @@ app.post("/api/auth/admin/passkeys", requirePasskeyEnrollment, requireRecentLogi
       return res.status(400).json({ error: result.error === "duplicate" ? "この端末は、すでに登録されています" : "パスキーを登録できませんでした。もう一度お試しください" });
     }
     accountAction(req, "パスキーを登録");
-    if (s.principal_type === "operator_setup") {
+    if (s.principal_type === "operator_setup" || s.auth_method === "email_otp") {
       db.operatorAccounts.logout(token);
       clearSessionCookie(res);
     }
-    res.status(201).json({ ok: true });
+    res.status(201).json({ ok: true, ...(s.auth_method === "email_otp" ? { passkey_login_required: true } : {}) });
   } catch (error) { next(error); }
 });
 app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
@@ -1190,6 +1202,7 @@ app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
   res.json({ ok: true });
 });
 app.post("/api/auth/admin/backup-codes", requireAccount, requireRecentLogin, rateLimit({ windowMs: 60_000, max: 6 }), (req, res) => {
+  if (sessionOf(req).auth_method === "email_otp") return res.status(403).json({ error: "パスキーでログインしてから予備コードを作成してください" });
   const codes = db.operatorAccounts.security.regenerateBackupCodes(sessionOf(req).principal_id);
   accountAction(req, "予備コードを作成");
   res.json({ ok: true, codes });

@@ -67,18 +67,60 @@ test("ブラウザ: パスキー初回登録とオーナー権限付与の再確
     assert.ok(size.scroll <= size.width + 1, JSON.stringify(size));
     if (process.env.KTTA_AUTH_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.KTTA_AUTH_SCREENSHOTS, `20261216_運営ログイン_${width}.png`), animations: "disabled" });
   }
-  await page.getByText("初めて使う方・パスキーを使えない方").click();
-  await page.getByLabel("メールアドレス", { exact: true }).fill(email);
-  await page.getByLabel("パスワード", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "本人確認へ進む" }).click();
-  await page.getByLabel("認証コード", { exact: true }).waitFor();
-  assert.match(emailCode, /^\d{6}$/);
-  await page.getByLabel("認証コード", { exact: true }).fill(emailCode);
-  await page.getByRole("button", { name: "確認してパスキーを登録" }).click();
-  await page.getByRole("button", { name: "この端末にパスキーを登録" }).click();
+  const emailLogin = async (target = page) => {
+    if (target === page) await target.getByText("メールアドレスでログイン・パスキーの再登録").click();
+    await target.getByLabel("メールアドレス", { exact: true }).fill(email);
+    await target.getByLabel("パスワード", { exact: true }).fill(password);
+    await target.getByRole("button", { name: "本人確認へ進む" }).click();
+    await target.getByLabel("認証コード", { exact: true }).waitFor();
+    assert.match(emailCode, /^\d{6}$/);
+    assert.equal(await target.locator("#lsRemember").count(), 0);
+    await target.getByLabel("認証コード", { exact: true }).fill(emailCode);
+    await target.getByRole("button", { name: "確認してログイン" }).click();
+    await target.waitForFunction(() => document.documentElement.dataset.operatorRole === "general");
+  };
+  await emailLogin();
+  const skip = page.getByRole("button", { name: "今回は見送る" });
+  await skip.waitFor();
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    const size = await dialogSize();
+    assert.ok(size.scroll <= size.width + 1, JSON.stringify(size));
+    if (process.env.KTTA_AUTH_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.KTTA_AUTH_SCREENSHOTS, "20261217_任意登録_" + width + ".png"), animations: "disabled" });
+  }
+  await page.evaluate(() => {
+    navigator.credentials.create = async () => { throw new DOMException("中止", "NotAllowedError"); };
+  });
+  await page.getByRole("button", { name: "パスキーを登録する" }).click();
+  await page.getByText("登録を中止しました。今回は見送ることもできます。").waitFor();
+  const deferred = page.waitForResponse(r => r.url().endsWith("/passkey-reminder/defer"));
+  await skip.click();
+  assert.equal((await deferred).status(), 200);
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.equal((await page.request.get(origin + "/api/tournaments")).status(), 200);
+  await page.context().clearCookies();
+  now += 6 * 86_400_000;
+  await page.goto(origin + "/admin/");
+  await emailLogin();
+  assert.equal(await page.evaluate(() => A.authPolicy.passkey_prompt), false);
+  assert.equal(await skip.count(), 0);
+  await page.context().clearCookies();
+  now += 86_400_000;
+  const unsupported = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  unsupported.setDefaultTimeout(6500);
+  await unsupported.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await unsupported.addInitScript(() => { Object.defineProperty(window, "PublicKeyCredential", { value: undefined }); });
+  await unsupported.goto(origin + "/admin/");
+  await emailLogin(unsupported);
+  assert.equal(await unsupported.getByRole("dialog").count(), 0);
+  await unsupported.close();
+  await page.goto(origin + "/admin/");
+  await emailLogin();
+  await page.getByRole("button", { name: "パスキーを登録する" }).click();
   await page.getByText("登録しました。新しいパスキーでログインしてください。").waitFor();
   await page.getByRole("button", { name: "パスキーでログイン" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.operatorRole === "owner");
+  assert.equal(await skip.count(), 0);
   await page.evaluate(() => A.loadPage("#players"));
 
   now += 16 * 60_000;

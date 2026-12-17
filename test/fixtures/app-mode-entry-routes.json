@@ -129,6 +129,7 @@
  "POST /api/auth/admin/backup-codes",
  "POST /api/auth/admin/code",
  "POST /api/auth/admin/code/resend",
+ "POST /api/auth/admin/passkey-reminder/defer",
  "POST /api/auth/admin/passkey/options",
  "POST /api/auth/admin/passkey/verify",
  "POST /api/auth/admin/passkeys",

@@ -11,7 +11,7 @@ function setup(status, storage = new Map(), { supported = true, editing = false 
   const dialogs = [];
   const window = {
     PublicKeyCredential: supported ? function () {} : undefined,
-    navigator: { credentials: {} },
+    navigator: { credentials: { create() {}, get() {} } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     TT: {
       h: (tag, attrs, ...children) => ({ tag, attrs, children }),
@@ -56,4 +56,22 @@ test("入力を続けながら再ログインした場合もパスキー未登�
   assert.equal(app.dialogs.length, 0);
   await app.prompt(account, { afterReauth: true });
   assert.equal(app.dialogs.length, 1);
+});
+
+test("本番では未登録で案内対象の本人だけに任意の登録と見送りを提示する", async () => {
+  const status = { passkey_available: true, passkeys: [] };
+  const session = { ...account, passkey_required: true, principal_id: "first" };
+  const app = setup(status);
+  await app.prompt(session);
+  await app.prompt({ ...session, passkey_prompt: false });
+  assert.equal(app.dialogs.length, 0);
+  await app.prompt({ ...session, passkey_prompt: true });
+  await app.prompt({ ...session, passkey_prompt: true, principal_id: "second" });
+  assert.equal(app.dialogs.length, 2);
+  const text = JSON.stringify(app.dialogs[0].body);
+  assert.match(text, /登録は任意/);
+  assert.match(text, /今回は見送る/);
+  const unsupported = setup(status, new Map(), { supported: false });
+  await unsupported.prompt({ ...session, passkey_prompt: true });
+  assert.equal(unsupported.dialogs.length, 0);
 });

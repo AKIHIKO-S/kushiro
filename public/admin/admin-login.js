@@ -174,6 +174,7 @@ const A = {
      const session = await api.refreshSession();
      if (!api.adminKey) return false;
      A.sessionGuard.restore();
+     A.authPolicy = session;
      loginModal?.remove();
      document.querySelectorAll("[data-login-form]").forEach(el => el.closest(".modal-bg")?.remove());
      A.renderWho(session);
@@ -271,8 +272,8 @@ const A = {
  const enrollment = required && !inviteToken;
  modal = openModal(askName ? "運営アカウントの登録" : inviteToken ? "パスワードを設定" : "運営ログイン",
    h("div", { "data-login-form": "" },
-     enrollment ? passkey || h("p", { className: "text-sm", role: "status" }, "パスキーに対応するブラウザで開いてください。") : null,
-     enrollment ? h("details", { className: "ls-section" }, h("summary", {}, "初めて使う方・パスキーを使えない方"), form, feedback) : form,
+     enrollment ? passkey : null,
+     enrollment ? h("details", { className: "ls-section", open: !passkey || undefined }, h("summary", {}, "メールアドレスでログイン・パスキーの再登録"), form, feedback) : form,
      enrollment ? null : feedback, enrollment ? null : passkey,
      inviteToken ? null : h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },

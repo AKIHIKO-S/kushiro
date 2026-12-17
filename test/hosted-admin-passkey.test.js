@@ -46,7 +46,7 @@ async function makeAccount(email, owner = false) {
   return { id, email };
 }
 
-test("本番向け: 初回・予備コードは登録専用。個人パスキーで権限付与・復旧・復元の本人確認ができる", async t => {
+test("本番向け: 未登録ならメール認証で一般業務、予備コードは再登録専用。権限付与・復旧・復元はパスキーで本人確認", async t => {
   const request = await serve(t);
   const post = (url, body, who) => request(url, { method: "POST", body, cookie: who });
   const codes = new Map();
@@ -70,7 +70,7 @@ test("本番向け: 初回・予備コードは登録専用。個人パスキー
     const opt = await options("/passkeys/options", setup);
     const result = await post(auth + "/passkeys", { flow: opt.flow, response: device.create(opt.options) }, setup);
     assert.equal(result.status, 201, await result.clone().text());
-    assert.equal((await who(setup)).enrollment_required, undefined);
+    assert.equal((await who(setup)).authenticated, false);
     return deviceLogin(device);
   };
   const passwordStep = async (email, trusted) => (await post(auth + "/password", { email, password }, trusted)).json();
@@ -85,20 +85,30 @@ test("本番向け: 初回・予備コードは登録専用。個人パスキー
     const step = await passwordStep(account.email, trusted);
     assert.equal(step.need_code, true, "既存の記憶済み端末も認証を省略しない");
     assert.equal(step.sent, true);
+    assert.equal(step.enrollment, false);
+    assert.equal(step.require_code, true);
     const r = await post(auth + "/code", { challenge: step.challenge, code: codes.get(account.email), remember: true });
     assert.equal(r.status, 200, await r.clone().text());
     assert.equal(r.headers.getSetCookie().length, 1);
-    assert.deepEqual(await r.json(), { ok: true, enrollment_required: true });
+    assert.deepEqual(await r.json(), { ok: true, principal_type: "admin", principal_id: account.id });
     return header(r);
   };
   const setup = await enrollment(owner);
-  assert.equal((await who(setup)).enrollment_required, true);
-  assert.equal((await request("/api/tournaments", { cookie: setup })).status, 401);
+  assert.equal((await who(setup)).passkey_prompt, true);
+  assert.equal((await who(setup)).principal_type, "admin");
+  assert.equal((await request("/api/tournaments", { cookie: setup })).status, 200);
+  assert.equal((await request("/api/owner/operators", { cookie: setup })).status, 403);
   assert.equal((await post(role(general.id), { granted: true }, setup)).status, 403);
-  assert.equal((await post(auth + "/backup-codes", {}, setup)).status, 401);
+  assert.equal((await post(auth + "/backup-codes", {}, setup)).status, 403);
+  const otherBrowser = await enrollment(owner);
+  const pending = await passwordStep(owner.email);
+  const pendingCode = codes.get(owner.email);
 
   const ownerDevice = authenticator(origin);
   let ownerCookie = await enroll(setup, ownerDevice);
+  assert.equal((await who(otherBrowser)).authenticated, false);
+  assert.equal((await post(auth + "/code", { challenge: pending.challenge, code: pendingCode })).status, 403);
+  assert.equal(accounts.createSession(owner.id, null, "email_otp"), null);
   assert.equal((await who(ownerCookie)).principal_type, "owner");
   assert.equal((await request("/api/owner/operators", { cookie: ownerCookie })).status, 200);
   assert.equal((await post(role(general.id), { granted: true }, ownerCookie)).status, 409, "登録済みパスキーのない相手は昇格させない");
@@ -132,6 +142,8 @@ test("本番向け: 初回・予備コードは登録専用。個人パスキー
   assert.equal((await post(auth + "/code/resend", { challenge: fallback.challenge })).status, 403);
   const recovery = await post(auth + "/backup-code", { challenge: fallback.challenge, code: backup });
   assert.equal(recovery.status, 200);
+  assert.equal((await who(header(recovery))).enrollment_required, true);
+  assert.equal((await request("/api/tournaments", { cookie: header(recovery) })).status, 401);
   const again = await passwordStep(owner.email);
   assert.equal((await post(auth + "/backup-code", { challenge: again.challenge, code: backup })).status, 401);
   const renewed = await enroll(header(recovery), authenticator(origin));
@@ -140,6 +152,38 @@ test("本番向け: 初回・予備コードは登録専用。個人パスキー
   assert.equal(approved.status, 200);
   assert.equal((await who(generalCookie)).authenticated, false);
   assert.equal((await passwordStep(general.email)).sent, true, "再登録の許可後、メールで本人確認して再開できる");
+});
+
+test("案内の見送りは本人だけに7日間有効で、再ログイン時のメール認証は省略しない", async t => {
+  const request = await serve(t);
+  let now = Date.now(), code;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(mailer, "isEnabled", () => true);
+  t.mock.method(mailer, "sendOperatorLoginCode", async (_, value) => { code = value; });
+  const first = await makeAccount("defer@example.invalid");
+  const second = await makeAccount("other@example.invalid");
+  const login = async ({ email }, prompt) => {
+    const credentials = { method: "POST", body: { email, password } };
+    const step = await (await request(auth + "/password", credentials)).json();
+    assert.ok(step.need_code && step.sent);
+    const result = await request(auth + "/code", { method: "POST", body: { challenge: step.challenge, code } });
+    const session = header(result);
+    const me = await (await request(sessionPath, { cookie: session })).json();
+    assert.equal(me.passkey_prompt, prompt);
+    assert.equal(me.principal_type, "admin");
+    return session;
+  };
+  const defer = auth + "/passkey-reminder/defer";
+  const session = await login(first, true);
+  assert.equal((await request(defer, { method: "POST" })).status, 401);
+  assert.equal((await request(defer, { method: "POST", cookie: session, source: "https://other.example.invalid" })).status, 403);
+  assert.equal((await request(defer, { method: "POST", cookie: session, body: { id: second.id } })).status, 200);
+  await login(second, true);
+  now += 7 * 86_400_000 - 1;
+  const skipped = await login(first, false);
+  assert.equal((await request(auth + "/passkeys/options", { method: "POST", cookie: skipped, body: {} })).status, 200);
+  now++;
+  await login(first, true);
 });
 
 test("本番向け: 共通キーは指定した時間・回線だけ。閉じたら既存セッションも失効する", async t => {
