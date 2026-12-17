@@ -14,14 +14,32 @@ function setup(status, storage = new Map(), { supported = true, editing = false 
     navigator: { credentials: { create() {}, get() {} } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     TT: {
-      h: (tag, attrs, ...children) => ({ tag, attrs, children }),
+      h: (tag, attrs, ...children) => ({
+        tag, attrs, children, addEventListener() {},
+        replaceChildren(...nodes) { this.children = nodes.map(node => node === null ? String(node) : node); },
+      }),
       api: { get: async () => status },
       openModal: (title, body) => { dialogs.push({ title, body }); },
     },
   };
   vm.runInNewContext(source, { window, document: { querySelector: () => editing ? {} : null } });
-  return { prompt: window.LoginSecurity.prompt, dialogs };
+  return { prompt: window.LoginSecurity.prompt, openSettings: window.LoginSecurity.openSettings, dialogs };
 }
+
+test("ログインの設定には表示条件を満たす項目だけを描画する", async () => {
+  const key = { id: "fixture", name: "合成端末", created: "2026-12-17" };
+  for (const [passkeyRequired, passkeys, headings] of [
+    [true, [], ["パスキー"]],
+    [true, [key], ["パスキー", "予備コード"]],
+    [false, [], ["パスキー", "予備コード", "コードを聞かない端末"]],
+  ]) {
+    const app = setup({ passkey_required: passkeyRequired, passkey_available: true, passkeys });
+    await app.openSettings();
+    const sections = app.dialogs[0].body.children;
+    assert.ok(sections.every(section => section.tag === "section"), "非表示の項目はテキストノードにならない");
+    assert.deepEqual(Array.from(sections, section => section.children[0].children[0]), headings);
+  }
+});
 
 test("予備コードがあっても、パスキーが未登録ならログインごとに一度だけ案内する", async () => {
   const status = { passkey_available: true, passkeys: [], backup_codes_left: 3 };

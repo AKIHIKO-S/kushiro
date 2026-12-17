@@ -383,7 +383,7 @@
         finally { make.disabled = false; }
       });
 
-      body.replaceChildren(
+      const sections = [
         h("section", { className: "ls-section" },
           h("h3", {}, "パスキー"),
           rows.length ? h("ul", { className: "ls-keys" }, ...rows) : h("p", { className: "ls-text" }, "まだ登録していません。指紋・顔認証や画面ロックでログインできるようになります。"),
@@ -409,7 +409,8 @@
               await render();
             } catch { fail(deviceFeedback); }
           } }) : null,
-          deviceFeedback));
+          deviceFeedback)];
+      body.replaceChildren(...sections.filter(Boolean));
     }
     await render();
   }
