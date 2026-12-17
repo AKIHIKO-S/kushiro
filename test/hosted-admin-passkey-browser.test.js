@@ -143,6 +143,18 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
   assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
   await group.getByRole("button", { name: "閉じる", exact: true }).last().click();
 
+  now += 16 * 60_000;
+  await page.evaluate(() => { A.ownerMergeHistory(); });
+  const history = page.getByRole("dialog", { name: "選手マージ履歴" });
+  page.once("dialog", d => d.accept());
+  await history.getByRole("button", { name: "取り消す", exact: true }).click();
+  await page.getByRole("dialog", { name: "オーナーの本人確認" }).getByRole("button", { name: "パスキーで本人確認" }).click();
+  await history.getByText("取消済", { exact: true }).waitFor();
+  assert.equal(db.getPlayer(entryA.id).id, entryA.id);
+  assert.equal(db.getPlayer(entryB.id).id, entryB.id);
+  assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
+  await history.getByRole("button", { name: "閉じる", exact: true }).click();
+
   const rename = db.createPlayer({ name: "合成 所属選手", team: "架空中学" });
   t.mock.method(db, "createSnapshot", async () => ({ name: "synthetic.db" }));
   now += 16 * 60_000;
@@ -186,5 +198,23 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
   await page.getByRole("button", { name: "中止する", exact: true }).click();
   await proof.waitFor({ state: "detached" });
   assert.equal(accounts.isOwner(staffId), true);
+
+  delete process.env.KTTA_APP_MODE;
+  try {
+    await page.goto(origin + "/admin/?fixture=mode-switch#desk");
+    const modes = page.locator(".admin-mode:visible").first();
+    const full = modes.getByRole("button", { name: /大会運営/ });
+    const entry = modes.getByRole("button", { name: /申込集計/ });
+    await full.waitFor();
+    now += 16 * 60_000;
+    page.once("dialog", d => d.accept());
+    await full.click();
+    await page.getByRole("dialog", { name: "オーナーの本人確認" }).getByRole("button", { name: "パスキーで本人確認" }).click();
+    await modes.locator('button[aria-pressed="true"]').filter({ hasText: "大会運営" }).waitFor();
+    page.once("dialog", d => d.accept());
+    await entry.click();
+    await page.waitForFunction(() => document.documentElement.dataset.appMode === "entry" && document.documentElement.dataset.operatorRole === "owner");
+    assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
+  } finally { process.env.KTTA_APP_MODE = "entry"; }
   assert.deepEqual(exceptions, []);
 });

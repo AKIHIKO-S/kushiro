@@ -799,8 +799,8 @@ function requireForcedChange(req, res, next) {
 function requireBulkChange(req, res, next) {
   return req.body?.dry_run === true ? next() : requireCriticalOwner(req, res, next);
 }
-// 台帳の整備に限り本人のパスキーで承認する。削除・復元などは従来の認可を維持する。
-function approvePlayerMaintenance(req, res, next, preview) {
+// 明示した操作だけを本人のパスキーで承認する。削除・復元などは従来の認可を維持する。
+function approveOwnerPasskey(req, res, next, preview) {
   if (!PASSKEY_REQUIRED) return preview ? next() : requireCriticalOwner(req, res, next);
   const s = sessionOf(req);
   if (s?.principal_type !== "owner" || s.kind !== "account" || s.auth_method !== "passkey") {
@@ -810,11 +810,11 @@ function approvePlayerMaintenance(req, res, next, preview) {
   if (!confirmRecentOwnerPasskey(req, res, s)) return;
   return recordCriticalApproval(req, res, next);
 }
-function requirePlayerMaintenance(req, res, next) {
-  return approvePlayerMaintenance(req, res, next, false);
+function requireRecentOwnerPasskey(req, res, next) {
+  return approveOwnerPasskey(req, res, next, false);
 }
 function requirePlayerMaintenanceWithPreview(req, res, next) {
-  return approvePlayerMaintenance(req, res, next, req.body?.dry_run === true);
+  return approveOwnerPasskey(req, res, next, req.body?.dry_run === true);
 }
 function requireUploadChange(req, res, next) {
   if (req.body?.dry_run === "1" || req.body?.dry_run === "true") return next();
@@ -2564,7 +2564,7 @@ app.post("/api/players/branches-by-team", requireLedgerOwner, requirePlayerMaint
 app.post("/api/players/entry-furigana/preview", requireLedgerOwner, (req, res) => {
   res.json(db.previewEntryFurigana());
 });
-app.post("/api/players/entry-furigana/apply", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
+app.post("/api/players/entry-furigana/apply", requireLedgerOwner, requireRecentOwnerPasskey, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryFurigana((req.body || {}).changes);
   auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
   res.json(withBackup(req, r));
@@ -2575,7 +2575,7 @@ app.post("/api/participation/preview", requireAdmin, (req, res) => {
   const r = db.participation.preview(req.body || {});
   res.status(r.error ? 400 : 200).json(r);
 });
-app.post("/api/participation/apply", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/apply", requireLedgerOwner, requireRecentOwnerPasskey, backupBeforeBulk, (req, res) => {
   const r = db.participation.apply(req.body || {});
   if (r.error) return res.status(400).json(r);
   auditOwner(req, "participation_import " + r.tournaments.length + "大会 " + r.inserted + "件", "");
@@ -2603,7 +2603,7 @@ app.post("/api/players/infer-furigana", requireLedgerOwner, requirePlayerMainten
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));
 });
 // 推測補完のうち人が選んだ行だけを確定書き込み(field=branch|furigana, changes=[{id,to}])。
-app.post("/api/players/apply-fill", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
+app.post("/api/players/apply-fill", requireLedgerOwner, requireRecentOwnerPasskey, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyInferredFill(b.field, b.changes);
   if (r.error) return res.status(400).json(r);
@@ -2676,7 +2676,7 @@ app.post("/api/players/:id/merge", requireOwner, requirePlayerMaintenanceWithPre
 app.get("/api/player-merges", requireOwner, (req, res) => {
   res.json({ merges: db.listPlayerMerges(req.query.limit) });
 });
-app.post("/api/player-merges/:id/undo", requireOwner, requireCriticalOwner, (req, res) => {
+app.post("/api/player-merges/:id/undo", requireOwner, requireRecentOwnerPasskey, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
   const r = db.unmergePlayers(req.params.id, { operator });
@@ -5385,8 +5385,8 @@ app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireCriticalOw
 // ─── オーナー (上級管理者) 専用ルート ───────────────────────────
 // 鍵検証だけを行う(UIのロック解除に使用)。成功で操作可能を示す。
 app.get("/api/owner/verify", requireArchiveOwner, (req, res) => res.json({ ok: true }));
-// 運営アプリのモード切替。オーナー権限のアカウント(またはオーナーキー)だけができる。一般の運営アカウントは不可(2026-11-23 オーナー決定)。データは消えない。
-app.put("/api/app-mode", requireOwner, requireCriticalOwner, (req, res) => {
+// モード切替はオーナー限定。本番はパスキーで認証し、既存のデータには触れない。
+app.put("/api/app-mode", requireOwner, requireRecentOwnerPasskey, (req, res) => {
   const mode = String((req.body && req.body.mode) || "");
   if (!appMode.MODES.includes(mode)) return res.status(400).json({ error: "mode は full / entry のどちらかです" });
   if (appMode.MODES.includes(process.env.KTTA_APP_MODE)) {

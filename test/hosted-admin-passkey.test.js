@@ -167,12 +167,42 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   assert.ok(merge_id);
   assert.equal(db.getPlayer(newPlayer.id).id, oldPlayer.id);
   assert.equal(db.getPlayer(oldPlayer.id).identity_history[0].old_name, oldPlayer.name);
-  const undo = await post("/api/player-merges/" + merge_id + "/undo", {}, ownerCookie);
-  assert.equal(undo.status, 403);
-  assert.equal(undo.headers.get("x-ktta-confirm"), "owner", "取り消しの制限は維持する");
+  const undo = "/api/player-merges/" + merge_id + "/undo";
+  const mode = "/api/app-mode";
+  const switchMode = (value, who, extra = {}) => request(mode, { method: "PUT", body: { mode: value }, cookie: who, ...extra });
+  assert.equal((await confirm(undo, {}, generalCookie)).status, 403);
+  assert.equal((await switchMode("full", generalCookie)).status, 403);
+  assert.equal((await switchMode("full", null, { headers: { "X-KTTA-Owner-Confirm": "fixture-owner" } })).status, 403);
+  clock += 16 * 60_000;
+  for (const denied of [await confirm(undo, {}, ownerCookie), await switchMode("full", ownerCookie)]) {
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get("x-ktta-confirm"), "passkey");
+  }
+  assert.equal(db.getPlayer(newPlayer.id).id, oldPlayer.id, "本人確認の前は統合状態を維持する");
+  ownerCookie = await deviceLogin(ownerDevice, ownerCookie, true);
+  assert.equal((await post(undo, {}, ownerCookie)).status, 200);
+  assert.equal(db.getPlayer(newPlayer.id).id, newPlayer.id);
+  assert.equal(db.getPlayer(oldPlayer.id).name, oldPlayer.name);
+  assert.equal((await switchMode("full", ownerCookie)).status, 409, "サーバーの固定モードは維持する");
+  delete process.env.KTTA_APP_MODE;
+  try {
+    assert.equal((await switchMode("full", ownerCookie, { source: "https://untrusted.example.invalid" })).status, 403);
+    for (const nextMode of ["full", "entry"]) {
+      const changed = await switchMode(nextMode, ownerCookie);
+      assert.equal(changed.status, 200, await changed.clone().text());
+      assert.deepEqual(await (await request(mode)).json(), { mode: nextMode, locked: false });
+    }
+    assert.equal(db.getPlayer(newPlayer.id).id, newPlayer.id, "モード切替で台帳は変更しない");
+  } finally { process.env.KTTA_APP_MODE = "entry"; }
+  for (const path of ["/api/owner/players/delete-all", "/api/admin/snapshots/restore", "/api/owner/restore-upload"]) {
+    const guarded = await post(path, {}, ownerCookie);
+    assert.equal(guarded.status, 403, path);
+    assert.equal(guarded.headers.get("x-ktta-confirm"), "owner", path);
+  }
   const audit = await (await request("/api/owner/audit", { cookie: ownerCookie })).json();
   for (const kind of ["approved", "critical"]) {
-    assert.ok(audit.security.events.some(e => e.kind === kind && e.route === "/api/players/:id/merge"));
+    for (const path of ["/api/players/:id/merge", "/api/player-merges/:id/undo", mode])
+      assert.ok(audit.security.events.some(e => e.kind === kind && e.route === path), path);
   }
 
   assert.equal((await post(auth + "/backup-codes", {}, ownerCookie)).status, 403);
