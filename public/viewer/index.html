@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="/shared/common.css">
 <link rel="stylesheet" href="/shared/site-tokens.css">
 <link rel="stylesheet" href="/shared/player-record.css">
-<link rel="preload" href="/shared/common.js" as="script"><!-- 末尾<script>の発見を前倒し(高RTT会場のクリティカルパス短縮)。?v=は版注入で自動付与 -->
+<link rel="preload" href="/shared/common.js?v=20261218-v2" as="script"><!-- 末尾<script>の発見を前倒し(高RTT会場のクリティカルパス短縮)。?v=は版注入で自動付与 -->
 <style>
  /* viewer 専用の追加スタイル */
  .hero {
@@ -1476,7 +1476,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
   .pdb-initial-grid.alpha { grid-template-columns:repeat(6,minmax(0,1fr)); }
 }
 </style>
-<link rel="stylesheet" href="/shared/court-board.css">
+<link rel="stylesheet" href="/shared/court-board.css?v=20261218-v2">
 </head>
 <body class="menu-lite">
 
@@ -1641,8 +1641,8 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>メニュー</span></button>
 </nav>
 
-<script src="/shared/common.js"></script>
-<script src="/shared/court-board.js"></script>
+<script src="/shared/common.js?v=20261218-v2"></script>
+<script src="/shared/court-board.js?v=20261218-v2"></script>
 <script src="/shared/bracket-layout.js"></script>
 <script>
 const { h, esc, api, toast, ratingBadge, fmtDate, fmtDateShort, createPoller, clear } = TT;
@@ -4018,6 +4018,8 @@ const L = {
 
  select(id) {
  L.tournamentId = id;
+ L._request = null;
+ L.state = null;
  L._ver = null;
  L._tickFails = 0;
  if (L.poller) clearInterval(L.poller);
@@ -4031,12 +4033,16 @@ const L = {
  },
 
  async tick() {
- if (!L.tournamentId) return;
+ if (!L.tournamentId || L._request) return;
+ if (!L.state || L._fetchFailed) return L.fetch();
  // SSE が生きている間 (直近メッセージ < 7秒) はポーリングを省略 (SSE が変化を即push)。
  if (L._sseLastMsg && (Date.now() - L._sseLastMsg) < 7000) { L._updateConnBadge(); return; }
  try {
- const r = await api.get("/api/public/tournaments/" + L.tournamentId + "/ops-version");
- if (r && r.v !== undefined && r.v !== L._ver) { L._ver = r.v; L.fetch(); }
+ const id = L.tournamentId;
+ const r = await api.get("/api/public/tournaments/" + id + "/ops-version");
+ if (id !== L.tournamentId || L._request) return;
+ if (r?.v === undefined) throw new Error("大会の更新を確認できません");
+ if (r.v !== L._ver) L.fetch();
  L._tickFails = 0;
  } catch (e) { L._tickFails++; }
  L._updateConnBadge();
@@ -4044,12 +4050,21 @@ const L = {
 
  async fetch() {
  if (!L.tournamentId) return;
+ const id = L.tournamentId, request = L._request = Symbol();
  try {
- const r = await api.get("/api/public/tournaments/" + L.tournamentId + "/live");
- if (r.error) return;
+ const r = await api.get("/api/public/tournaments/" + encodeURIComponent(id) + "/live");
+ if (L._request !== request || id !== L.tournamentId) return;
+ if (r.error || r.tournament?.id !== id) throw new Error("進行状況を取得できません");
  L.state = r;
+ L._ver = r.revision;
+ L._tickFails = 0;
+ L._fetchFailed = false;
  L.render();
- } catch (e) { console.error(e); }
+ } catch (e) {
+   if (L._request === request) { L._tickFails++; L._fetchFailed = true; }
+ } finally {
+   if (L._request === request) { L._request = null; L._updateConnBadge(); }
+ }
  },
 
  // ── SSE リアルタイム push (#264 パターンを観戦ビューへ移植) ──
@@ -4063,12 +4078,13 @@ const L = {
  const es = new EventSource("/api/public/tournaments/" + encodeURIComponent(L.tournamentId) + "/ops-stream");
  L._es = es;
  es.onmessage = (e) => {
+ if (L._es !== es) return;
  L._sseLastMsg = Date.now();   // hello/ping/ops いずれでも健全性を更新
  L._tickFails = 0;
  let d = null; try { d = JSON.parse(e.data || "{}"); } catch (_) {}
  // 変化 → 即時 /live 取得。観戦タブを離れている間は隠れた再描画を避け、
  // 復帰時に init() が再取得する (接続は維持し変化検知だけ継続)。
- if (d && d.type === "ops" && V.activeTab === "live") L.fetch();
+ if (d && (d.type === "ops" || (d.type === "hello" && !L._request)) && V.activeTab === "live") L.fetch();
  L._updateConnBadge();
  };
  es.onerror = () => { L._updateConnBadge(); /* 自動再接続。復帰までは tick(ポーリング)が代替 */ };
@@ -4087,7 +4103,8 @@ const L = {
  el.hidden = false;
  const sseAlive = L._sseLastMsg && (Date.now() - L._sseLastMsg) < 7000;
  let cls, label;
- if (sseAlive) { cls = "is-live"; label = "ライブ更新中"; }
+ if (L._fetchFailed) { cls = "is-down"; label = "再接続中…"; }
+ else if (sseAlive) { cls = "is-live"; label = "ライブ更新中"; }
  else if (L._tickFails >= 2) { cls = "is-down"; label = "再接続中…"; }
  else { cls = "is-poll"; label = "自動更新中"; }
  el.className = "conn-badge " + cls;

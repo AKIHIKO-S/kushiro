@@ -1,0 +1,249 @@
+// 組合せの取り込みAPI: 書き込む前に、申込との結びつきを一覧で返すこと。サーバーを待ち受けさせず、リクエストを直接アプリへ渡す。
+//   ・dry_run は何も書き込まない / 確かめることが残っていれば、本番の取り込みも何も書き込まずに一覧を返す(force でも飛ばせない)
+//   ・一覧で選んだ対応で取り込める / 一覧を見たあとに申込か表が変わっていたら、止めて新しい一覧を返す
+// 氏名・団体はすべて架空。
+// 実行: node --test test/import-entry-review-http.test.js
+const { test, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const { IncomingMessage, ServerResponse } = require("http");
+const { Socket } = require("net");
+const fixture = fs.mkdtempSync(path.join(__dirname, ".imprv-"));
+process.env.DB_PATH = path.join(fixture, "fixture.db");
+process.env.SNAPSHOT_DIR = path.join(fixture, "snapshots");
+process.env.KTTA_APP_MODE = "full";
+process.env.ADMIN_KEY = "fixture-import-review";
+process.env.OWNER_KEY = "fixture-import-review-owner";
+const db = require("../db");
+const { app } = require("../server");
+after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+
+const send = (url, body, headers) => new Promise((resolve) => {
+  const text = JSON.stringify(body);
+  const sock = new Socket(); Object.defineProperty(sock, "remoteAddress", { value: "127.0.0.1" });
+  const req = new IncomingMessage(sock); req.method = "POST"; req.url = url;
+  req.headers = { host: "localhost", origin: "http://localhost", "content-type": "application/json", "content-length": String(Buffer.byteLength(text)), ...headers };
+  const res = new ServerResponse(req); res.assignSocket(sock); const ch = [];
+  res.write = (c) => { ch.push(Buffer.from(c)); return true; };
+  res.end = (c) => { if (c) ch.push(Buffer.from(c)); const raw = Buffer.concat(ch).toString("utf8"); resolve({ status: res.statusCode, raw, json: JSON.parse(raw || "null") }); };
+  app(req, res); req.push(text); req.push(null);
+});
+const post = (tid, body) => send(`/api/tournaments/${tid}/bracket/import`, body, { "x-admin-key": process.env.ADMIN_KEY });
+
+const MS = "男子シングルス", WS = "女子シングルス", MD = "男子ダブルス";
+let seq = 0;
+function open() {
+  const t = db.createTournament({ name: "架空大会" + (++seq), date: "2099-03-07" });
+  db.updateEntrySettings(t.id, { entries_open: 1, entry_deadline: "", event_config: [
+    { name: MS, type: "singles", fee: 700 }, { name: WS, type: "singles", fee: 700 }, { name: MD, type: "doubles", fee: 1400 }] });
+  return t.id;
+}
+function apply(tid, org, entries) {
+  const r = db.createTeamEntry(tid, { team_name: org, contact_name: "連絡 担当", contact_email: "himitsu" + (++seq) + "@example.com", contact_tel: "000-1111-2222", entries },
+    "op-rv-" + (++seq), { enforce: true, confirm_player_links: true });
+  assert.ok(r.ok, r.error);
+  return r;
+}
+const single = (name, team = "架空クラブ", event = MS) => ({ event, type: "singles", name, team, furigana: "てすと" });
+const list = (event, players, extra) => ({ format: "tabletennis-seed-list-v1", event, placement: "as_drawn", players: players.map(([name, team = "架空クラブ"], i) => ({ seed: i + 1, name, team })), ...(extra || {}) });
+const state = (tid) => JSON.stringify([db.getEntrants(tid), [MS, WS, MD].map(ev => (db.exportBracket(tid, ev) || {}).matches)]);   // 表のない種目は null
+const inBracket = (tid, event = MS) => new Set(db.exportBracket(tid, event).matches.filter(m => m.bracket_round === 1).flatMap(m => [m.player1_entrant_id, m.player2_entrant_id]).filter(Boolean));
+const idOf = (tid, name, event = MS) => db.getEntrants(tid, event).find(e => e.name === name && e.submission_id).id;
+
+const NAMES = ["架空 一郎", "架空 二郎", "架空 三郎", "架空 四郎", "見本 五郎"];
+function five() { const tid = open(); return { tid, sub: apply(tid, "架空クラブ", NAMES.map(n => single(n))) }; }
+// 表: 一郎は所属違い、二郎は申込どおり、三郎は1文字違い、見知らぬ人が1人、四郎と五郎は表にいない
+const TABLE = [["架空 一郎", "別のクラブ"], ["架空 二郎"], ["架空 三朗"], ["例示 花子", "遠方クラブ"]];
+
+test("dry_run: 何も書き込まずに、決められない人・申込のない人・表にいない申込者を分けて返す。連絡先は返さない", async () => {
+  const { tid } = five();
+  const before = state(tid);
+  const r = await post(tid, { ...list(MS, TABLE), dry_run: true });
+  assert.equal(r.status, 200);
+  assert.equal(state(tid), before, "書き込まない");
+  const ev = r.json.events[0];
+  assert.equal(r.json.needs_review, true);
+  assert.deepEqual([ev.event, ev.kind, ev.total, ev.applicants], [MS, "single", 4, 5]);
+  assert.deepEqual(ev.linked.map(x => [x.u, x.label, x.entry.label]), [[1, "架空 二郎", "架空 二郎"]]);
+  assert.deepEqual(ev.open.map(o => [o.label, o.team, o.why, o.candidates.map(c => c.label)]), [
+    ["架空 一郎", "別のクラブ", "所属が違います", ["架空 一郎"]],
+    ["架空 三朗", "架空クラブ", "氏名が1文字違います", ["架空 三郎"]],
+    ["例示 花子", "遠方クラブ", "", []]]);
+  assert.deepEqual(ev.not_in_table.map(x => [x.label, x.org]), ["架空 一郎", "架空 三郎", "架空 四郎", "見本 五郎"].map(n => [n, "架空クラブ"]));
+  assert.ok(!/himitsu|000-1111-2222|連絡 担当/.test(r.raw), "申込者の連絡先は含めない");
+});
+
+test("dry_run: 番号の書き間違い・承認待ち・選手DBとの照合がまだの人を、印を付けて返す", async () => {
+  const { tid } = five();
+  const p = db.getPlayer(db.createPlayer({ name: "例示 別人", team: "遠方クラブ", gender: "male", furigana: "れいじ べつじん" }).id);
+  const q = db.getPlayer(db.createPlayer({ name: "見本 五郎", team: "架空クラブ", gender: "male", furigana: "てすと" }).id);
+  db.updateEntrant(idOf(tid, "架空 二郎"), { status: "pending" });
+  assert.ok(!db.resolveEntrantPlayerMatch(idOf(tid, "架空 三郎"), "p1", "create", {}).error);
+  const unused = ["999998", "999997", "999996"].find(no => !db.getPlayers().some(x => x.player_no === no));
+  const body = list(MS, NAMES.map(n => [n]));
+  Object.assign(body.players[0], { player_no: unused });
+  Object.assign(body.players[1], { player_no: p.player_no });
+  Object.assign(body.players[4], { player_no: q.player_no });
+  const ev = (await post(tid, { ...body, dry_run: true })).json.events[0];
+  assert.deepEqual(ev.linked.map(x => [x.label, x.notes, x.entry.status, x.entry.unset]), [
+    ["架空 一郎", [`選手番号 ${unused} は選手DBにありません`], "confirmed", true],
+    ["架空 二郎", [`選手番号 ${p.player_no} は、選手DBでは別の氏名です`], "pending", true],
+    ["架空 三郎", [], "confirmed", false],
+    ["架空 四郎", [], "confirmed", true],
+    ["見本 五郎", [], "confirmed", false]]);   // 照合はまだでも、組合せの番号で選手につながる
+});
+
+test("確かめていない取り込みは、force を付けても何も書き込まずに一覧を返す", async () => {
+  const { tid } = five();
+  const before = state(tid);
+  for (const extra of [{}, { force: true }, { entry_review: [{ event: MS, key: "ちがう鍵" }] }, { entry_review: "x" }]) {
+    const r = await post(tid, { ...list(MS, TABLE), ...extra });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.needs_entry_review, true);
+    assert.match(r.json.error, /確かめて/);
+    assert.equal(r.json.review.events[0].open.length, 3);
+    assert.equal(state(tid), before);
+  }
+});
+
+test("一覧で選んだ対応で取り込める。選ばなかった人は申込のない出場者になり、申込は全員残る", async () => {
+  const { tid, sub } = five();
+  const ev = (await post(tid, { ...list(MS, TABLE), dry_run: true })).json.events[0];
+  const links = { [ev.open[0].u]: ev.open[0].candidates[0].entrant_id, [ev.open[1].u]: ev.open[1].candidates[0].entrant_id };
+  const r = await post(tid, { ...list(MS, TABLE), entry_review: [{ event: MS, key: ev.key, links }] });
+  assert.equal(r.status, 200, r.raw);
+  assert.deepEqual(r.json.entry_counts, { applicants: 5, linked: 3, not_in_table: 2, no_entry: 1 });
+  const placed = inBracket(tid);
+  for (const n of ["架空 一郎", "架空 二郎", "架空 三郎"]) assert.ok(placed.has(idOf(tid, n)), n);
+  for (const n of ["架空 四郎", "見本 五郎"]) assert.ok(!placed.has(idOf(tid, n)), n);
+  const names = db.exportBracket(tid, MS).matches[0];
+  assert.deepEqual([names.player1_name, names.player1_team], ["架空 一郎", "架空クラブ"], "表には申込の氏名と所属で載る");
+  const view = db.getSubmissionByToken(sub.applicant_token);
+  assert.equal(view.entries.length, 5);
+  assert.equal(view.entries.reduce((s, e) => s + e.fee, 0), 3500);
+});
+
+test("一覧を見たあとに申込が変わったら、止めて新しい一覧を返す", async () => {
+  const { tid } = five();
+  const ev = (await post(tid, { ...list(MS, TABLE), dry_run: true })).json.events[0];
+  apply(tid, "見本クラブ", [single("例示 花子", "遠方クラブ")]);
+  const before = state(tid);
+  const r = await post(tid, { ...list(MS, TABLE), entry_review: [{ event: MS, key: ev.key }] });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /変わりました/);
+  assert.equal(state(tid), before);
+  const next = r.json.review.events[0];
+  assert.equal(next.linked.length, 2, "新しい申込が結びついた一覧になる");
+  assert.notEqual(next.key, ev.key);
+  assert.equal((await post(tid, { ...list(MS, TABLE), entry_review: [{ event: MS, key: next.key }] })).status, 200);
+});
+
+test("使えない対応(同じ申込を2人に・取り消した申込・すでに決まっている人・知らないID)は取り込まない", async () => {
+  const { tid } = five();
+  db.updateEntrant(idOf(tid, "見本 五郎"), { status: "cancelled" });
+  const before = state(tid);
+  const ev = (await post(tid, { ...list(MS, TABLE), dry_run: true })).json.events[0];
+  const four = idOf(tid, "架空 四郎");
+  for (const links of [{ 0: four, 2: four }, { 0: idOf(tid, "見本 五郎") }, { 1: four }, { 0: idOf(tid, "架空 二郎") }, { 0: "知らないID" }, { 9: four }]) {
+    const r = await post(tid, { ...list(MS, TABLE), entry_review: [{ event: MS, key: ev.key, links }] });
+    assert.equal(r.status, 400, JSON.stringify(links));
+    assert.match(r.json.error, /選んだ申込が使えません/);
+    assert.equal(r.json.review.events[0].key, ev.key, "選び直せるように、一覧も返す");
+    assert.equal(state(tid), before);
+  }
+});
+
+test("ダブルス: 相方のいない申込(ペア希望)は選べない。選ぼうとしても取り込まない", async () => {
+  const tid = open();
+  apply(tid, "架空クラブ", [{ event: MD, type: "doubles", name1: "架空 一郎", team1: "架空クラブ", name2: "", team2: "", furigana1: "てすと", furigana2: "" },
+    { event: MD, type: "doubles", name1: "架空 三郎", team1: "架空クラブ", name2: "架空 四郎", team2: "架空クラブ", furigana1: "てすと", furigana2: "てすと" }]);
+  const table = { format: "tabletennis-seed-list-v1", event: MD, placement: "as_drawn", players: [
+    { seed: 1, name: "架空 一郎", team: "架空クラブ", partner_name: "例示 九郎", partner_team: "架空クラブ" },
+    { seed: 2, name: "架空 四郎", team: "架空クラブ", partner_name: "架空 三郎", partner_team: "架空クラブ" }] };
+  const ev = (await post(tid, { ...table, dry_run: true })).json.events[0];
+  assert.equal(ev.kind, "pair");
+  assert.deepEqual(ev.linked.map(x => x.entry.label), ["架空 三郎 / 架空 四郎"]);
+  assert.equal(ev.open[0].candidates[0].blocked, true);
+  assert.equal(ev.not_in_table[0].alone, true);
+  const r = await post(tid, { ...table, entry_review: [{ event: MD, key: ev.key, links: { 0: ev.not_in_table[0].entrant_id } }] });
+  assert.equal(r.status, 400);
+});
+
+test("複数種目: 1つでも確かめることが残っていれば、どの種目も取り込まない", async () => {
+  const { tid } = five();
+  apply(tid, "架空クラブ", ["見本 花", "見本 月"].map(n => single(n, "架空クラブ", WS)));
+  const all = { format: "tabletennis-tournament-v1", brackets: [list(WS, [["見本 花"], ["見本 月"]]), list(MS, TABLE)] };
+  const before = state(tid);
+  const no = await post(tid, all);
+  assert.equal(no.json.needs_entry_review, true);
+  assert.equal(state(tid), before);
+  const events = no.json.review.events;
+  assert.deepEqual(events.map(e => [e.event, e.needs_review]), [[WS, false], [MS, true]]);
+  const r = await post(tid, { ...all, entry_review: events.map(e => ({ event: e.event, key: e.key })) });
+  assert.equal(r.status, 200, r.raw);
+  assert.ok(r.json.imported.every(x => x.success));
+  assert.equal(inBracket(tid, WS).size, 2);
+  assert.equal(inBracket(tid, MS).size, 4);
+});
+
+test("複数種目: 後ろの種目の選び方が使えないときも、前の種目だけが取り込まれることはない", async () => {
+  const { tid } = five();
+  apply(tid, "架空クラブ", ["見本 花", "見本 月"].map(n => single(n, "架空クラブ", WS)));
+  const all = { format: "tabletennis-tournament-v1", brackets: [list(WS, [["見本 花"], ["見本 月"]]), list(MS, TABLE)] };
+  const events = (await post(tid, { ...all, dry_run: true })).json.events;
+  const before = state(tid);
+  const r = await post(tid, { ...all, entry_review: [{ event: WS, key: events[0].key }, { event: MS, key: events[1].key, links: { 0: "知らないID" } }] });
+  assert.equal(r.status, 400, r.raw);
+  assert.equal(r.json.needs_entry_review, true);
+  assert.equal(state(tid), before);
+});
+
+test("氏名の読めない選手リストは取り込まない(申込者の全員で勝手に表を作らない)", async () => {
+  const { tid } = five();
+  const before = state(tid);
+  const blank = { format: "tabletennis-seed-list-v1", event: MS, players: [{ "氏名": "架空 一郎" }, { "氏名": "架空 二郎" }, { name: "架空 三郎" }] };
+  for (const extra of [{ dry_run: true }, {}, { placement: "as_drawn", regenerate: true }]) {
+    const r = await post(tid, { ...blank, ...extra });
+    assert.match((r.json.events ? r.json.events[0] : r.json).error, /氏名/);
+    assert.equal(state(tid), before);
+  }
+});
+
+test("種目名が申込と違うときは、申込のある種目名を添えて知らせる", async () => {
+  const { tid } = five();
+  const r = await post(tid, { ...list("男子シングルス一般", TABLE), dry_run: true });
+  const ev = r.json.events[0];
+  assert.equal(ev.applicants, 0);
+  assert.deepEqual(ev.entry_events, [MS]);
+  assert.equal(ev.needs_review, true);
+  assert.equal((await post(tid, list("男子シングルス一般", TABLE))).json.needs_entry_review, true);
+  assert.equal((await post(tid, { ...list("男子シングルス一般", TABLE), entry_review: [{ event: "男子シングルス一般", key: ev.key }] })).status, 200);
+});
+
+test("全員が申込と結びつく表と、申込のない大会は、そのまま取り込める", async () => {
+  const { tid } = five();
+  const r = await post(tid, list(MS, NAMES.map(n => [n])));
+  assert.equal(r.status, 200, r.raw);
+  assert.deepEqual(r.json.entry_counts, { applicants: 5, linked: 5, not_in_table: 0, no_entry: 0 });
+  const t = db.createTournament({ name: "申込のない大会", date: "2099-05-05" });
+  const dry = (await post(t.id, { ...list(MS, TABLE), dry_run: true })).json;
+  assert.deepEqual([dry.needs_review, dry.events[0].applicants, dry.events[0].total], [false, 0, 4]);
+  const r2 = await post(t.id, list(MS, TABLE));
+  assert.equal(r2.status, 200, r2.raw);
+  assert.equal(r2.json.entry_counts, undefined, "申込のない大会の結果は今までどおり");
+});
+
+test("結果入力済みの種目は、一覧の前に知らせる。管理者でなければ一覧も見られない", async () => {
+  const { tid } = five();
+  assert.equal((await post(tid, list(MS, NAMES.map(n => [n])))).status, 200);
+  const m = db.exportBracket(tid, MS).matches.find(x => x.status_raw === "pending" && x.player1_entrant_id && x.player2_entrant_id);
+  assert.ok(!db.finishMatchOp(m.id, { winner_slot: 1, sets: [[11, 5], [11, 7], [11, 9]] }).error);
+  const ev = (await post(tid, { ...list(MS, TABLE), dry_run: true })).json.events[0];
+  assert.equal(ev.needs_force, true);
+  assert.equal(ev.played_count, 1);
+  assert.ok(!(await post(tid, { ...list(MS, TABLE), dry_run: true, force: true })).json.events[0].error);
+  const anon = await send(`/api/tournaments/${tid}/bracket/import`, { ...list(MS, TABLE), dry_run: true }, {});
+  assert.ok([401, 403].includes(anon.status), String(anon.status));
+  assert.ok(!/架空 四郎/.test(anon.raw));
+});

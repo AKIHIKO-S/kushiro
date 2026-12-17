@@ -265,3 +265,51 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
   #opMain .op-event-details:not([open]) { grid-area: 1/2; }
   #opMain .op-progress-bar { grid-column: 1/-1; }
 }
+
+/* 台の位置は会場どおりに保ち、拡大時にだけ盤内で横に移動する。 */
+.cb-viewer .cb-counts {display:none}
+.cb-find {display:grid;gap:4px}
+.cb-find input {font:inherit;font-size:16px;min-height:44px;padding:8px 12px;width:100%;min-width:0;border:1px solid #95abc4;color:#152b4c;background:white;border-radius:3px}
+.cb-find small {font-size:13px;color:var(--cb-muted)}
+.cb-find small:empty {display:none}
+.cb-orientation {font-size:13px;text-align:center;color:var(--cb-muted);margin:0 0 10px}
+.cb-viewer .cb-map-title {margin-top:5px;gap:5px;border:0;padding:0}
+.cb-viewer .cb-map-title button {min-height:44px;padding-inline:9px}
+.cb-viewer .cb-map-title h2 {font-size:17px}
+.cb-board .cb-floor:not(.is-expanded) {min-width:0}
+.cb-board .cb-floor:not(.is-expanded) .cb-grid {gap:4px}
+.cb-board .cb-cell.is-live:not([aria-current]) {background:#eaf0f8;border-color:#aec3df}
+.cb-board .cb-grid .cb-found {outline:3px solid #b97100;outline-offset:-3px}
+.cb-board .cb-floor:not(.is-expanded) .cb-tile {min-height:54px;justify-content:center;padding:4px 0;gap:2px}
+.cb-board .cb-floor:not(.is-expanded) .cb-head {flex-direction:column;gap:2px}
+.cb-board .cb-floor:not(.is-expanded) :is(.cb-pair,.cb-add,.cb-tile .cb-clock,.cb-tile .cb-score) {display:none}
+.cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:19px}
+.cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:12px;white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
+.cb-board .cb-spot {border:1px solid var(--cb-line)}
+.cb-board .cb-focus {background:white;color:#132a49;padding:0}
+.cb-board .cb-focus-top {background:#14294b;color:white;padding:7px 10px;gap:8px}
+.cb-board .cb-focus-top strong {color:white;font-size:18px}
+.cb-board .cb-live {font-size:11px}
+.cb-board .cb-versus {padding:12px 6px;gap:3px}
+.cb-board .cb-center,.cb-board .cb-center b,.cb-board .cb-side strong {color:#14294b}
+.cb-board .cb-side :is(span,small),.cb-board .cb-focus-foot {color:#465b74}
+.cb-board .cb-focus-foot {padding:7px 10px;border-color:var(--cb-line)}
+.cb-board .cb-spot .cb-actions {padding:6px 10px;border:0}
+@container(max-width:48px) {
+  .cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:15px}
+  .cb-board .cb-floor:not(.is-expanded) .is-live .cb-tile:not(:has(.cb-alert))::after {content:"中"}
+  .cb-board .cb-floor:not(.is-expanded) button.is-empty .cb-tile::after {content:"空";font-size:12px}
+}
+@media(max-width:735px) {
+  .cb-board.cb-viewer {display:block;margin-top:8px}
+  .cb-board .cb-side strong {font-size:15px}
+  .cb-board .cb-center {font-size:16px}
+  .cb-board .cb-center b {font-size:21px}
+  .cb-board .cb-center .cb-clock {font-size:13px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-grid {gap:2px}
+  .cb-board .cb-focus-top strong {font-size:16px}
+  .cb-board .cb-summary {font-size:12px;gap:4px}
+  .cb-board .cb-summary b {font-size:15px}
+  .cb-board .cb-scroll {padding:6px 0}
+  .cb-viewer .cb-map-title button {font-size:13px;padding-inline:7px}
+}

@@ -1,0 +1,83 @@
+/* 会場でボタン位置と数字の桁を保つ。色だけに頼らず、待つ理由をその場に出す。 */
+.cb-board.od-desk {display:block;margin:8px 0 18px;--od-ink:#152b4c;--od-rule:#c9d5e3;--od-ok:#09684b;color:var(--od-ink);font-size:14px}
+.od-desk :is(h2,strong,b){font-weight:800;color:inherit}
+.od-desk h2 {margin:0;font-size:19px;line-height:1.35;letter-spacing:0}
+.od-top,.od-head,.od-controls,.od-filter,.od-free,.od-item {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.od-top {margin-bottom:14px}
+.od-name {flex:1 1 180px;display:grid;gap:3px}
+.od-name strong {font-size:20px;overflow-wrap:anywhere}
+.od-desk small {display:block;font-size:12px;line-height:1.45;color:#485f7a}
+.od-desk .od-link,.od-desk .od-ok,.od-ok small {color:var(--od-ok);font-weight:700}
+.od-desk :is(.od-top,.od-queue,.od-live,.od-free) button {border:1px solid #a9bdd3;border-radius:3px;background:white;color:var(--od-ink);font:700 14px/1.25 var(--st-jp);cursor:pointer;padding:8px 11px;min-height:44px}
+.od-desk button:disabled {cursor:default;opacity:.6}
+.od-switch {display:flex}
+.od-switch button:not(:first-child){margin-left:-1px}
+.od-switch button {flex:auto;white-space:nowrap}
+.od-desk .od-switch [aria-pressed=true],.od-desk .od-queue .od-go {background:var(--od-ink);color:white;border-color:var(--od-ink)}
+.od-controls {gap:5px}
+.od-desk .od-controls button {font-size:13px;padding:6px;color:#305276}
+.od-desk .od-amber,.od-desk .od-amber small,.od-desk .od-why {color:#815105}
+.od-desk .od-queue .od-why {color:#815105;border-color:#d9b868;background:#fffcf6}
+.od-a,.od-b {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(14px,2vw,30px)}
+.od-b {grid-template-columns:minmax(0,2fr) minmax(275px,.88fr)}
+.od-desk .cb-map,.od-head {border-top:3px solid var(--od-ink)}
+.od-head,.od-desk .cb-map-title {min-height:53px;font-weight:600;font-size:13px;gap:6px;border-bottom:none;padding:6px 0}
+.od-head > :last-child {margin-left:auto}
+.od-events {display:grid;grid-template-columns:repeat(auto-fit,minmax(66px,1fr));border-block:1px solid var(--od-rule);margin:0 0 10px}
+.od-event {text-align:center;overflow-wrap:anywhere;font-size:13px;padding:7px 2px}
+.od-event + .od-event {border-left:1px solid var(--od-rule)}
+.od-filter {gap:6px;margin-bottom:10px}
+.od-filter input,.cb-find input {flex:1 1 140px;min-width:0;min-height:44px;padding:8px 12px;color:#152b4c;background:white;font:inherit;border:1px solid #9bb0ca;border-radius:3px}
+.od-queue,.od-queue > *,.od-rows,.od-sequence,.od-live,.od-person > * {min-width:0}
+.od-rows,.od-live {max-height:min(76dvh,950px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.od-rows {border-top:1px solid var(--od-rule)}
+.od-line,.od-person,.od-columns,.od-desk .od-running {display:grid;align-items:center;padding:10px 7px;gap:10px;border:0;border-radius:0;border-bottom:1px solid var(--od-rule);text-align:left}
+.od-line {grid-template-columns:minmax(0,1fr) minmax(105px,29%) auto;min-height:68px}
+.od-match {font-weight:750;display:grid;gap:3px;min-width:0}
+.od-match strong {font-size:15px}
+.od-wait,.od-reasons {background:#fbf8f0}
+.od-reasons {grid-column:1/-1;padding:10px;display:grid;gap:8px;border-top:1px dashed #d1b46d}
+.od-reasons button {justify-self:start}
+.od-free {margin:4px 0 18px;gap:6px}
+.od-desk .od-free button {font-size:17px}
+.od-desk .od-free [aria-pressed=true] {box-shadow:inset 0 0 0 2px #165c99;border-color:#165c99;background:#edf4fc}
+.od-desk .od-running {width:100%;grid-template-columns:auto minmax(0,1fr) auto;font-size:14px;line-height:1.5;min-height:64px}
+.od-running b {font-size:18px}
+.od-desk .od-running:hover,.od-line:hover,.od-person:hover {background:#eaf1f8}
+.od-person,.od-columns {grid-template-columns:1.15fr 1fr 1fr 1fr 1.65fr 66px}
+.od-columns {background:#e9eff6;font-size:13px}
+.od-person:nth-child(even) {background:#f7f9fc}
+.od-person .od-stage {font-size:13px;margin-bottom:3px}
+.od-empty {padding:28px 10px;text-align:center}
+.cb-list.od-more {max-height:none;overflow:visible;margin:12px 0}
+@media(max-width:1050px) {
+  .od-desk .od-filter button,.od-desk .od-line button {font-size:13px;padding-inline:7px}
+  .od-line {font-size:13px;gap:6px;padding-inline:4px}
+  .od-match strong {font-size:14px}
+  .od-person,.od-columns {gap:6px;font-size:13px}
+}
+@media(max-width:900px) {
+  .od-b {grid-template-columns:1fr}.od-desk .od-controls button {padding-inline:4px;font-size:12px}
+  .od-a {grid-template-columns:minmax(0,.94fr) minmax(0,1fr)}
+  .od-person,.od-columns {grid-template-columns:1fr 1fr 1fr 1fr 1.1fr 58px}
+  .od-filter input {font-size:16px}
+}
+@media(max-width:735px) {
+  .od-a {grid-template-columns:1fr}
+  .od-top {gap:6px}.od-tabs,.od-controls,.od-filter .od-switch {width:100%}
+  .od-columns {display:none}
+  .od-person {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .od-person .od-who {grid-column:1/3}.od-person > button {grid-row:1;grid-column:3}
+  .od-person .od-now {grid-column:1/-1}
+  .od-who strong {font-size:16px}
+  .od-rows,.od-live {max-height:none;overflow:visible}
+  .od-head,.od-desk .cb-map-title {font-size:12px}
+  .od-line {grid-template-columns:minmax(0,1fr) auto}
+  .od-line > button {grid-row:1/3;grid-column:2}
+  .od-line .od-amber small {display:inline;margin-left:6px}
+  .od-desk .od-line button {min-width:53px}
+}
+.od-share > div {display:flex;align-items:center;gap:12px;border-block-start:1px solid #c9d5e3;padding:12px 0}
+.od-share a {display:block;overflow-wrap:anywhere;margin:5px 0}
+.od-share p {margin:8px 0;line-height:1.65}
+.od-review {display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:#823600;background:#fff5db;padding:10px;margin-bottom:12px}

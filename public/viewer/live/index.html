@@ -421,7 +421,18 @@
     --font-body: var(--st-jp); --font-display: var(--st-jp);
   }
 </style>
-<link rel="stylesheet" href="/shared/court-board.css">
+<link rel="stylesheet" href="/shared/court-board.css?v=20261218-v2">
+<style>
+  .lv-more-search summary {min-height:44px;padding:11px 4px;cursor:pointer;font-size:14px}
+  @media(max-width:720px) {
+    body:not(.lv-big) .lv-header {padding-block:6px;gap:4px}
+    body:not(.lv-big) .lv-controls {gap:5px}
+    .lv-header .lv-conn {font-size:12px}
+    #lvMain .lv-tournament-bar {margin:0 0 6px;padding-block:0}
+    #lvMain .lv-tournament-name {display:none}
+    #lvMain .lv-tournament-meta {font-size:12px}
+  }
+</style>
 </head>
 <body>
 
@@ -468,8 +479,8 @@
 <!-- 動的オーバーレイ (コート詳細・QR) -->
 <div id="lvOverlay"></div>
 
-<script src="/shared/common.js"></script>
-<script src="/shared/court-board.js"></script>
+<script src="/shared/common.js?v=20261218-v2"></script>
+<script src="/shared/court-board.js?v=20261218-v2"></script>
 <script>
 const { h, api, clear, fmtDate } = TT;
 
@@ -495,9 +506,11 @@ const LV = {
     const fromUrl = params.get("t") || params.get("tournament") || "";
     const hashParts = location.hash.replace(/^#/, "").split("/");
     const fromHash = hashParts[0] === "live" && hashParts[1] ? hashParts[1] : "";
-    const initialId = fromUrl || fromHash;
-
+    const resume = () => { if (!document.hidden && LV.tournamentId) LV.fetch(); };
+    window.addEventListener("online",resume);
+    document.addEventListener("visibilitychange",resume);
     await LV.loadTournaments();
+    const initialId = fromUrl || fromHash || (mode.mode === "spectator" && LV.tournaments.find(t=>t.name.startsWith("大会運営デモ"))?.id);
     if (initialId || (mode.mode === "spectator" && LV.tournaments.length === 1)) {
       LV.selectTournament(initialId || LV.tournaments[0].id);
     } else {
@@ -763,8 +776,8 @@ const LV = {
       open: show,
       actions: t => h("button", { type: "button", onClick: () => show(t) }, "試合詳細"),
     });
-    main.appendChild(board);
-    map.appendChild(h("div", { className: "cb-summary" },
+    main.querySelector(".lv-tournament-bar").after(board);
+    list.appendChild(h("div", { className: "cb-summary" },
       h("span", {}, "進行中 ", h("b", {}, s.on_table.length)),
       h("span", {}, "コート待ち ", h("b", {}, s.callable.length)),
       h("span", {}, "待機中 ", h("b", {}, s.waiting || 0)),
@@ -778,7 +791,9 @@ const LV = {
         onInput: (e) => { LV.searchQuery = e.target.value; LV.render(); },
       }),
     );
-    list.appendChild(searchBox);
+    const allSearch = h("details", { className:"lv-more-search" }, h("summary", {}, "待機中・終了した試合も検索"),searchBox);
+    allSearch.open = !!LV.searchQuery || _searchFocused;
+    list.appendChild(allSearch);
 
     if (LV.searchQuery && LV.searchQuery.length >= 1) {
       const hits = LV.findPlayerMatches(s, LV.searchQuery);
@@ -788,7 +803,7 @@ const LV = {
           hitsBox.appendChild(h("div", { className: "lv-search-hit" },
             hit.where + " · " + hit.summary));
         });
-        list.appendChild(hitsBox);
+        allSearch.appendChild(hitsBox);
       }
     }
 

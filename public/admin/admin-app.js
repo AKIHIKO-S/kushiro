@@ -2945,19 +2945,17 @@ Object.assign(A, {
        head, ...events.map(buildCard));
      const foot = h("div", { className: "flex gap-2" },
        h("button", { className: "btn", onClick: async () => {
-         if (!confirm(`${events.length}種目を取り込みますか？\n(既存の同種目の試合は削除されます)`)) return;
-         const fails = [];
-         for (const ev of events) {
-           // 空氏名の行(未入力の追加枠)は送らない
-           const players = (ev.players || []).filter(p => (p.name || "").trim());
-           const r = await api.post(`/api/tournaments/${tournamentId}/bracket/import`, {
-             format: "tabletennis-seed-list-v1", event: ev.event, players,
-             regenerate: true, auto_link_to_players: true, auto_create_players: true, placement: "as_drawn",
-           });
-           if (r && r.error) fails.push(`${ev.event}: ${r.error}`);
-         }
+         // 全種目をまとめて渡し、申込との対応を1つの一覧で確かめる
+         const r = await BracketImport.run(tournamentId, { format: "tabletennis-tournament-v1", brackets: events.map(ev => ({
+           format: "tabletennis-seed-list-v1", event: ev.event,
+           players: (ev.players || []).filter(p => (p.name || "").trim()),   // 空氏名の行(未入力の追加枠)は送らない
+           regenerate: true, auto_link_to_players: true, auto_create_players: true, placement: "as_drawn",
+         })) }, `${events.length}種目を取り込みますか？`);
+         if (!r) return;
+         if (r.error) return toast(r.error, "err");
+         const fails = BracketImport.failedText(r);
          document.querySelector(".modal-bg")?.remove();
-         if (fails.length) toast("一部失敗: " + fails.join(" / "), "err");
+         if (fails) toast("一部失敗: " + fails, "err");
          else toast(`${events.length}種目を取込 - 出場選手DBに自動連携しました(読み取り違いは「表を確認・修正」から直せます)`, "ok");
          await A.openTournament(tournamentId);
        } }, "この内容で取込"),
@@ -3252,8 +3250,6 @@ Object.assign(A, {
  const foot = h("div", { className: "flex gap-2" },
  h("button", { className: "btn",
  onClick: async () => {
- if (!confirm("内容を確認しました。トーナメントへ取り込みますか?\n" +
- "(既存の同種目の試合は削除されます)")) return;
  // 編集された editablePlayers を反映
  // placement: as_drawn = 取り込んだ表通りに対戦を固定配置 (再シードしない)
  const payload = { ...preview, regenerate: true, auto_link_to_players: true, placement: "as_drawn" };
@@ -3269,7 +3265,8 @@ Object.assign(A, {
          byName[orig.name + "|" + (orig.team || "")] = updated;
        }
      });
-     payload.matches = payload.matches.map(m => {
+     payload.matches = payload.matches.map(m0 => {
+       const m = { ...m0 };   // 取り込みをやめて直し直せるよう、元の表は書き換えない
        const swap = (nk, tk) => {
          const k = (m[nk] || "") + "|" + (m[tk] || "");
          const upd = byName[k];
@@ -3282,7 +3279,8 @@ Object.assign(A, {
    }
  }
  delete payload._editablePlayers;
- const r = await api.post(`/api/tournaments/${tournamentId}/bracket/import`, payload);
+ const r = await BracketImport.run(tournamentId, payload, "この内容でトーナメントへ取り込みますか？");
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
  toast("取込完了 - 出場選手DBに自動連携しました(読み取り違いは「表を確認・修正」から直せます)", "ok");
  document.querySelector(".modal-bg")?.remove();
@@ -3639,7 +3637,7 @@ Object.assign(A, {
  h("div", { className: "field mt-2" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "xlsxReplace", checked: "" }),
- h("span", {}, "既存の出場選手を置き換える (同一種目をクリア)"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  )),
  h("div", { className: "field" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
@@ -8510,7 +8508,8 @@ const O = {
    return;
  }
  const ongoing = sorted.filter(t => t.status === "ongoing");
- const id = requestedId || sorted.find(t => t.id === previousId)?.id || (ongoing.length === 1 ? ongoing[0].id : "");
+ const id = requestedId || sorted.find(t => t.id === previousId)?.id ||
+   (A.spectatorOnly && ongoing.find(t => t.name.startsWith("大会運営デモ"))?.id) || (ongoing.length === 1 ? ongoing[0].id : "");
  await O.selectTournament(id);
  } catch (e) {
    if (selection !== O._selection) return;
@@ -8627,9 +8626,12 @@ const O = {
  const selection = O._selection;
  try {
    const v = await api.get(O._operationsUrl("?view=version"));
-   if (selection === O._selection && !O._request && v?.v !== undefined &&
-       (v.v !== O.state?.revision || O._netDown)) O.reload(true);
- } catch (e) { /* 失敗は無視・次のtickで再試行 */ }
+   if (selection !== O._selection || O._request) return;
+   if (v?.v === undefined) throw new Error("同期できません");
+   if (v.v !== O.state?.revision || O._netDown || !api.online) O.reload(true);
+ } catch (e) {
+   if (selection === O._selection && !O._request) { O._netDown = true; O._updateNetBar(); }
+ }
  },
 
  // #opMain のスクロール親 (オーバーレイの win or window) を返す
@@ -8720,6 +8722,8 @@ const O = {
  _updateNetBar() {
    const pend = (typeof api !== "undefined" && api.pendingCount) ? api.pendingCount() : 0;
    const down = (typeof api !== "undefined" && api.online === false) || O._netDown === true;
+   const status = document.querySelector("#opMain .od-link");
+   if (status && down) status.textContent = "最終取得時の台配置・再接続中";
    let bar = document.getElementById("opNetBar");
    if (!down && pend === 0) { if (bar) bar.style.display = "none"; return; }
    if (!bar) {
@@ -8754,6 +8758,11 @@ const O = {
  // 送信待ちキュー/オンライン状態の監視を一度だけ仕込む
  _initNet() {
    if (O._netInit) return; O._netInit = true;
+   const resume = () => { if (O._selection && !document.hidden) O.reload(true); };
+   window.addEventListener("online", resume);
+   document.addEventListener("visibilitychange", resume);
+   api.onQueueDrop = () => { toast("送信できない操作があります。大会の未反映一覧を確認してください。","warn"); resume(); };
+   api.onConflict = () => { resume(); };
    if (typeof api !== "undefined" && api.onPending) api.onPending(() => O._updateNetBar());
    if (typeof api !== "undefined") api.onQueueFlushed = (n) => {
      try { TT.toast((n || "") + "件の保存操作を送信しました", "ok"); } catch (e) {}
@@ -8802,11 +8811,11 @@ const O = {
  // 「操作しているPCをリアルタイムに」近づけるため、必要な取得を並列化 (#263)。
  //  operations/best8=結果訂正にも追随 / team-rosters=大会切替・手動更新時のみ。
  // 旧: 3本を逐次awaitしていたため操作のたびに往復が積み上がっていた → Promise.allで1往復に短縮。
- const needRosters = (O.teamRosterTid !== id);
+ const needRosters = !A.entryOnly && O.teamRosterTid !== id;
  const [state, tr, b] = await Promise.all([
    api.get(O._operationsUrl()),
    needRosters ? api.get("/api/tournaments/" + encodeURIComponent(id) + "/team-rosters").catch(() => null) : Promise.resolve(null),
-   api.get("/api/tournaments/" + encodeURIComponent(id) + "/best8").catch(() => null),
+   A.entryOnly ? null : api.get("/api/tournaments/" + encodeURIComponent(id) + "/best8").catch(() => null),
  ]);
  if (request !== O._request) return;
  if (state.tournament?.id !== id || state.error) {
@@ -8823,7 +8832,7 @@ const O = {
  if (!A.entryOnly && state.tournament.public_view_enabled) {
    if (!O._es) O._initOpsStream();
  } else if (O._es) O._closeOpsStream();
- O._netDown = false; O._updateNetBar();   // 取得成功 → オンライン表示 (#線断対策)
+ api.online = true; O._netDown = false; O._updateNetBar();   // 取得成功 → オンライン表示 (#線断対策)
  if (needRosters && tr) {   // 団体名簿は静的: 大会切替/手動更新時のみ反映 (操作のたびの再取得を廃止)
    O.teamRosterTid = O.tournamentId;
    const map = {}, byEid = {};
@@ -9026,24 +9035,10 @@ const O = {
  ));
 
  // ── コート配置図 (運用の中心) ──
- const { board, map, list } = O.renderCourtGrid();
- main.appendChild(board);
+ const { board, list } = O.renderCourtGrid();
+ main.prepend(board);
+ main.appendChild(list);
  list.appendChild(opSummary);
- if (O.state.callable.length && O.activeOpTab !== "callable") {
-   const calls = h("div", { className: "cb-calls" },
-     h("div", { className: "cb-map-title" }, h("h2", {}, "コールOKの対戦"),
-       h("button", { type: "button", onClick: () => {
-         O.setOpTab("callable");
-         document.querySelector('#opMain [data-status="callable"]')?.focus();
-       } }, "呼べる対戦を見る (" + O.state.callable.length + ")")));
-   O.state.callable.filter(m => !m.blocks?.length && (!O.selectedEvent || O.selectedEvent === m.event))
-     .slice(0, 3).forEach(m => calls.appendChild(h("button", { type: "button", className: "cb-call",
-       onClick: () => O.openCallFlow({ match: m }) },
-       h("span", {}, [m.event, m.round].filter(Boolean).join(" ")),
-       h("strong", {}, m.player1_name + " 対 " + m.player2_name),
-       h("b", {}, "コートを選ぶ"))));
-   map.appendChild(calls);
- }
 
  // ── 進行状態タブの内容 (サマリのタブで選択した状態の試合のみ表示) ──
  // 進行中/呼べる/終了 は従来どおり操作可。待機/総試合 は一覧(遅延取得)。審判プール・ベスト8は常時表示。
@@ -9666,7 +9661,7 @@ const O = {
    winner_sets: m.winner_sets,
    loser_sets: m.loser_sets,
    walkover: !!m.is_walkover,
- }, { tag: m.id });
+ }, { tag: m.id, token:m.op_token, tid:m.tournament_id });
  if (r.queued) return toast("オフライン: 勝敗反転を保存しました（接続復帰後に自動送信）", "warn");
  if (r.error) return toast(r.error, "err");
  toast("勝敗を反転しました", "ok");
@@ -9752,7 +9747,7 @@ const O = {
          const lo = Math.min(m.winner_sets || 0, m.loser_sets || 0);
          payload.winner_sets = hi; payload.loser_sets = lo;
        }
-       const r = await api.opSend("POST", `/api/matches/${m.id}/correct`, payload, { tag: m.id });
+       const r = await api.opSend("POST", `/api/matches/${m.id}/correct`, payload, { tag: m.id, token:m.op_token, tid:m.tournament_id });
        if (r.queued) { document.querySelector(".modal-bg")?.remove();
          return toast("オフライン: 修正を保存しました（接続復帰後に自動送信）", "warn"); }
        if (r.error) {
@@ -9775,7 +9770,7 @@ const O = {
  // 配置図と一覧で承認待ち・団体戦・台割専用の分岐を揃える。
  renderCourtGrid() {
    const enter = m => m.pending ? O.openApproveResult(m) : O.openResultInput(m);
-   return TT.courtBoard.render(O.state, {
+   const base = TT.courtBoard.render(O.state, {
      assign: t => O.openCallFlow({ table: t.table_no }),
      open: t => A.entryOnly ? O.openAssignedActions(t.match) : enter(t.match),
      actions: ({ match: m }) => A.entryOnly
@@ -9785,6 +9780,63 @@ const O = {
          m.pending ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openMatchActions(m) }, "コートの操作"),
        ],
    });
+   const desk = TT.operationDesk.build(O.state, base, {
+     call: (match, table) => O.openCallFlow({ match, table }),
+     open: m => A.entryOnly ? O.openAssignedActions(m) : enter(m),
+     connect: () => O.shareVenue(),
+     refresh: () => O.reload(),
+     connection: () => O.syncLabel(),
+   });
+   try {
+     const key = "tt_op_review_v2";
+     const missed = () => JSON.parse(localStorage.getItem(key) || "[]");
+     for (const x of missed().filter(x => x.tid === O.tournamentId)) {
+       const m = [...O.state.on_table,...O.state.callable,...O.state.recent_finished].find(m => m.id === x.id);
+       const row = h("div", { className:"od-review", role:"alert" },
+         h("strong", {}, "未反映　" + new Date(x.ts).toLocaleTimeString("ja-JP")),
+         h("span", {}, m ? m.event + " " + m.round + "　"+m.player1_name+" 対 "+m.player2_name : "大会の試合履歴を確認してください"),
+         h("span", {}, x.table ? x.table+"番台へ呼出" : x.winner ? "選択した勝者は枠"+x.winner+"　"+(x.walkover ? "不戦勝" : x.win+"−"+x.loss) : "台・結果の変更"),
+         h("button", { className:"btn btn-sm btn-ghost", onClick:() => {
+           localStorage.setItem(key, JSON.stringify(missed().filter(y => y.ts!==x.ts || y.id!==x.id))); row.remove();
+         }}, "最新の内容を確認済み"));
+       desk.board.prepend(row);
+     }
+   } catch {}
+   return desk;
+ },
+ syncLabel() {
+   if (O._netDown) return "通信が途切れています。最終取得時の台配置";
+   const time = new Date(TT.serverNow()).toLocaleTimeString("ja-JP", { timeZone:"Asia/Tokyo", hour12:false });
+   return (api.pendingCount?.() ? "未送信 " + api.pendingCount() + "件　" : "サーバーと同期　") + time + " 取得";
+ },
+ shareVenue() {
+   const id = encodeURIComponent(O.tournamentId);
+   const links = [["運営端末", "/admin/#operations/"+id]];
+   if (!A.entryOnly && O.state.tournament.public_view_enabled) links.push(["スマホ観戦", "/viewer/live/?t="+id]);
+   const pane = h("div", { className:"od-share" },
+     h("p", {}, "ほかの端末でも同じ大会を開くと、本部の台配置が反映されます。運営端末は各自ログインしてください。"));
+   for (const [label,path] of links) {
+     const url = location.origin + path;
+     const code = h("img", { width:130, height:130, alt:label + "のQRコード",
+       src:A.entryOnly ? null : "/api/qr.svg?text=" + encodeURIComponent(url) + "&size=180" });
+     if (A.entryOnly) api.get("/api/admin/qr?text=" + encodeURIComponent(url)).then(r => {
+       if (r.svg) code.src = "data:image/svg+xml," + encodeURIComponent(r.svg);
+     }).catch(() => code.hidden = true);
+     pane.appendChild(h("div", {}, code,
+       h("div", {}, h("strong", {}, label), h("a", { href:url, target:"_blank", rel:"noopener" }, url),
+         h("button", { className:"btn btn-sm btn-ghost", onClick:async () => {
+           try { await navigator.clipboard.writeText(url); toast("コピーしました","ok"); }
+           catch { toast("リンクを長押ししてコピーしてください","warn"); }
+         }}, "リンクをコピー"))));
+   }
+   pane.append(h("h3", {}, "インターネットを使わない会場"),
+     h("p", {}, "事前に本部PCで会場版を起動し、組合せを取り込みます。全端末を同じ会場内ネットワークにつなぎ、本部PCのアドレスを開きます。クラウド版と会場版は別の大会データです。"),
+     h("p", {}, "接続が切れると最後の台配置を表示します。復帰後に未送信の操作を照合し、他の端末で変更された試合は上書きしません。"));
+   if (["localhost","127.0.0.1"].includes(location.hostname) && !A.entryOnly && !A.spectatorOnly) {
+     pane.replaceChildren(h("p", {}, "このPC専用のアドレスです。ほかの端末からは会場内のQRコードを使ってください。"),
+       h("button", { className:"btn", onClick:() => { modal.remove(); A.openLanConnect(); } }, "会場内のQRコードを表示"));
+   }
+   const modal = openModal("端末を接続",pane);
  },
 
  // 経過時間バッジ (長時間のコートを色で警告 #204 / 1分ごとにカウントアップ #218)
@@ -9849,7 +9901,7 @@ const O = {
  try {
    // opSend = op_id 冪等 + オフラインキュー。ネット断中の再コールも復帰後に自動送信され、
    // 再送されても call_count は +1 のまま(サーバの冪等ガードが前回応答をリプレイ)。
-   const r = await api.opSend("POST", `/api/matches/${m.id}/recall`, slot ? { slot } : {}, { tag: m.id });
+   const r = await api.opSend("POST", `/api/matches/${m.id}/recall`, slot ? { slot } : {}, { tag: m.id, token:m.op_token, tid:m.tournament_id });
    if (r && r.queued) { toast("オフライン: 再コールを保存しました（接続復帰後に自動送信）", "warn"); return r; }
    if (r.error) { toast(r.error, "err"); return r; }
    const next = slot === 2 ? (parseInt(r.call_count_p2) || 0)
@@ -10055,21 +10107,8 @@ const O = {
        `コートレイアウト (${O.state.tables.length}コート)`)),
    h("div", { className: "text-sm text-sub" },
      "空いているコートを押すと、コールOKの対戦をそのコートに呼べます。使用中のコートを押すと、台から戻せます。結果の入力や審判の指定は、この画面では行いません。")));
- const { board, list } = O.renderCourtGrid();
- main.appendChild(board);
- const callable = O.state.callable || [];
- const card = h("div", { className: "card" },
-   h("div", { className: "card-head" },
-     h("div", { className: "flex gap-2", style: { alignItems: "center" } },
-       h("div", { className: "card-title" }, "コールOKの対戦"),
-       h("div", { className: "card-title-sub" }, `${callable.length}試合`))));
- if (!callable.length) {
-   card.appendChild(h("div", { className: "empty-state" }, "現在コールOKの対戦はありません。"));
- } else {
-   const firstFree = callable.findIndex(m => !(m.blocks || []).length);
-   callable.forEach((m, idx) => card.appendChild(O.renderCallableRow(m, idx, idx === firstFree)));
- }
- list.appendChild(card);
+ const { board } = O.renderCourtGrid();
+ main.prepend(board);
  },
 
  // 使用中のコートを押したときの小さな確認(台から戻すだけ)
@@ -10203,7 +10242,7 @@ const O = {
 
  const busyTables = new Set(O.state.tables.filter(t => t.match).map(t => t.table_no));
  const cols = O.state.tournament.court_cols || 11;
- const allPlayers = await api.get("/api/players?sort=furigana");
+ let playerRequest;
 
  // ===== ① 対戦ピッカー (種目チップで切替+クリックで選択) =====
  let evFilter = (opts.match && opts.match.event) || "all";   // コート選択起点は「すべて」から種目で絞れる
@@ -10312,10 +10351,13 @@ const O = {
  const refAny = h("input", { className: "input", placeholder: "選手名で検索…", autocomplete: "off" });
  const refAnyList = h("div", { className: "autoc-list hidden",
    style: { position: "relative", maxHeight: "180px", overflowY: "auto" } });
- refAny.addEventListener("input", () => {
+ refAny.addEventListener("input", async () => {
    const q = refAny.value.trim().toLowerCase();
    refAnyList.innerHTML = "";
    if (!q) { refAnyList.classList.add("hidden"); return; }
+   if (!playerRequest) playerRequest = api.get("/api/players?sort=furigana").catch(() => { playerRequest = null; return []; });
+   const allPlayers = await playerRequest;
+   if (refAny.value.trim().toLowerCase() !== q || !Array.isArray(allPlayers)) return;
    allPlayers.filter(p => p.name.toLowerCase().includes(q) || (p.furigana || "").includes(q) ||
      (p.team || "").toLowerCase().includes(q)).slice(0, 8).forEach(p => {
      refAnyList.appendChild(h("div", { className: "autoc-item",
@@ -10358,8 +10400,9 @@ const O = {
  const callBtn = h("button", { className: "btn" });
  const updateFoot = () => {
    const blocked = selMatch && (selMatch.blocks || []).length > 0;
-   const ready = !!(selMatch && selectedTable);
-   callBtn.textContent = blocked ? "強制呼出" : "呼ぶ";
+   const hard = selMatch?.blocks?.some(b => b.type !== "priority");
+   const ready = !!(selMatch && selectedTable && !hard);
+   callBtn.textContent = hard ? "試合・審判中" : blocked ? "優先順を変更して呼ぶ" : "呼ぶ";
    callBtn.disabled = !ready;
    callBtn.style.opacity = ready ? "1" : ".5";
    callBtn.style.cursor = ready ? "pointer" : "not-allowed";
@@ -10371,9 +10414,9 @@ const O = {
    warnEl.innerHTML = "";
    if (blocks.length) {
      warnEl.style.display = "block";
-     warnEl.appendChild(h("div", { className: "font-bold mb-1" }, "[警告] 審判担当中の選手がいます (敗者審判ルール)"));
+     warnEl.appendChild(h("div", { className: "font-bold mb-1" }, "呼び出しを待つ理由"));
      blocks.forEach(b => warnEl.appendChild(h("div", {}, `・${b.player_name}: ${b.label}`)));
-     warnEl.appendChild(h("div", { className: "mt-2 text-xs" }, "「強制呼出」を押すと担当中でも呼出します。"));
+     warnEl.appendChild(h("div", { className: "mt-2 text-xs" }, blocks.some(b=>b.type!=="priority") ? "試合または審判の終了後に呼び出してください。" : "先に呼ぶ場合は、優先順の変更を確認してください。"));
    } else { warnEl.style.display = "none"; }
    teamHint.style.display = (selMatch && /団体|チーム/.test(selMatch.event || "")) ? "block" : "none";
    updateFoot();
@@ -10406,13 +10449,13 @@ const O = {
    if (refSource === "manual" && !manualRefName.trim()) return toast("審判の氏名を入力してください", "err");
    // まずは force なしで試行し、サーバーが拘束を返したら確認ダイアログ経由で強制呼出する
    // (#190: 以前は force:blocked を初回送信し確認をスキップしていた不具合を修正)
-   const r = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: false }, { tag: selMatch.id });
+   const r = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: false }, { tag: selMatch.id, token:selMatch.op_token, tid:selMatch.tournament_id });
    if (r.queued) { flowModal.remove(); return toast("オフライン: 呼出を保存しました（未送信" + api.pendingCount() + "件・接続復帰後に自動送信）", "warn"); }
    if (r.error) {
-     if (r.blocked) {
-       const msg = "審判担当中のため呼べません:\n" + r.blocked.map(b => `・${b.player_name}: ${b.locked_by_label}`).join("\n") + "\n\n強制呼出しますか？";
+     if (r.blocked && r.can_force) {
+       const msg = "先に行う種目があります\n" + r.blocked.map(b => `・${b.player_name}: ${b.locked_by_label}`).join("\n") + "\n\n強制呼出しますか？";
        if (!confirm(msg)) return;
-       const r2 = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: true }, { tag: selMatch.id });
+       const r2 = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: true }, { tag: selMatch.id, token:selMatch.op_token, tid:selMatch.tournament_id });
        if (r2.queued) { flowModal.remove(); return toast("オフライン: 強制呼出を保存しました（接続復帰後に送信）", "warn"); }
        if (r2.error) return toast(r2.error, "err");
        toast(`コート${selectedTable}に強制呼出`, "ok");
@@ -11439,14 +11482,14 @@ const O = {
  winnerSlot = hScore > aScore ? 1 : 2; ws = Math.max(hScore, aScore); ls = Math.min(hScore, aScore); tie_results = [];
  }
  const body = { winner_slot: winnerSlot, sets: [], winner_sets: ws, loser_sets: ls, tie_results };
- let r = await api.opSend("POST", `/api/matches/${m.id}/${isCorrect ? "correct" : "finish"}`, body, { tag: m.id });
+ let r = await api.opSend("POST", `/api/matches/${m.id}/${isCorrect ? "correct" : "finish"}`, body, { tag: m.id, token:m.op_token, tid:m.tournament_id });
  if (r.queued) { document.querySelector(".modal-bg")?.remove();
  return toast("オフライン: 結果を保存しました(接続復帰後に自動送信)", "warn"); }
  // 連続マッチ禁止違反 → 確認のうえ force で再送(オーダーはコート上の事実なので記録自体は許す)
  if (r.error && r.needs_force) {
  if (!confirm("オーダーが連続マッチ禁止に違反しています:\n" + r.error + "\n\nこのまま強制保存しますか？")) return;
  r = await api.opSend("POST", `/api/matches/${m.id}/${isCorrect ? "correct" : "finish"}`,
-   Object.assign({ force: true }, body), { tag: m.id });
+   Object.assign({ force: true }, body), { tag: m.id, token:m.op_token, tid:m.tournament_id });
  if (r.queued) { document.querySelector(".modal-bg")?.remove();
  return toast("オフライン: 結果を保存しました(接続復帰後に自動送信)", "warn"); }
  }
@@ -11631,7 +11674,7 @@ const O = {
  const r = await api.opSend("POST", `/api/matches/${m.id}/finish`, {
  winner_slot: winnerSlot, sets,
  winner_sets: wsCount, loser_sets: lsCount,
- }, { tag: m.id });
+ }, { tag: m.id, token:m.op_token, tid:m.tournament_id });
  if (r.queued) { document.querySelector(".modal-bg")?.remove();
    return toast("オフライン: 結果を保存しました。接続復帰後に自動送信します（未送信" + api.pendingCount() + "件）", "warn"); }
  if (r.error) return toast(r.error, "err");
@@ -11646,7 +11689,7 @@ const O = {
  const wn = winnerSlot === 1 ? m.player1_name : m.player2_name;
  if (!confirm(`「${wn}」の不戦勝として記録します。\n(この試合は選手の戦績・参加記録に算入されません)`)) return;
  const r = await api.opSend("POST", `/api/matches/${m.id}/finish`, {
- winner_slot: winnerSlot, sets: [], winner_sets: 0, loser_sets: 0, walkover: true }, { tag: m.id });
+ winner_slot: winnerSlot, sets: [], winner_sets: 0, loser_sets: 0, walkover: true }, { tag: m.id, token:m.op_token, tid:m.tournament_id });
  if (r.queued) { document.querySelector(".modal-bg")?.remove();
    return toast("オフライン: 不戦勝を保存しました（接続復帰後に自動送信）", "warn"); }
  if (r.error) return toast(r.error, "err");
@@ -11754,7 +11797,7 @@ const O = {
 
  async uncallMatch(id) {
  if (!confirm("この試合をコートから戻しますか？")) return;
- const r = await api.opSend("POST", `/api/matches/${id}/uncall`, {}, { tag: id });
+ const r = await api.opSend("POST", `/api/matches/${id}/uncall`, {}, { tag: id, token:O.state?.on_table.find(m=>m.id===id)?.op_token, tid:O.tournamentId });
  if (r && r.queued) return toast("オフライン: コートから戻す操作を保存しました（接続復帰後に自動送信）", "warn");
  toast("コートから戻しました", "ok");
  O.reload();
@@ -13755,7 +13798,7 @@ const O = {
  ),
  h("label", { className: "flex gap-2 mt-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "impRegen", checked: "" }),
- h("span", {}, "既存ブラケットを上書き（同種目の試合を削除）"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  ),
  h("label", { className: "flex gap-2 mt-1", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "impAutoCreate", checked: "" }),
@@ -13776,12 +13819,14 @@ const O = {
  data.regenerate = document.getElementById("impRegen").checked;
  data.auto_create_players = document.getElementById("impAutoCreate").checked;
 
- const r = await api.post(`/api/tournaments/${O.tournamentId}/bracket/import`, data);
+ const r = await BracketImport.run(O.tournamentId, data);
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
+ const fails = BracketImport.failedText(r);
  const msg = r.imported
  ? `${r.imported.length}種目読み込み完了`
  : `${r.event} 読み込み完了（${r.total_matches}試合, ${r.new_players || 0}人新規）`;
- toast(msg, "ok");
+ if (fails) toast("一部失敗: " + fails, "err"); else toast(msg, "ok");
  document.querySelector(".modal-bg")?.remove();
  O.reload();
  } }, "読み込む");
@@ -14362,7 +14407,7 @@ const EnT = {
  h("div", { className: "field mt-2" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
  h("input", { type: "checkbox", id: "enImpReplace", checked: "" }),
- h("span", {}, "既存の出場選手を置き換える (同一種目をクリア)"),
+ h("span", {}, "今ある同じ種目の表と入れ替える（今の試合は消えます。申込は消えません）"),
  )),
  h("div", { className: "field" },
  h("label", { className: "flex gap-2", style: { alignItems: "center" } },
@@ -14387,13 +14432,14 @@ const EnT = {
  catch (e) { return toast("JSON 解析失敗: " + e.message, "err"); }
  data.regenerate = document.getElementById("enImpReplace").checked;
  data.auto_link_to_players = document.getElementById("enImpAutoLink").checked;
- const r = await api.post(
- `/api/tournaments/${EnT.tournamentId}/bracket/import`, data);
+ const r = await BracketImport.run(EnT.tournamentId, data);
+ if (!r) return;
  if (r.error) return toast(r.error, "err");
+ const fails = BracketImport.failedText(r);
  const summary = r.imported
  ? r.imported.map(x => `${x.event}: ${x.entrants_created || 0}名`).join(", ")
  : `${r.entrants_created || 0}名取込`;
- toast("取込成功: " + summary, "ok");
+ if (fails) toast("一部失敗: " + fails, "err"); else toast("取込成功: " + summary, "ok");
  document.querySelector(".modal-bg")?.remove();
  EnT.reload();
  } }, "取込");

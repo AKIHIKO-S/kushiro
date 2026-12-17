@@ -162,6 +162,10 @@ jobs:
             fi
             # 番号は全ヘルスチェックが通過してから確定する。単独の再起動では変更しない。
             sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
+            # 試演サーバーには表示する版番号だけを渡す。
+            if sudo systemctl is-active --quiet ktta-spectator-trial; then
+              sudo install -o ktta-trial -g ktta-trial -m 0644 /var/data/ktta-release-version /var/lib/ktta-spectator-trial/ktta-release-version
+            fi
             # 申込DBとは別の送信記録を実際にR2で読み戻してから完了とする。
             sudo bash /opt/ktta/deploy/enable-entry-mail-r2.sh
             echo ""

@@ -2,7 +2,12 @@
 (() => {
   "use strict";
   const { h } = TT;
-  let selected, expanded = false;
+  let selected, expanded = false, view = {};
+  const normalize = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s/g, "");
+  // 台番号と選手はサーバーのまま。表示座標と本部の方角だけを観客ごとに回す。
+  function rotate(x,y,cols,rows,r) {
+    return [[x,y],[rows+1-y,x],[cols+1-x,rows+1-y],[y,cols+1-x]][r];
+  }
 
   function elapsed(m, prefix = "経過 ") {
     const stamp = m.called_at || m.started_at;
@@ -72,6 +77,10 @@
   function render(s, { assign, open, actions }) {
     const { court_cols: cols, hq_position: hq = "bottom", id } = s.tournament;
     const admin = !!assign;
+    if (view.id !== id) {
+      view = { id, q:"", rotation:0 };
+      try { view.rotation = Number(localStorage.getItem("ktta:orientation:"+id)) & 3; } catch {}
+    }
     const occupied = s.tables.filter(t => t.match);
     const extra = occupied.filter(t => t.is_extra).length;
     // 大会変更・台の再使用時は前の試合を持ち越さない。
@@ -81,7 +90,7 @@
     const detail = h("div", { className: "cb-detail" });
     const list = h("div", { className: "cb-list" });
     const map = h("div", { className: "cb-map" });
-    const board = h("div", { className: "cb-board" }, map,
+    const board = h("div", { className: admin ? "cb-board" : "cb-board cb-viewer" }, map,
       h("div", { className: "cb-aside" }, detail, list));
     const floor = h("div", { className: "cb-floor cb-hq-" + hq },
       h("div", { className: "cb-hq" }, "本部"), grid);
@@ -95,12 +104,29 @@
       zoom.textContent = expanded ? "全体表示" : "拡大";
     }
     size();
+    const directions = ["bottom","left","top","right"];
+    const hint = h("p", { className:"cb-orientation", role:"status" });
+    const rows = s.tournament.court_rows;
+    function orient(step) {
+      const r = view.rotation = (view.rotation + step) % 4;
+      if (step) try { localStorage.setItem("ktta:orientation:"+id,String(r)); } catch {}
+      const edge = (Math.max(0,directions.indexOf(hq))+r)%4;
+      floor.className = "cb-floor cb-hq-" + directions[edge] + (expanded ? " is-expanded" : "");
+      floor.style.setProperty("--cb-cols", r%2 ? rows : cols);
+      s.tables.forEach((t,i) => {
+        const [x,y] = rotate(t.display_col,t.display_row,cols,rows,r);
+        Object.assign(grid.children[i].style, { gridColumn:String(x), gridRow:String(y) });
+      });
+      hint.textContent = "本部は" + ["手前","左側","奥","右側"][edge] + "　" + occupied.length + "台使用中 ／ 全" + s.tables.length + "台";
+      if (step) reveal();
+    }
+    const turn = (step,label) => h("button", { type:"button", className:"cb-zoom", onClick:()=>orient(step) },label);
     const count = (label, n) => h("span", {}, label + " ", h("b", {}, n));
     map.append(h("div", { className: "cb-map-title" },
-      h("h2", {}, "コート配置"),
+      h("h2", {}, "台配置"),
       h("div", { className: "cb-counts" }, count("使用中", occupied.length),
         count("空き", s.tables.length - occupied.length), count("全", s.tables.length)),
-      cols >= 4 ? zoom : null),
+      admin ? null : turn(1,"90° 回転"), admin ? null : turn(2,"反対側"), zoom),
       h("div", { className: "cb-scroll" }, floor));
     if (extra) map.append(h("p", { className: "cb-extra" }, "使用中のうち団体追加 " + extra + "コート"));
     function focus(t, cell) {
@@ -150,26 +176,65 @@
       if (t === initial) focus(t, cell);
     }
     if (!initial) selected = null;
+    function reveal() {
+      const cell = grid.querySelector('[aria-current="true"]'), scroll = floor.parentElement;
+      if (!cell || !scroll) return;
+      const box = cell.getBoundingClientRect(), outer = scroll.getBoundingClientRect();
+      scroll.scrollLeft += box.left - outer.left + (box.width - outer.width)/2;
+    }
+    if (!admin) {
+      orient(0);
+      map.append(hint);
+      const msg = h("small", { role:"status" });
+      const input = h("input", { "data-od":"watch", type:"search", "aria-label":"試合中の選手名・所属・台番号で検索",
+        placeholder:"選手名・所属・台番号を検索", value:view.q, onInput:() => { view.q = input.value; find(true); } });
+      const find = changed => {
+        const q = normalize(view.q);
+        const hits = [];
+        s.tables.forEach((t,i) => {
+          const m = t.match;
+          const hit = q && (/^\d+(?:番?台)?$/.test(q) ? parseInt(q) === t.table_no :
+            m && normalize([...names(m,1),...names(m,2),m.player1_team,m.player2_team,m.event].join(" ")).includes(q));
+          grid.children[i].classList.toggle("cb-found",!!hit);
+          if (hit) hits.push([t, grid.children[i]]);
+        });
+        msg.textContent = q ? hits.length ? "該当 " + hits.length + "台　" + hits.slice(0,8).map(([t])=> t.table_no+"番台"+(t.match?"":"（空き）")).join("・") : "該当する台がありません" : "";
+        if (changed && hits[0]?.[0].match) { focus(...hits[0]); reveal(); }
+      };
+      map.prepend(h("div", { className:"cb-find" },input,msg));
+      find(false);
+      zoom.addEventListener("click",reveal);
+    }
     requestAnimationFrame(TT.startElapsedTicker);
     return { board, list, map };
   }
   // 速報で描画し直した際も、拡大中の位置とキーボード操作中の台を維持する。
   function capture(root) {
     const active = document.activeElement;
-    return { left: root.querySelector(".cb-scroll")?.scrollLeft || 0,
+    return { action: root.contains(active) && active.dataset.od, caret:active.selectionStart,
+      queue:root.querySelector(".od-rows")?.scrollTop, live:root.querySelector(".od-live")?.scrollTop,
+      left: root.querySelector(".cb-scroll")?.scrollLeft || 0,
       top: root.querySelector(".cb-list")?.scrollTop || 0,
       status: root.querySelector(".cb-list [data-status][aria-pressed=true]")?.dataset.status,
       court: root.contains(active) ? active.dataset.court : null,
       tab: root.contains(active) ? active.dataset.status : null };
   }
   function restore(root, prior) {
-    if (prior.left) root.querySelector(".cb-scroll").scrollLeft = prior.left;
-    if (prior.top && prior.status === root.querySelector(".cb-list [data-status][aria-pressed=true]")?.dataset.status) {
+    for (const [key,css] of [["left",".cb-scroll"],["queue",".od-rows"],["live",".od-live"]]) {
+      const box = root.querySelector(css);
+      if (box && prior[key]) box[key === "left" ? "scrollLeft" : "scrollTop"] = prior[key];
+    }
+    if (prior.action) {
+      const target = root.querySelector('[data-od="'+CSS.escape(prior.action)+'"]');
+      target?.focus({ preventScroll:true });
+      if (prior.caret != null) target?.setSelectionRange?.(prior.caret, prior.caret);
+    }
+    if (prior.top && root.querySelector(".cb-list") && prior.status === root.querySelector(".cb-list [data-status][aria-pressed=true]")?.dataset.status) {
       root.querySelector(".cb-list").scrollTop = prior.top;
     }
     const selector = prior.court ? '[data-court="' + prior.court + '"]'
       : prior.tab ? '[data-status="' + prior.tab + '"]' : "";
     if (selector) root.querySelector(selector)?.focus({ preventScroll: true });
   }
-  TT.courtBoard = { render, elapsed, duration, names, capture, restore };
+  TT.courtBoard = { render, rotate, elapsed, duration, names, capture, restore };
 })();

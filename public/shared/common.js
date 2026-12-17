@@ -114,7 +114,11 @@
       return global.LoginSecurity?.request ? global.LoginSecurity.request(url, init) : fetch(url, init);
     },
     async get(url) {
-      const r = await this.request(this.baseUrl + url, { headers: this._headers(), credentials: "same-origin" });
+      const ops = /\/(?:operations|live|ops-version|team-rosters|best8)(?:[?]|$)/.test(url);
+      const r = await this.request(this.baseUrl + url, { headers: this._headers(), credentials: "same-origin",
+        ...(ops ? { cache:"no-store", signal:globalThis.AbortSignal?.timeout?.(10000) } : {}) });
+      const stamp = Number(r.headers?.get?.("X-KTTA-Time"));
+      if (ops && r.ok && stamp > 0) clock = { stamp, at:performance.now() };
       return r.json();
     },
     async post(url, data) {
@@ -163,7 +167,17 @@
     const QMAX = 300;   // 送信待ちの上限。無制限だと localStorage 枯渇(QuotaExceeded)で新規opが黙って落ちる
     const listeners = [];
     function loadQ() { try { return JSON.parse(localStorage.getItem(QKEY) || "[]"); } catch (e) { return []; } }
-    function saveQ(q) { try { localStorage.setItem(QKEY, JSON.stringify((q || []).slice(-QMAX))); } catch (e) {} notify(); }
+    function saveQ(q) {
+      if (q.length > QMAX) return false;
+      try { localStorage.setItem(QKEY, JSON.stringify(q)); } catch (e) { return false; }
+      notify();
+      return true;
+    }
+    const queueError = () => ({ error:"未送信の操作を保存できません。入力画面のまま再接続し、最新の状態を確認してください。" });
+    function removeSent(item) {
+      // 他タブも同時に再送できるため、現在の先頭を無条件で取り除かない。
+      return saveQ(loadQ().filter(x => x.op_id !== item.op_id));
+    }
     function notify() { const n = loadQ().length; listeners.forEach(cb => { try { cb(n, api.online); } catch (e) {} }); }
     function uuid() { try { return crypto.randomUUID(); } catch (e) { return "op-" + Date.now() + "-" + Math.random().toString(16).slice(2); } }
 
@@ -181,7 +195,7 @@
       const headers = api._headers();
       if (item.op_id) headers["X-Op-Id"] = item.op_id;
       return fetch(api.baseUrl + item.url, {
-        method: item.method, headers,
+        method: item.method, headers, signal:globalThis.AbortSignal?.timeout?.(12000),
         body: (item.method === "DELETE") ? undefined : JSON.stringify(item.body || {}),
       }).then(async (r) => ({
         ok: r.ok,
@@ -208,14 +222,27 @@
             break;                        // ネット断: 中断して残す(次回再試行)
           }
           if (res.ok || res.replay) {
-            q = loadQ(); q.shift(); saveQ(q); delivered++;   // 適用成功 or 既適用 → 除去
+            if (!removeSent(item)) break; q = loadQ(); delivered++;   // 適用成功 or 既適用 → 除去
           } else if (res.status >= 500) {
             break;                        // サーバ一時障害: 残して次回再試行
           } else if (res.status === 401 && (item.keep401 || api.keepOn401)) {
             break;                        // 管理のログイン切れ: ログインし直せば送れるので残す
           } else {
             // 4xx(検証/認可/競合)は再送しても通らない。先頭で詰まらせないよう除去し記録。
-            q = loadQ(); const dropped = q.shift(); saveQ(q);
+            const dropped = item;
+            if (item.body?.if_match) {
+              // 氏名は保存せず、送れなかった操作を本部が見直せるようにする。
+              try {
+                const key = "tt_op_review_v2";
+                const rows = JSON.parse(localStorage.getItem(key) || "[]");
+                const b = item.body;
+                rows.push({ tid:b.op_tid, id:item.tag, ts:item.ts, action:item.url.split("/").pop(),
+                  table:b.table_no, winner:b.winner_slot, win:b.winner_sets, loss:b.loser_sets, walkover:b.walkover });
+                localStorage.setItem(key,JSON.stringify(rows));
+              } catch { break; }
+            }
+            if (!removeSent(item)) break;
+            q = loadQ();
             console.warn("opQueue: 恒久エラー(status " + res.status + ")で破棄:", dropped && dropped.url);
             try { if (typeof api.onQueueDrop === "function") api.onQueueDrop(dropped, res.status, res.json); } catch (e) {}
           }
@@ -232,24 +259,25 @@
     api.opSend = async function (method, url, data, opts) {
       opts = opts || {};
       const op_id = opts.op_id || uuid();
-      const body = Object.assign({}, data || {}, { op_id });
+      if (opts.token && api.hasPending(opts.tag)) return { error:"この対戦はすでに送信待ちです。復帰後の台配置を確認してください。" };
+      const body = Object.assign({}, data || {}, { op_id }, opts.token ? { if_match:opts.token, op_tid:opts.tid } : {});
       const item = { op_id, method, url, body, tag: opts.tag || "", ts: Date.now() };
       if (api.keepOn401) item.keep401 = true;   // 管理画面で作った操作
       let res;
       try {
         res = await deliver(item);        // オンライン: 即時送信
       } catch (e) {
-        const q = loadQ(); q.push(item); saveQ(q);   // ネット断: キューへ
+        const q = loadQ(); q.push(item); if (!saveQ(q)) return queueError();   // ネット断: キューへ
         api.online = false; notify();
         return { queued: true, op_id };
       }
       if (res.ok || res.replay) return res.json;       // 適用成功 or 既適用
       if (res.status >= 500) {                         // サーバ一時障害: キューへ積み再試行(取りこぼし防止)
-        const q = loadQ(); q.push(item); saveQ(q); notify();
+        const q = loadQ(); q.push(item); if (!saveQ(q)) return queueError(); notify();
         return { queued: true, op_id, retry: true };
       }
       if (res.status === 401 && item.keep401) {        // ログイン切れ: 送信待ちに残し、ログイン後に自動で送る
-        const q = loadQ(); q.push(item); saveQ(q); notify();
+        const q = loadQ(); q.push(item); if (!saveQ(q)) return queueError(); notify();
         return { queued: true, op_id, auth: true };
       }
       // 同時編集の衝突(他端末が先に確定): 再送しても通らないので通知して呼出側へ返す
@@ -296,11 +324,13 @@
 
   // ── 経過時間 (呼出→現在) を1分ごとにカウントアップ ──
   // 日時文字列(localtime "YYYY-MM-DD HH:MM:SS" or ISO)からの経過分を返す。
+  let clock;
+  function serverNow() { return clock ? clock.stamp + performance.now() - clock.at : Date.now(); }
   function elapsedMinSince(sinceStr) {
     if (!sinceStr) return null;
     const t0 = Date.parse(String(sinceStr).replace(" ", "T"));
     if (isNaN(t0)) return null;
-    const min = Math.floor((Date.now() - t0) / 60000);
+    const min = Math.floor((serverNow() - t0) / 60000);
     return min >= 0 ? min : null;
   }
   function fmtElapsedClock(sinceStr) {
@@ -1337,7 +1367,7 @@
     ratingLabel, ratingBadge,
     lookupFurigana, parsePaste,
     fmtDate, fmtDateShort, fmtDuration, fmtScore, computePlayerStats, playerStatsSection,
-    elapsedMinSince, fmtElapsedClock, startElapsedTicker,
+    serverNow, elapsedMinSince, fmtElapsedClock, startElapsedTicker,
     createPoller, csvText, downloadCSV, downloadJSON, openModal,
     logoHTML, statusBadge,
     HOKKAIDO_BRANCHES, DOUKAI_BRANCHES, normalizeBranch, officialBranch, branchColor, branchColorMap, branchBadge,

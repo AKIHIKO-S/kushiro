@@ -1,6 +1,6 @@
 {
   "name": "ktta-platform",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "KTTA Platform - 釧路卓球協会 大会運営システム",
   "private": true,
   "engines": {

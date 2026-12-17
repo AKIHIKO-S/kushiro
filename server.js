@@ -357,15 +357,20 @@ function _idempSweep(now) {
 // 試合操作だけが、現在の権限と操作対象を確認した後にこの処理を呼ぶ。
 function replayMatchWrite(req, res, next) {
   const opId = (req.body && req.body.op_id) || req.get("X-Op-Id");
-  if (!opId) return next();
-  if (typeof opId !== "string" || opId.length > 256) return res.status(400).json({ error: "操作番号が不正です" });
+  if (!opId && req.body?.if_match == null) return next();
+  if (opId && (typeof opId !== "string" || opId.length > 256)) return res.status(400).json({ error: "操作番号が不正です" });
   const cacheKey = JSON.stringify([req.auth?.principal_type, req.auth?.principal_id,
     req.refTournament?.id, req.refCourt, req.method, req.path, opId]);
-  const hit = _idempCache.get(cacheKey);
+  const hit = opId && _idempCache.get(cacheKey);
   if (hit) {
     if (Date.now() - hit.t <= IDEMP_TTL_MS) { res.set("X-Idempotent-Replay", "1"); return res.status(hit.status).json(hit.body); }
     _idempCache.delete(cacheKey);  // 期限切れ(再送猶予を過ぎた)→破棄して通常処理
   }
+  // 同一操作の応答が消えた場合は上の再送判定を先に通す。
+  if (req.body?.if_match != null && req.body.if_match !== db.operationToken(db.getMatch(req.params.id))) {
+    return res.status(409).json({ conflict: true, error: "他の端末で対戦が変更されました。最新の台配置・結果を確認してください。" });
+  }
+  if (!opId) return next();
   const origJson = res.json.bind(res);
   res.json = (body) => {
     const sc = res.statusCode || 200;
@@ -1666,7 +1671,7 @@ app.get("/api/public/tournaments/:id", requirePublicTournament, (req, res) => {
 // 軽量化が主目的(数百試合で生320KB級→約▲59%)。表示に要る referee_name(「審判: X」を viewer が表示)・
 // note・整形済 sets・tie_results・相方/bracket_number は残す(viewer未使用列のみ除去=描画を壊さない)。
 const PUBLIC_MATCH_OMIT = new Set([
-  "referee_id", "pending_result",
+  "referee_id", "pending_result", "op_token",
   "winner_rating_delta", "loser_rating_delta",
   // next_match_id/next_slot は公開する(#10 観戦のSVG罫線化)。マッチUUID間の参照のみで
   // PIIなし。観戦画面が運営・印刷と同じ共有レイアウト(bracket-layout)で実配線
@@ -4177,7 +4182,7 @@ app.post("/api/tournaments/:id/kumiawase/upload",
       data.regenerate = true;
       data.auto_link_to_players = true;
       data.placement = "as_drawn"; // 取り込んだ表通りに対戦を固定配置 (再シードしない)
-      const r = db.importBracket(req.params.id, data);
+      const r = db.importBracket(req.params.id, data, { require_review: true });
       return res.json({ ...r, source: "kumiawase_chart", used_parser: "parse_pdf_bracket.js" });
     } catch (e) {
       try { fs.unlinkSync(filePath); } catch {}
@@ -4380,7 +4385,7 @@ function sendChainResult(res, tid, filePath, chain, { dryRun, importOpts, source
     for (const ev of events) {
       const r = db.importBracket(tid, Object.assign({
         format: "tabletennis-seed-list-v1", event: ev.event, players: ev.players,
-      }, importOpts));
+      }, importOpts), { require_review: true });
       imported.push({ event: ev.event, format: ev.format, count: ev.players.length, notices: ev.notices || [], result: r });
     }
     done();
@@ -4394,7 +4399,7 @@ function sendChainResult(res, tid, filePath, chain, { dryRun, importOpts, source
     if (data.error) return res.status(400).json({ ...data, used_parser: chain.used_parser });
     if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: chain.used_parser });
     Object.assign(data, importOpts);
-    const r = db.importBracket(tid, data);
+    const r = db.importBracket(tid, data, { require_review: true });
     const out = { ...r, used_parser: chain.used_parser };
     if (source) out.source = source;
     return res.json(out);
@@ -4460,7 +4465,7 @@ app.post("/api/tournaments/:id/entrants/upload-excel",
       if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: "parse_pdf_bracket.js" });
       data.regenerate = regenerate;
       data.auto_link_to_players = autoLink;
-      const r = db.importBracket(req.params.id, data);
+      const r = db.importBracket(req.params.id, data, { require_review: true });
       return res.json({ ...r, used_parser: "parse_pdf_bracket.js" });
     } catch (e) {
       console.error("[parser] PDF parser failed:", e);
@@ -4490,7 +4495,7 @@ app.post("/api/tournaments/:id/entrants/upload-excel",
         if (dryRun) return res.json({ preview: data, message: "解析プレビュー (まだ取込されていません)", used_parser: "parse_template_bracket.js" });
         data.regenerate = regenerate;
         data.auto_link_to_players = autoLink;
-        const r = db.importBracket(req.params.id, data);
+        const r = db.importBracket(req.params.id, data, { require_review: true });
         return res.json({ ...r, used_parser: "parse_template_bracket.js" });
       }
     } catch (e) {
@@ -5253,7 +5258,8 @@ function slimPublicState(st) {
     // next_match_id/referee_id/rating_delta/sets_json 等を全観客へ毎回配布)。liveMatch で内部列のみ落とす。
     // 1得点変化×200観客の差が大きい。再コール系(call_count*/recall_count/called_at)・elapsed_min/pending は
     // /viewer/live がバッジ/呼出時刻として表示するため liveMatch が保持(/matches とは別射影=盤面と整合)。
-    tournament: sanitizeTournamentPublic(st.tournament), tables: st.tables,
+    tournament: sanitizeTournamentPublic(st.tournament),
+    tables: st.tables.map(t => ({ ...t, match: t.match ? liveMatch(t.match) : null })),
     revision: st.revision,
     on_table: (st.on_table || []).map(liveMatch),
     callable: slimCall, waiting: st.waiting,
@@ -5287,6 +5293,8 @@ function getCachedLiveJSON(tid) {
 }
 
 app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
+  res.set("X-KTTA-Time", String(Date.now()));
+  res.set("Cache-Control", "private, no-store");
   const id = req.params.id;
   if (req.query.view === "version" || req.query.view === "matches" || req.query.view === "standings") {
     res.set("Cache-Control", "private, no-store");
@@ -5298,7 +5306,7 @@ app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
   }
   // 管理(進行管理)は常にフレッシュ取得 (キャッシュ非経由)。
   // 審判の報告→承認待ちが本部に即座に届くように。公開 /live はキャッシュ維持で負荷を抑える。
-  const state = db.getOperationState(req.params.id);
+  const state = db.getOperationState(req.params.id, true);
   if (!state) return res.status(404).json({ error: "大会が見つかりません" });
   // この経路も認証必須ではないため、未認証時は埋め込み大会の秘密フィールドを除去 (#1/#14)。
   if (!isAdminAuthed(req)) state.tournament = sanitizeTournamentPublic(state.tournament);
@@ -5510,6 +5518,7 @@ app.post("/api/owner/restore-upload", requireSnapshotOwner, requireCriticalOwner
 });
 
 app.get("/api/public/tournaments/:id/live", requirePublicTournament, (req, res) => {
+  res.set("X-KTTA-Time", String(Date.now()));
   const entry = getCachedLiveJSON(req.params.id);
   if (!entry) return res.status(404).json({ error: "大会が見つかりません" });
   // 進行fingerprint(entry.key)を ETag 化。未変化のポーリングは 304(本体なし)で返し帯域/再シリアライズを節約。
@@ -5520,6 +5529,7 @@ app.get("/api/public/tournaments/:id/live", requirePublicTournament, (req, res) 
 
 // 進行の変化検知用 軽量エンドポイント (クライアントは変化時のみ重い /live を取得)
 app.get("/api/public/tournaments/:id/ops-version", requirePublicTournament, (req, res) => {
+  res.set("X-KTTA-Time", String(Date.now()));
   const fp = db.getOpsFingerprint(req.params.id);
   // fp 自体を ETag 化。未変化のポーリング(大半)は 304 で返し、Cloudflare/ブラウザが安価に再検証できる。
   const tag = (fp && fp.v != null ? fp.v : "0") + "|" + (fp && fp.status || "");
@@ -6113,7 +6123,10 @@ app.get("/api/public/tournaments/:id/bracket/export", requirePublicTournament, (
 app.post("/api/tournaments/:id/bracket/import", requireAdmin, requireCriticalOwner, blockOngoingBracketEdit, (req, res) => {
   const _ev = req.body && req.body.event;
   if (_ev && bracketRevStale(req.params.id, _ev, req.body)) return sendBracketConflict(res, req.params.id, _ev);
-  const r = db.importBracket(req.params.id, req.body || {});
+  // dry_run: 何も書き込まず、申込との結びつき(表にいない申込者・申込のない人・1人に決められない人)を返す。
+  // 本番の取り込みは、確かめることが残っていれば何も書かずに 400 と一覧を返す(entry_review で確かめた内容を受け取る)。
+  if (req.body && req.body.dry_run) return res.json(db.planBracketImport(req.params.id, req.body));
+  const r = db.importBracket(req.params.id, req.body || {}, { require_review: true });
   if (r.error) return res.status(400).json(r);
   if (_ev) db.markSheetDirty(req.params.id, _ev);   // 旧経路の取込(共存フック)
   res.json(_ev ? { ...r, bracket_rev: db.bracketRev(req.params.id, _ev) } : r);
@@ -6612,7 +6625,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
-        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);
