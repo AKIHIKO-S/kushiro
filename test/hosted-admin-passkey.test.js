@@ -141,6 +141,37 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   assert.equal((await confirm(grant, { granted: false }, ownerCookie)).status, 200);
   assert.equal((await who(generalCookie)).principal_type, "admin");
 
+  const oldPlayer = db.createPlayer({ name: "合成 旧姓", team: "架空所属" });
+  const newPlayer = db.createPlayer({ name: "合成 新姓", team: "架空所属" });
+  const merge = "/api/players/" + oldPlayer.id + "/merge";
+  const change = { duplicate_id: newPlayer.id, identity_change: { kind: "surname_change", name_source_id: newPlayer.id } };
+  clock += 16 * 60_000;
+  assert.equal((await confirm(merge, change, generalCookie)).status, 403, "一般のパスキーとキーでは不可");
+  assert.equal((await confirm(merge, change)).status, 403, "キーだけでは不可");
+  const preview = await (await post(merge, { ...change, dry_run: true }, ownerCookie)).json();
+  assert.equal(preview.dry_run, true, "入力中のプレビューでは再認証不要");
+  const apply = { ...change, preview_signature: preview.preview_signature, same_person_confirmed: true };
+  const challenge = await confirm(merge, apply, ownerCookie);
+  assert.equal(challenge.status, 403);
+  assert.equal(challenge.headers.get("x-ktta-confirm"), "passkey", "専用キーがあっても古い本人確認では不可");
+  assert.equal(db.getPlayer(newPlayer.id).id, newPlayer.id);
+  ownerCookie = await deviceLogin(ownerDevice, ownerCookie, true);
+  const foreign = await request(merge, { method: "POST", body: apply, cookie: ownerCookie, source: "https://untrusted.example.invalid" });
+  assert.equal(foreign.status, 403);
+  const applied = await post(merge, apply, ownerCookie);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  const { merge_id } = await applied.json();
+  assert.ok(merge_id);
+  assert.equal(db.getPlayer(newPlayer.id).id, oldPlayer.id);
+  assert.equal(db.getPlayer(oldPlayer.id).identity_history[0].old_name, oldPlayer.name);
+  const undo = await post("/api/player-merges/" + merge_id + "/undo", {}, ownerCookie);
+  assert.equal(undo.status, 403);
+  assert.equal(undo.headers.get("x-ktta-confirm"), "owner", "取り消しの制限は維持する");
+  const audit = await (await request("/api/owner/audit", { cookie: ownerCookie })).json();
+  for (const kind of ["approved", "critical"]) {
+    assert.ok(audit.security.events.some(e => e.kind === kind && e.route === "/api/players/:id/merge"));
+  }
+
   assert.equal((await post(auth + "/backup-codes", {}, ownerCookie)).status, 403);
   const backup = (await (await confirm(auth + "/backup-codes", {}, ownerCookie)).json()).codes[0];
   const reset = accounts.issueReset(owner.email);

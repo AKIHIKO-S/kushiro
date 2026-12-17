@@ -732,19 +732,35 @@ function requireOwnerProof(req, res, next) {
   if (isOwnerKeyHolder(req)) return next();
   return requireRecentLogin(req, res, next);
 }
+function confirmRecentOwnerPasskey(req, res, session) {
+  if (session.kind !== "account" || session.auth_method !== "passkey") {
+    res.status(403).json({ error: "オーナーの個人アカウントでパスキーを使ってログインしてください" });
+    return false;
+  }
+  if (!session.signed_in_at || Date.now() - session.signed_in_at > RECENT_LOGIN_MS) {
+    req.ownerChallenge = true;
+    res.set("X-KTTA-Confirm", "passkey").status(403).json({ relogin: true, error: "パスキーで再確認してください" });
+    return false;
+  }
+  return true;
+}
+function recordCriticalApproval(req, res, next) {
+  try {
+    securityMonitor.record("approved", { ip: clientIp(req), subject: sessionOf(req).principal_id,
+      method: req.method, route: req.route.path });
+  } catch {
+    return res.status(503).json({ error: "監査記録を保存できないため、重要操作を中止しました。" });
+  }
+  req.criticalAction = true;
+  next();
+}
 // 認可は実行経路で行う。個人のログインを共通キーで置き換えず、操作後に確認状態も残さない。
 function requireCriticalOwner(req, res, next) {
   if (!PASSKEY_REQUIRED) return IS_PROD ? requireOwnerKeyHolder(req, res, next) : next();
   const s = sessionOf(req);
   if (s?.principal_type !== "owner") return res.status(403).json({ error: "オーナー権限が必要です" });
   if (!OWNER_KEY) return res.status(503).json({ error: "専用のオーナーキーが設定されていないため実行できません" });
-  if (s.kind === "account") {
-    if (s.auth_method !== "passkey") return res.status(403).json({ error: "パスキーでログインしてください" });
-    if (!s.signed_in_at || Date.now() - s.signed_in_at > RECENT_LOGIN_MS) {
-      req.ownerChallenge = true;
-      return res.set("X-KTTA-Confirm", "passkey").status(403).json({ relogin: true, error: "パスキーで再確認してください" });
-    }
-  }
+  if (s.kind === "account" && !confirmRecentOwnerPasskey(req, res, s)) return;
   const keys = [clientIp(req), "operator:" + s.principal_id];
   if (keys.some(ownerBlocked)) {
     req.ownerProofFailed = true;
@@ -762,13 +778,7 @@ function requireCriticalOwner(req, res, next) {
     return res.status(403).json({ error: "オーナーキーが一致しません。実行していません。" });
   }
   keys.forEach(ownerOk);
-  try {
-    securityMonitor.record("approved", { ip: keys[0], subject: s.principal_id, method: req.method, route: req.route.path });
-  } catch {
-    return res.status(503).json({ error: "監査記録を保存できないため、重要操作を中止しました。" });
-  }
-  req.criticalAction = true;
-  next();
+  return recordCriticalApproval(req, res, next);
 }
 // バックアップを待っている間の権限剥奪・ログアウト・緊急許可終了も反映する。
 function stillAuthorized(req, res) {
@@ -788,6 +798,17 @@ function requireForcedChange(req, res, next) {
 }
 function requireBulkChange(req, res, next) {
   return req.body?.dry_run === true ? next() : requireCriticalOwner(req, res, next);
+}
+// 選手の統合実行だけを本人のパスキーで承認する。統合の取消・他の一括操作は対象外。
+function requirePlayerMergeApproval(req, res, next) {
+  if (!PASSKEY_REQUIRED) return requireBulkChange(req, res, next);
+  const s = sessionOf(req);
+  if (s?.principal_type !== "owner" || s.kind !== "account" || s.auth_method !== "passkey") {
+    return res.status(403).json({ error: "オーナーの個人アカウントでパスキーを使ってログインしてください" });
+  }
+  if (req.body?.dry_run === true) return next();
+  if (!confirmRecentOwnerPasskey(req, res, s)) return;
+  return recordCriticalApproval(req, res, next);
 }
 function requireUploadChange(req, res, next) {
   if (req.body?.dry_run === "1" || req.body?.dry_run === "true") return next();
@@ -2632,7 +2653,7 @@ app.post("/api/player-merge/not-same/remove", requireLedgerOwner, (req, res) => 
   const b = req.body || {};
   res.json(db.unmarkPlayersNotSame(b.a, b.b));
 });
-app.post("/api/players/:id/merge", requireOwner, requireBulkChange, (req, res) => {
+app.post("/api/players/:id/merge", requireOwner, requirePlayerMergeApproval, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
   const b = req.body || {};

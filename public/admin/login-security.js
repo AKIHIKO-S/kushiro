@@ -134,7 +134,9 @@
     const target = new URL(url, location.href);
     if (target.origin !== location.origin || !target.pathname.startsWith("/api/")) return response;
     if (response.headers.get("X-KTTA-Confirm") === "passkey") {
-      if (!await confirmPasskey()) return response;
+      const title = /^\/api\/players\/[^/]+\/merge\/?$/.test(target.pathname)
+        ? "選手を統合するための本人確認" : undefined;
+      if (!await confirmPasskey(title)) return response;
       response = await fetch(target, { ...init, redirect: "error" });
     }
     if (response.status !== 403 || response.headers.get("X-KTTA-Confirm") !== "owner") return response;

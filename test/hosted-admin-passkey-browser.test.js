@@ -123,6 +123,26 @@ test("ブラウザ: パスキー初回登録とオーナー権限付与の再確
   assert.equal(await skip.count(), 0);
   await page.evaluate(() => A.loadPage("#players"));
 
+  const entryA = db.createPlayer({ name: "合成 結合選手", team: "架空所属甲" });
+  const entryB = db.createPlayer({ name: "合成 結合選手", team: "架空所属乙" });
+  now += 16 * 60_000;
+  await page.evaluate(() => A.openMergeDialog());
+  const group = page.getByRole("dialog", { name: "重複選手の結合" });
+  const merge = group.getByRole("button", { name: "同一選手として承認・統合" });
+  const confirmation = page.getByRole("dialog", { name: "選手を統合するための本人確認" });
+  page.once("dialog", d => d.accept());
+  await merge.click();
+  await confirmation.getByRole("button", { name: "閉じる" }).click();
+  assert.equal(db.getPlayer(entryA.id).id, entryA.id);
+  assert.equal(db.getPlayer(entryB.id).id, entryB.id, "本人確認を閉じても統合されない");
+  page.once("dialog", d => d.accept());
+  await merge.click();
+  await confirmation.getByRole("button", { name: "パスキーで本人確認" }).click();
+  await page.getByText("1名を「合成 結合選手」に結合しました", { exact: true }).waitFor();
+  assert.equal(db.getPlayer(entryA.id).id, db.getPlayer(entryB.id).id);
+  assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
+  await group.getByRole("button", { name: "閉じる", exact: true }).last().click();
+
   now += 16 * 60_000;
   await page.evaluate(() => { A.openOwnerPanel(); });
   await page.getByRole("button", { name: "権限付与設定を開く" }).click();

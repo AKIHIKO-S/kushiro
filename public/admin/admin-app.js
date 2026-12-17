@@ -6184,7 +6184,12 @@ Object.assign(A, {
  });
  card.appendChild(h("div", { className: "text-xs text-sub", style: { margin: "4px 0 8px" } }, "↑ 残す選手 (先に登録された方=古いIDを既定選択)"));
  card.appendChild(h("div", { className: "flex gap-2", style: { flexWrap: "wrap" } },
- h("button", { className: "btn btn-sm", onClick: () => A.doMergeGroup(gi, g) }, "同一選手として承認・統合"),
+ h("button", { className: "btn btn-sm", onClick: async event => {
+   const button = event.currentTarget;
+   button.disabled = true;
+   try { await A.doMergeGroup(gi, g); }
+   finally { button.disabled = false; }
+ } }, "同一選手として承認・統合"),
  h("button", { className: "btn btn-sm btn-ghost", title: "この2人は別人として記録し、以後この組は重複候補に出しません。取り消しは下の一覧から行えます",
    onClick: async () => {
      const ids = g.players.map(p => p.id);
@@ -6211,11 +6216,19 @@ Object.assign(A, {
  if (!(await A.ensureOwner())) return;   // 選手マージはオーナー権限
  let ok = 0;
  for (const o of others) {
- const rr = await A.ownerFetch(`/api/players/${survivorId}/merge`, { method: "POST", body: { duplicate_id: o.id } });
- const r = rr.json || {};
- if (!rr.ok || (r && r.error)) toast(`結合失敗 (${o.name}): ${(r && r.error) || rr.status}`, "err");
- else ok++;
+ const rr = await A.ownerFetch(`/api/players/${survivorId}/merge`, { method: "POST", body: { duplicate_id: o.id } }).catch(() => null);
+ if (!rr) {
+   toast("通信が切れました。重複候補を開き直して、結合の結果を確認してください。", "err");
+   break;
  }
+ const r = rr.json || {};
+ if (!rr.ok || r.error) {
+   toast(`結合を中止しました (${o.name}): ${r.error || rr.status}`, "err");
+   break;
+ }
+ ok++;
+ }
+ if (!ok) return;
  A._playerSuggestCache = null;
  toast(`${ok}名を「${survName}」に結合しました`, "ok");
  await A.loadList("players", true);
