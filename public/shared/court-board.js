@@ -9,6 +9,25 @@
     return [[x,y],[rows+1-y,x],[cols+1-x,rows+1-y],[y,cols+1-x]][r];
   }
 
+  // 受付や印刷と同じ種目名判定を使う。選手名や所属から区分を推測しない。
+  function eventInfo(name) {
+    const raw = String(name || "").normalize("NFKC").trim();
+    const abbr = /^(MD|MS|WD|WS|XD)(?:$|[\s(])/i.exec(raw)?.[1].toUpperCase();
+    const group = globalThis.KTTAEventGender?.of(raw.replace(/\bwomen['’]?s\b/gi,"女子")) ||
+      ({M:"male",W:"female",X:"mixed"})[abbr?.[0]] || "";
+    const team = /団体|チーム/.test(raw);
+    const pair = !team && (/ダブルス|複|doubles/i.test(raw) || abbr?.endsWith("D") === true);
+    const kind = team ? "団" : pair ? "複" : /シングルス|単|singles/i.test(raw) || abbr?.endsWith("S") ? "単" : "";
+    const prefix = {male:"男子",female:"女子",mixed:"混合"}[group] || "";
+    const short = raw.replace(/シングルス/g,"単").replace(/ダブルス/g,"複");
+    const label = kind && prefix ? prefix + kind : short;
+    const code = kind && prefix ? prefix[0] + kind : short.slice(0,2);
+    return { group, team, pair, tone: "cb-" + (group || "neutral") + (pair ? " cb-double" : ""), short, label, code };
+  }
+  function eventText(name, text) {
+    return h("span", { className:"cb-discipline " + eventInfo(name).tone }, text ?? name);
+  }
+
   function elapsed(m, prefix = "経過 ") {
     const stamp = m.called_at || m.started_at;
     if (!stamp || m.is_walkover || m.status !== "on_table") return null;
@@ -61,7 +80,7 @@
         h("div", { className: "cb-focus-top" },
           h("b", { className: "cb-live" }, "LIVE"),
           h("strong", {}, "コート" + t.table_no),
-          h("span", {}, [m.event, m.round, t.is_extra && "団体追加"].filter(Boolean).join("　"))),
+          eventText(m.event), h("span", {}, [m.round, t.is_extra && "団体追加"].filter(Boolean).join("　"))),
         h("div", { className: "cb-versus" }, side(1),
           h("div", { className: "cb-center" },
             points ? h("b", {}, points) : null, elapsed(m), !points && !(m.called_at || m.started_at) ? "VS" : null),
@@ -145,17 +164,21 @@
       const title = ["コート" + t.table_no, m ? m.event : "空き", m?.round,
         m && m.player1_name + " 対 " + m.player2_name, t.is_extra && "団体追加", warning,
         points && "速報 " + points, m ? (admin ? "コートの操作" : "試合詳細") : admin && "試合を置く"].filter(Boolean).join("　");
+      const event = eventInfo(m?.event);
       const cell = h(m || admin ? "button" : "div", {
         type: m || admin ? "button" : null, title, "aria-label": m || admin ? title : null, "data-court": t.table_no,
-        className: "cb-cell " + (m ? "is-live" : "is-empty") + (warning ? " has-alert" : ""),
+        className: "cb-cell " + (m ? "is-live " + event.tone : "is-empty") + (warning ? " has-alert" : ""),
         style: { gridRow: String(t.display_row), gridColumn: String(t.display_col) },
         onClick: m ? () => { focus(t, cell); open(t); } : admin ? () => assign(t) : null,
       });
       const number = h("b", { className: "cb-number" }, String(t.table_no).padStart(2, "0"));
-      const event = t.is_extra ? "団体追加" : m?.event?.replace("シングルス", "単").replace("ダブルス", "複");
       const inside = h("span", { className: "cb-tile" },
         h("span", { className: "cb-head" }, number,
-          h("span", { className: "cb-event" }, m ? (event || "進行中") : "空き")));
+          h("span", { className: "cb-event" }, m ? [
+            h("span", { className:"cb-long" }, t.is_extra ? "団体追加" : event.short || "進行中"),
+            h("span", { className:"cb-medium" }, t.is_extra ? "団体追加" : event.label || "進行中"),
+            h("span", { className:"cb-mini" }, t.is_extra ? "追加" : event.code || "試合")
+          ] : "空き")));
       if (m) {
         const short = n => names(m, n).map(name => name.trim().split(/\s/)[0]).join("・");
         inside.append(h("span", { className: "cb-pair" },
@@ -236,5 +259,5 @@
       : prior.tab ? '[data-status="' + prior.tab + '"]' : "";
     if (selector) root.querySelector(selector)?.focus({ preventScroll: true });
   }
-  TT.courtBoard = { render, rotate, elapsed, duration, names, capture, restore };
+  TT.courtBoard = { render, rotate, elapsed, duration, names, eventInfo, eventText, capture, restore };
 })();

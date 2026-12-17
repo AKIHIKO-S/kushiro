@@ -1,4 +1,18 @@
 /* 台の順番・本部の位置は運営と観戦で共通。列は折り返さず、台の幅で表示量を変える。 */
+/* 競技名だけに色を使い、台番号・選手名・注意表示は役割ごとの色に保つ。 */
+.cb-male { --event-ink:var(--st-gx-male-ink); --event-bg:var(--st-gx-male-tint); --event-edge:#adc1dc; --event-on-dark:#bbe0ff; }
+.cb-female { --event-ink:var(--st-gx-female-ink); --event-bg:var(--st-gx-female-tint); --event-edge:#e5b3bb; --event-on-dark:#ffbac6; }
+.cb-mixed { --event-ink:#006252; --event-bg:#e0f4ec; --event-edge:#8bc6b7; --event-on-dark:#84f0d5; }
+.cb-discipline { color:var(--event-ink,var(--st-navy)); font:700 1em/1.5 var(--st-jp); letter-spacing:.02em; overflow-wrap:anywhere; }
+.cb-discipline.cb-double { font-weight:800; }
+.cb-discipline.cb-female.cb-double,.cb-cell.cb-female.cb-double { --event-ink:#b01734; }
+.cb-discipline.cb-male:not(.cb-double),.cb-cell.cb-male:not(.cb-double) { --event-ink:var(--st-navy); }
+.cb-grid .cb-cell.is-live:not([aria-current]) {background:var(--event-bg,var(--st-sky));border-color:var(--event-edge,#aec3df)}
+.cb-grid .cb-cell.is-live:not(.cb-double):not([aria-current]) {background:color-mix(in srgb,var(--event-bg,var(--st-sky)) 48%,white)}
+.cb-cell.is-live .cb-event {color:var(--event-ink,var(--st-navy));font-weight:800}
+.cb-cell[aria-current] .cb-event {color:var(--event-on-dark,white)}
+.cb-focus-top .cb-discipline {color:var(--event-on-dark,white);font-size:14px}
+.cb-event .cb-medium,.cb-event .cb-mini {display:none}
 .cb-board {
   --cb-line: #c9d5e3;
   --cb-muted: #4d6179;
@@ -96,15 +110,12 @@
 @container (max-width: 48px) {
   .cb-tile { padding: 5px 0; min-height: 46px; }
   .cb-number { font-size: 16px; }
-  .cb-head .cb-event, .cb-tile .cb-score, .cb-tile .cb-clock { display: none; }
+  .cb-tile .cb-score, .cb-tile .cb-clock { display: none; }
   .cb-tile .cb-alert { font-size: 0; padding: 0; }
   .cb-alert::before { content: "!"; font-size: 14px; }
-  .is-live .cb-tile:not(:has(.cb-alert))::after { content: "中"; font-size: 12px; }
-  div.is-empty .cb-tile::after { content: "空"; font-size: 12px; }
 }
 @container (min-width: 34px) and (max-width: 48px) {
   .is-live .cb-tile:not(:has(.cb-alert)) .cb-clock { display: block; font-size: 12px; }
-  .is-live .cb-tile:has(.cb-clock):not(:has(.cb-alert))::after { content: none; }
 }
 
 /* 選手DBの個人明細と同じ紺の対戦表示 */
@@ -273,32 +284,46 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 .cb-find small {font-size:13px;color:var(--cb-muted)}
 .cb-find small:empty {display:none}
 .cb-orientation {font-size:13px;text-align:center;color:var(--cb-muted);margin:0 0 10px}
-.cb-viewer .cb-map-title {margin-top:5px;gap:5px;border:0;padding:0}
+.cb-viewer .cb-map-title {margin-top:12px;gap:7px;border:0;padding:0}
 .cb-viewer .cb-map-title button {min-height:44px;padding-inline:9px}
 .cb-viewer .cb-map-title h2 {font-size:17px}
 .cb-board .cb-floor:not(.is-expanded) {min-width:0}
 .cb-board .cb-floor:not(.is-expanded) .cb-grid {gap:4px}
-.cb-board .cb-cell.is-live:not([aria-current]) {background:#eaf0f8;border-color:#aec3df}
 .cb-board .cb-grid .cb-found {outline:3px solid #b97100;outline-offset:-3px}
-.cb-board .cb-floor:not(.is-expanded) .cb-tile {min-height:54px;justify-content:center;padding:4px 0;gap:2px}
-.cb-board .cb-floor:not(.is-expanded) .cb-head {flex-direction:column;gap:2px}
+.cb-board .cb-floor:not(.is-expanded) .cb-tile {min-height:64px;justify-content:center;padding:7px 0;gap:3px}
+.cb-board .cb-floor:not(.is-expanded) .cb-head {flex-direction:column;gap:5px}
 .cb-board .cb-floor:not(.is-expanded) :is(.cb-pair,.cb-add,.cb-tile .cb-clock,.cb-tile .cb-score) {display:none}
-.cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:19px}
-.cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:12px;white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
+.cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:23px;letter-spacing:.015em;font-variant-numeric:tabular-nums}
+.cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:14px;letter-spacing:.025em;line-height:1.35;white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
 .cb-board .cb-spot {border:1px solid var(--cb-line)}
 .cb-board .cb-focus {background:white;color:#132a49;padding:0}
-.cb-board .cb-focus-top {background:#14294b;color:white;padding:7px 10px;gap:8px}
+.cb-board .cb-focus-top {background:#14294b;color:white;padding:10px 12px;gap:5px 10px}
 .cb-board .cb-focus-top strong {color:white;font-size:18px}
 .cb-board .cb-live {font-size:11px}
-.cb-board .cb-versus {padding:12px 6px;gap:3px}
+.cb-board .cb-versus {padding:16px 10px;gap:6px}
+.cb-board .cb-side strong {font-weight:700;line-height:1.55}
+.cb-board .cb-side strong + span {display:block;margin-top:5px}
 .cb-board .cb-center,.cb-board .cb-center b,.cb-board .cb-side strong {color:#14294b}
 .cb-board .cb-side :is(span,small),.cb-board .cb-focus-foot {color:#465b74}
 .cb-board .cb-focus-foot {padding:7px 10px;border-color:var(--cb-line)}
 .cb-board .cb-spot .cb-actions {padding:6px 10px;border:0}
-@container(max-width:48px) {
-  .cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:15px}
-  .cb-board .cb-floor:not(.is-expanded) .is-live .cb-tile:not(:has(.cb-alert))::after {content:"中"}
-  .cb-board .cb-floor:not(.is-expanded) button.is-empty .cb-tile::after {content:"空";font-size:12px}
+/* 台数の多い会場でも、台番号の下に必ず単・複の別を残す。 */
+@container (max-width: 94px) {
+  .cb-event .cb-long {display:none}
+  .cb-event .cb-medium {display:inline}
+  .cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:13px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:21px}
+}
+@container (max-width: 47px) {
+  .cb-event .cb-medium {display:none}
+  .cb-event .cb-mini {display:inline}
+  .cb-board .cb-floor:not(.is-expanded) .cb-tile {min-height:56px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:18px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:12px;letter-spacing:0}
+}
+@container (max-width: 27px) {
+  .cb-board .cb-floor:not(.is-expanded) .cb-event {font-size:11px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-number {font-size:16px}
 }
 @media(max-width:735px) {
   .cb-board.cb-viewer {display:block;margin-top:8px}
@@ -306,10 +331,13 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
   .cb-board .cb-center {font-size:16px}
   .cb-board .cb-center b {font-size:21px}
   .cb-board .cb-center .cb-clock {font-size:13px}
-  .cb-board .cb-floor:not(.is-expanded) .cb-grid {gap:2px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-grid {gap:5px 3px}
+  .cb-board .cb-floor:not(.is-expanded) .cb-tile {min-height:58px;padding-block:6px}
   .cb-board .cb-focus-top strong {font-size:16px}
+  .cb-board .cb-focus-top {gap:5px 8px}
+  .cb-focus-top .cb-discipline {font-size:13px}
   .cb-board .cb-summary {font-size:12px;gap:4px}
   .cb-board .cb-summary b {font-size:15px}
-  .cb-board .cb-scroll {padding:6px 0}
+  .cb-board .cb-scroll {padding:10px 0}
   .cb-viewer .cb-map-title button {font-size:13px;padding-inline:7px}
 }

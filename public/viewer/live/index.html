@@ -480,6 +480,7 @@
 <div id="lvOverlay"></div>
 
 <script src="/shared/common.js?v=20261218-v2"></script>
+<script src="/shared/event-gender.js"></script>
 <script src="/shared/court-board.js?v=20261218-v2"></script>
 <script>
 const { h, api, clear, fmtDate } = TT;
@@ -876,7 +877,7 @@ const LV = {
           const p2Num = m.player2_bracket_number;
           frag.appendChild(h("div", { className: "lv-next" },
             h("div", { className: "lv-next-tag" },
-              `${(m.event || "").slice(0, 10)}`, h("br", {}),
+              TT.courtBoard.eventText(m.event), h("br", {}),
               `${(m.round || "").slice(0, 10)}`),
             h("div", { className: "lv-next-content" },
               p1Num && p1Num > 0
@@ -963,7 +964,7 @@ const LV = {
         ),
       ),
       h("div", { className: "lv-match-meta" },
-        h("div", {}, `${m.event || ""} ${m.round || ""}`),
+        h("div", {}, TT.courtBoard.eventText(m.event), " ", m.round || ""),
         m.referee_name
           ? h("div", { className: "ref" }, "審判: " + m.referee_name)
           : null,
@@ -1004,7 +1005,7 @@ const LV = {
       ),
       h("div", { className: "lv-result-score" },
         h("div", { className: "lv-result-event" },
-          `${m.event || ""}・${m.round || ""}`),
+          TT.courtBoard.eventText(m.event), " ", m.round || ""),
         resultStatus ? h("div", { className: "lv-result-counts" }, resultStatus)
           : h("div", { className: "lv-result-counts" },
           h("span", { className: p1Won ? "winner-pt" : "" }, String(leftSets)),
@@ -1060,8 +1061,8 @@ const LV = {
     const card = h("div", { className: "lv-overlay-card" },
       h("div", { className: "lv-overlay-head" },
         h("div", { className: "lv-overlay-title", id: "lvDetailTitle" },
-          (m.table_no ? "コート " + m.table_no + " · " : "") +
-          (m.event || "") + " " + (m.round || "")),
+          m.table_no ? "コート " + m.table_no + " · " : "",
+          TT.courtBoard.eventText(m.event), " ", m.round || ""),
         h("button", { className: "lv-overlay-close", "aria-label": "閉じる",
           onClick: closeFn }, "×"),
       ),

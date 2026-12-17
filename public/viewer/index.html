@@ -1642,6 +1642,7 @@ body.v-menu-open #tabsIn .tab.active { color:var(--st-navy, #14294a) !important;
 </nav>
 
 <script src="/shared/common.js?v=20261218-v2"></script>
+<script src="/shared/event-gender.js"></script>
 <script src="/shared/court-board.js?v=20261218-v2"></script>
 <script src="/shared/bracket-layout.js"></script>
 <script>
@@ -4294,7 +4295,7 @@ const L = {
    title: "タップで試合詳細", onClick: () => L.showCourtDetail({ match: m, table_no: m.table_no }) },
  h("div", { className: "live-tno" }, "コート" + m.table_no),
  h("div", {},
- h("div", { className: "text-xs text-sub mb-1 lmc-ev" }, `${m.event} ${m.round}`),
+ h("div", { className: "text-xs text-sub mb-1 lmc-ev" }, TT.courtBoard.eventText(m.event), " ", m.round),
  h("div", { className: "lmc-names", style: { fontSize: "14px", fontWeight: 700 } },
  ...V.liveNameLinks(m, 1),
  h("span", { style: { color: "var(--sub)", margin: "0 8px" } }, "VS"),
@@ -4338,7 +4339,7 @@ const L = {
  h("div", { className: "un-ev" },
  isFirst ? h("span", { className: "un-soon" }, "まもなく") : null,
  blocked && reason ? h("span", { className: "un-wait-reason" }, "待機: " + reason) : null,
- h("span", {}, [m.event, m.round].filter(Boolean).join(" "))),
+ h("span", {}, TT.courtBoard.eventText(m.event), " ", m.round)),
  h("div", { className: "un-players" },
  pEl(1),
  h("span", { className: "un-vs" }, "VS"),
@@ -4361,7 +4362,7 @@ const L = {
  const num = (n) => n ? h("span", { className: "tab-bnum" }, "#" + n) : null;
  const team = (t) => t ? h("span", { className: "tab-pteam" }, "(" + t + ")") : null;
  const head = h("div", { className: "tab-row-head" },
-   h("span", { className: "tab-ev" }, [m.event, m.round].filter(Boolean).join(" ")),
+   h("span", { className: "tab-ev" }, TT.courtBoard.eventText(m.event), " ", m.round),
    m.match_label ? h("span", { className: "tab-mlabel" }, m.match_label) : null,
    L.statusChip(m), TT.courtBoard.elapsed(m), TT.courtBoard.duration(m));
  let body;

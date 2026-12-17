@@ -2,12 +2,17 @@
 (() => {
   "use strict";
   const { h } = TT;
+  const { eventText } = TT.courtBoard;
   const el = (cls, ...children) => h("div", { className: "od-" + cls }, children);
   const btn = (text, run, attrs = {}) => h("button", { type: "button", onClick: run, ...attrs }, text);
   const short = text => text.replace(/シングルス/g, "単").replace(/ダブルス/g, "複");
   const norm = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   const pair = m => [m.player1_name, m.player2_name].join(" 対 ");
-  const category = name => /混合|ミックス|mixed/i.test(name) ? 0 : /ダブルス|doubles/i.test(name) ? 1 : /団体|チーム/.test(name) ? 3 : 2;
+  const category = name => {
+    const { group, team, pair } = TT.courtBoard.eventInfo(name);
+    if (team) return 3;
+    return group === "mixed" ? 0 : pair ? 1 : 2;
+  };
   const state = { on_table: "試合中", waiting: "相手待ち", completed: "終了", pending: "呼出前" };
   let prefs = {};
   function build(s, base, handlers) {
@@ -26,7 +31,7 @@
       const active = s.on_table.filter(m => m.event === event);
       const stage = active.sort((a,b) => b.bracket_round - a.bracket_round)[0]?.round;
       const held = matches.filter(m => m.event === event && m.is_blocked).length;
-      stats.append(el("event", h("b", {}, short(event)), h("small", {}, stage || (x.total === x.completed ? "終了" : "未開始")),
+      stats.append(el("event", eventText(event, short(event)), h("small", {}, stage || (x.total === x.completed ? "終了" : "未開始")),
         h("span", {}, active.length + "台", held ? h("strong", { className: "od-amber" }, " 待" + held) : null)));
     }
     map.append(stats, board.querySelector(".cb-detail"));
@@ -57,7 +62,7 @@
     function callRow(m) {
       const b = m.blocks?.[0];
       return el("line" + (b ? " od-wait" : ""), el("match",
-        h("small", {}, m.event + "　" + m.round), h("strong", {}, pair(m)),
+        h("small", {}, eventText(m.event), "　", m.round), h("strong", {}, pair(m)),
         ui.tab === 1 ? h("small", {}, [m.player1_team,m.player2_team].filter(Boolean).join("　／　")) : null),
         b ? el("amber", h("b", {}, b.player_name + (m.blocks.length > 1 ? " ほか" : "")), h("small", {}, short(b.label)))
           : el("ok","呼出可"), button(m), reasons(m));
@@ -67,7 +72,7 @@
       for (const [ev,item] of row.events) {
         const idx = category(ev);
         const stage = (item.table && item.status === "on_table" ? item.table + "番台・" : "") + state[item.status];
-        groups[idx].push(el("stage", h("b", {}, short(ev) + " " + item.round),
+        groups[idx].push(el("stage", eventText(ev,short(ev)), " ", item.round,
           h("small", { className: item.status === "on_table" ? "od-ok" : "" }, stage)));
       }
       const m = row.next, b = m?.blocks?.[0];
@@ -75,8 +80,8 @@
       return el("person", el("who", h("strong", {}, row.p.name), h("small", {}, row.p.team || "所属未登録"),
           !row.p.linked ? h("small", { className:"od-amber" }, "ID未照合") : null),
         groups.slice(0,3).map(g => el("cell", g.length ? g : "—")),
-        el("now", groups[3], b ? el("amber", short(m.event) + "待ち", h("small", {}, b.player_name + " " + short(b.label)))
-          : current ? current.table_no + "番台 試合中" : m ? short(m.event) + " 呼出可" : null),
+        el("now", groups[3], b ? el("amber", eventText(m.event,short(m.event)), " 待ち", h("small", {}, b.player_name + " " + short(b.label)))
+          : current ? current.table_no + "番台 試合中" : m ? [eventText(m.event,short(m.event)), " 呼出可"] : null),
         m ? button(m) : current ? btn("台を確認", () => handlers.open(current)) : null, reasons(m));
     }
     let refreshRows;
@@ -121,7 +126,7 @@
       return el("b", el("sequence", el("head", h("h2", {}, "呼出先"), capacity()),
         el("free", shortcuts.length ? shortcuts : "空き台なし"), queue()),
         el("live", el("head", h("h2", {}, "試合中"), "呼出から長い順"),
-          playing.map(m => btn([h("b",{},m.table_no+"台"), el("match",h("small",{},m.event+"　"+m.round),pair(m)), TT.courtBoard.elapsed(m,"")],
+          playing.map(m => btn([h("b",{},m.table_no+"台"), el("match",h("small",{},eventText(m.event),"　",m.round),pair(m)), TT.courtBoard.elapsed(m,"")],
             () => handlers.open(m), {className:"od-running"}))));
     }
     function draw(focus) {

@@ -78,3 +78,25 @@ test("観戦の4方向で全24台の座標が重複せず、回転しても台�
     assert.equal(seen.size,24);
   }
 });
+
+test("観戦と運営で種目の区分を合わせ、台の幅に応じて単複を読み分けられる", () => {
+  const TT = {};
+  const KTTAEventGender = require("../public/shared/event-gender");
+  vm.runInNewContext(fs.readFileSync(require.resolve("../public/shared/court-board.js"), "utf8"), { TT, KTTAEventGender });
+  for (const [name, tone, label, code] of [
+    ["女子ダブルスAブロック", "cb-female cb-double", "女子複", "女複"],
+    ["混合ダブルス", "cb-mixed cb-double", "混合複", "混複"],
+    ["男女混合ダブルス", "cb-mixed cb-double", "混合複", "混複"],
+    ["ミックスダブルス", "cb-mixed cb-double", "混合複", "混複"],
+    ["一般男子シングルス", "cb-male", "男子単", "男単"],
+    ["女子シングルス（1〜4回戦）", "cb-female", "女子単", "女単"],
+    ["男子複", "cb-male cb-double", "男子複", "男複"],
+    ["ＷＤ", "cb-female cb-double", "女子複", "女複"],
+    ["Women's Doubles", "cb-female cb-double", "女子複", "女複"],
+    ["女子団体", "cb-female", "女子団", "女団"],
+    ["団体戦", "cb-neutral", "団体戦", "団体"],
+  ]) {
+    const e = TT.courtBoard.eventInfo(name);
+    assert.deepEqual([e.tone, e.label, e.code], [tone, label, code], name);
+  }
+});

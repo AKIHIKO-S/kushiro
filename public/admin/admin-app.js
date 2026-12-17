@@ -9865,7 +9865,7 @@ const O = {
    return h("div", { className: "on-table-row" },
      h("div", { className: "cb-row-head" },
        h("b", {}, "コート" + m.table_no),
-       h("span", {}, [m.event, m.round].filter(Boolean).join(" ")), O._elapsedBadge(m)),
+       h("span", {}, TT.courtBoard.eventText(m.event), " ", m.round), O._elapsedBadge(m)),
      side(1), side(2), O.renderTeamMembers(m),
      h("div", { className: "cb-row-foot" },
        h("span", {}, "審判: " + (m.referee_name || "未指定")),
@@ -10116,7 +10116,7 @@ const O = {
  const modal = openModal("コート" + (m.table_no || "?") + " の対戦",
    h("div", { style: { display: "flex", flexDirection: "column", gap: "10px" } },
      h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap" } },
-       h("span", { className: "round-badge" }, `${m.event || ""} ${m.round || ""}`), O._elapsedBadge(m)),
+       h("span", { className: "round-badge" }, TT.courtBoard.eventText(m.event), " ", m.round), O._elapsedBadge(m)),
      h("div", { className: "text-sm", style: { fontWeight: 700 } },
        (m.player1_name || "未定") + "  vs  " + (m.player2_name || "未定")),
      h("div", { className: "text-xs text-sub" }, "「台から戻す」を押すと、この対戦はコールOKの一覧に戻ります。")),
@@ -10132,7 +10132,6 @@ const O = {
    m.player1_team, m.player2_team].filter(Boolean).join(" ").toLowerCase();
  const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
  const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
- const pColor = TT.eventColor(m.event).bg;
  // 選手ピル (番号 + シード印 + 氏名 + ふりがな + 所属)。シードは進行管理で明示(誰がシードか一目で)。
  const seedBadge = (seed, entryRound) => {
    if (!seed || seed < 1) return null;
@@ -10164,8 +10163,7 @@ const O = {
  h("div", { className: "cb-match-info" },
  h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap", marginBottom: "3px" } },
  h("span", { className: "round-badge" },
-   h("span", { className: "ev-priority", style: { background: pColor } }),
-   `${m.event} ${m.round}`),
+   TT.courtBoard.eventText(m.event), " ", m.round),
  isNext ? h("span", { className: "next-tag" }, "次に呼ぶ") : null,
  ),
  h("div", { className: "vs-block" },
@@ -10259,7 +10257,7 @@ const O = {
      className: "btn btn-sm" + (evFilter === key ? "" : " btn-ghost"),
      style: { fontSize: "12px", padding: "3px 10px" },
      onClick: () => { evFilter = key; renderEvChips(); renderMatchList(); } },
-     label + (n != null ? " (" + n + ")" : ""));
+     evFilter === key || key === "all" ? label : TT.courtBoard.eventText(label), n != null ? " (" + n + ")" : "");
    evChipsWrap.appendChild(chip("all", "すべて", callable.length));
    evs.forEach(ev => evChipsWrap.appendChild(chip(ev, ev, cnt[ev])));
  };
@@ -10273,8 +10271,8 @@ const O = {
    }
    Object.entries(byEv).forEach(([ev, ms]) => {
      matchListWrap.appendChild(h("div", { style: { display: "flex", alignItems: "center", gap: "6px",
-       margin: "4px 2px 3px", fontSize: "11px", fontWeight: 700, color: "var(--ink-700)" } },
-       h("span", { className: "ev-priority", style: { background: TT.eventColor(ev).bg } }), ev,
+       margin: "9px 3px 6px", fontSize: "14px", fontWeight: 700, color: "var(--ink-700)" } },
+       TT.courtBoard.eventText(ev),
        h("span", { className: "text-xs text-sub" }, "(" + ms.length + ")")));
      ms.forEach(m => {
        const blocked = (m.blocks || []).length > 0;
