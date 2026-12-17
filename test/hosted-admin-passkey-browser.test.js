@@ -4,7 +4,7 @@ const { once } = require("node:events");
 const path = require("node:path");
 const { authenticator } = require("./_passkey-authenticator");
 
-test("ブラウザ: パスキー初回登録とオーナー権限付与の再確認を通せる", {
+test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付与をそれぞれの本人確認で操作できる", {
   skip: !process.env.KTTA_PLAYWRIGHT_MODULE && "Playwright の指定時に実行",
   timeout: 45000,
 }, async t => {
@@ -142,6 +142,23 @@ test("ブラウザ: パスキー初回登録とオーナー権限付与の再確
   assert.equal(db.getPlayer(entryA.id).id, db.getPlayer(entryB.id).id);
   assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
   await group.getByRole("button", { name: "閉じる", exact: true }).last().click();
+
+  const rename = db.createPlayer({ name: "合成 所属選手", team: "架空中学" });
+  t.mock.method(db, "createSnapshot", async () => ({ name: "synthetic.db" }));
+  now += 16 * 60_000;
+  await page.evaluate(() => { A.openRenameTeamDialog(); });
+  const teams = page.getByRole("dialog", { name: "所属名を統一", exact: true });
+  await teams.getByLabel("変更前の所属名").fill("架空中学");
+  await teams.getByLabel("統一先の所属名").fill("架空中学校");
+  await teams.getByText("「架空中学」から「架空中学校」に統一").waitFor();
+  assert.equal(db.getPlayerRecord(rename.id).team, "架空中学");
+  await teams.getByRole("button", { name: "統一する", exact: true }).click();
+  await page.getByRole("dialog", { name: "オーナーの本人確認" }).getByRole("button", { name: "パスキーで本人確認" }).click();
+  const renamed = page.getByRole("dialog", { name: "所属名を統一しました" });
+  await renamed.waitFor();
+  assert.equal(db.getPlayerRecord(rename.id).team, "架空中学校");
+  assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
+  await renamed.getByRole("button", { name: "閉じる", exact: true }).last().click();
 
   now += 16 * 60_000;
   await page.evaluate(() => { A.openOwnerPanel(); });

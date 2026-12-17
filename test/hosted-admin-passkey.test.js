@@ -146,6 +146,9 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   const merge = "/api/players/" + oldPlayer.id + "/merge";
   const change = { duplicate_id: newPlayer.id, identity_change: { kind: "surname_change", name_source_id: newPlayer.id } };
   clock += 16 * 60_000;
+  const ledgerChallenge = await post("/api/players/entry-furigana/apply", { dry_run: true, changes: [] }, ownerCookie);
+  assert.equal(ledgerChallenge.status, 403);
+  assert.equal(ledgerChallenge.headers.get("x-ktta-confirm"), "passkey", "実行専用の処理は dry_run で認証を省略しない");
   assert.equal((await confirm(merge, change, generalCookie)).status, 403, "一般のパスキーとキーでは不可");
   assert.equal((await confirm(merge, change)).status, 403, "キーだけでは不可");
   const preview = await (await post(merge, { ...change, dry_run: true }, ownerCookie)).json();

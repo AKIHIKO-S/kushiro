@@ -81,7 +81,8 @@ test("一般は個人編集と帳票出力のみ、削除と台帳整備はオ�
     ["DELETE", "/api/tournaments/" + tournament.id + "/brackets"],
     ["DELETE", "/api/tournaments/" + tournament.id + "/entrants"],
     ["POST", "/api/owner/players/delete-all"], ["POST", "/api/admin/purge-submission-pii"],
-    ["POST", "/api/players/normalize-branches"], ["POST", "/api/submissions/" + sub.submission_id + "/delete"],
+    ["POST", "/api/players/cleanup-invalid"], ["POST", "/api/participation/remove"],
+    ["POST", "/api/submissions/" + sub.submission_id + "/delete"],
     ["POST", "/api/tournaments/" + tournament.id + "/roster/commit"],
     ["POST", "/api/admin/snapshots/restore"], ["POST", "/api/owner/restore-upload"],
     ["POST", "/api/tournaments/" + tournament.id + "/entry-restore"],
@@ -110,16 +111,66 @@ test("一般は個人編集と帳票出力のみ、削除と台帳整備はオ�
   const deleted = await (await call("GET", historyPath, owner)).json();
   assert.equal(deleted.edited.action, "delete");
   assert.equal(deleted.edited.role, "オーナー");
-  const normalize = "/api/players/normalize-branches";
-  assert.equal((await call("POST", normalize, owner, { dry_run: true })).status, 200);
+  const cleanup = "/api/players/cleanup-invalid";
+  assert.equal((await call("POST", cleanup, owner, { dry_run: true })).status, 200);
   for (let i = 0; i < 8; i++) {
-    assert.equal((await call("POST", normalize, owner, {}, "wrong-fixture")).status, 403);
+    assert.equal((await call("POST", cleanup, owner, {}, "wrong-fixture")).status, 403);
   }
-  assert.equal((await call("POST", normalize, owner, {}, "fixture-owner")).status, 429);
+  assert.equal((await call("POST", cleanup, owner, {}, "fixture-owner")).status, 429);
   const audit = await (await call("GET", "/api/owner/audit", owner)).json();
   assert.ok(audit.security.alerts.some(a => a.kind === "proof"));
   assert.ok(audit.security.events.some(e => e.kind === "critical" && e.method === "DELETE" && e.route === "/api/players/:id"));
   assert.doesNotMatch(JSON.stringify(audit.security), /fixture-owner|wrong-fixture|合成 選手/);
+});
+
+test("台帳の整備はパスキーだけ。所属名の一括更新は事前バックアップと権限の再確認を維持する", async t => {
+  const owner = await ownerSession();
+  const invite = db.operatorAccounts.issue("ledger-staff@example.invalid");
+  const account = await db.operatorAccounts.accept(invite.token, "Fixture-pass-32", "合成 一般");
+  const staff = db.operatorAccounts.createSession(account.id, null, "passkey");
+  const player = db.createPlayer({ name: "整備 検証", team: "架空中学" });
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const post = (path, body, who = owner) => fetch(origin + path, { method: "POST", body: JSON.stringify(body),
+    headers: { Origin: origin, "Content-Type": "application/json", Cookie: "ktta_session=" + who.token } });
+  let snapshotState = "ok";
+  const snapshot = t.mock.method(db, "createSnapshot", async () => {
+    if (snapshotState === "failed") throw new Error("合成：バックアップ不可");
+    if (snapshotState === "revoked") db.operatorAccounts.setOwner(owner.id, false);
+    return { name: "synthetic.db" };
+  });
+  const bulk = "/api/players/rename-teams";
+  const pairs = [{ from: "架空中学", to: "架空中学校" }];
+  assert.equal((await post(bulk, { pairs }, staff)).status, 403);
+  const pre = await post(bulk, { pairs, dry_run: true });
+  assert.equal(pre.status, 200);
+  assert.equal((await pre.json()).dry_run, true);
+  assert.equal(snapshot.mock.callCount(), 0);
+  assert.equal(db.getPlayerRecord(player.id).team, pairs[0].from);
+  snapshotState = "failed";
+  assert.equal((await post(bulk, { pairs })).status, 500);
+  assert.equal(db.getPlayerRecord(player.id).team, pairs[0].from);
+  snapshotState = "revoked";
+  assert.equal((await post(bulk, { pairs })).status, 403);
+  assert.equal(db.getPlayerRecord(player.id).team, pairs[0].from);
+  assert.equal(db.operatorAccounts.setOwner(owner.id, true).ok, true);
+  snapshotState = "ok";
+  const saved = await post(bulk, { pairs });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).backup, "synthetic.db");
+  assert.equal(db.getPlayerRecord(player.id).team, pairs[0].to);
+  assert.equal(db.listAffiliations(player.id)[0].team, pairs[0].to);
+  assert.equal(snapshot.mock.callCount(), 3);
+  for (const path of ["normalize-categories", "normalize-branches", "infer-branches", "infer-furigana",
+    "branches-by-team", "apply-fill", "entry-furigana/apply"].map(name => "/api/players/" + name).concat("/api/participation/apply")) {
+    const denied = await post(path, {}, staff);
+    assert.equal(denied.status, 403, path);
+    const allowed = await post(path, {});
+    assert.ok([200,400].includes(allowed.status), path);
+    assert.equal(allowed.headers.get("x-ktta-confirm"), null, path);
+  }
 });
 
 test("375pxとPC幅で、権限付与設定を開けて一般アカウントでは台帳の整備が表示されない", {

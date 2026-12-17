@@ -799,16 +799,22 @@ function requireForcedChange(req, res, next) {
 function requireBulkChange(req, res, next) {
   return req.body?.dry_run === true ? next() : requireCriticalOwner(req, res, next);
 }
-// 選手の統合実行だけを本人のパスキーで承認する。統合の取消・他の一括操作は対象外。
-function requirePlayerMergeApproval(req, res, next) {
-  if (!PASSKEY_REQUIRED) return requireBulkChange(req, res, next);
+// 台帳の整備に限り本人のパスキーで承認する。削除・復元などは従来の認可を維持する。
+function approvePlayerMaintenance(req, res, next, preview) {
+  if (!PASSKEY_REQUIRED) return preview ? next() : requireCriticalOwner(req, res, next);
   const s = sessionOf(req);
   if (s?.principal_type !== "owner" || s.kind !== "account" || s.auth_method !== "passkey") {
     return res.status(403).json({ error: "オーナーの個人アカウントでパスキーを使ってログインしてください" });
   }
-  if (req.body?.dry_run === true) return next();
+  if (preview) return next();
   if (!confirmRecentOwnerPasskey(req, res, s)) return;
   return recordCriticalApproval(req, res, next);
+}
+function requirePlayerMaintenance(req, res, next) {
+  return approvePlayerMaintenance(req, res, next, false);
+}
+function requirePlayerMaintenanceWithPreview(req, res, next) {
+  return approvePlayerMaintenance(req, res, next, req.body?.dry_run === true);
 }
 function requireUploadChange(req, res, next) {
   if (req.body?.dry_run === "1" || req.body?.dry_run === "true") return next();
@@ -2526,11 +2532,11 @@ app.post("/api/players/cleanup-invalid", requireOwner, requireBulkChange, backup
   res.json(withBackup(req, db.cleanupInvalidPlayers({ dry_run: dry })));
 });
 // 所属(校名)から小/中/高/大カテゴリを一括自動振り分け (#247)
-app.post("/api/players/normalize-categories", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-categories", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerCategories({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // 支部名の一括整形(取込と同じ normalizeShibuName ルール)。dry_run でプレビュー。
-app.post("/api/players/normalize-branches", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-branches", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerBranches({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // この大会の出場者の支部を1つにそろえる(オーナー限定)。dry_run でプレビュー、適用の直前に自動バックアップ。
@@ -2544,10 +2550,10 @@ app.post("/api/tournaments/:id/players-branch", requireOwner, requireBulkChange,
   res.json(withBackup(req, r));
 });
 // 空欄の支部を入力済みの選手(所属→支部の多数決)から推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-branches", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/infer-branches", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   res.json(db.inferPlayerBranches({ dry_run: !!(req.body && req.body.dry_run) }));
 });
-app.post("/api/players/branches-by-team", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/branches-by-team", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.setBranchesByTeam(b.changes, { dry_run: !!b.dry_run });
   if (r.error) return res.status(400).json(r);
@@ -2558,7 +2564,7 @@ app.post("/api/players/branches-by-team", requireLedgerOwner, requireBulkChange,
 app.post("/api/players/entry-furigana/preview", requireLedgerOwner, (req, res) => {
   res.json(db.previewEntryFurigana());
 });
-app.post("/api/players/entry-furigana/apply", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/entry-furigana/apply", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryFurigana((req.body || {}).changes);
   auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
   res.json(withBackup(req, r));
@@ -2569,7 +2575,7 @@ app.post("/api/participation/preview", requireAdmin, (req, res) => {
   const r = db.participation.preview(req.body || {});
   res.status(r.error ? 400 : 200).json(r);
 });
-app.post("/api/participation/apply", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/apply", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
   const r = db.participation.apply(req.body || {});
   if (r.error) return res.status(400).json(r);
   auditOwner(req, "participation_import " + r.tournaments.length + "大会 " + r.inserted + "件", "");
@@ -2593,11 +2599,11 @@ app.post("/api/participation/link", requireAdmin, (req, res) => {
 app.get("/api/participation/seasons", requireAdmin, (req, res) => res.json({ seasons: db.participation.seasons() }));
 app.get("/api/participation/stats", requireAdmin, (req, res) => res.json(db.participation.stats(req.query.season)));
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-furigana", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/infer-furigana", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));
 });
 // 推測補完のうち人が選んだ行だけを確定書き込み(field=branch|furigana, changes=[{id,to}])。
-app.post("/api/players/apply-fill", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/apply-fill", requireLedgerOwner, requirePlayerMaintenance, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyInferredFill(b.field, b.changes);
   if (r.error) return res.status(400).json(r);
@@ -2612,7 +2618,7 @@ app.post("/api/players/rename-teams/read", requireOwner, express.raw({ type: () 
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.post("/api/players/rename-teams", requireOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/rename-teams", requireOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const dry = !!b.dry_run;
   const r = db.bulkRenameTeams(b.pairs, { dry_run: dry });
@@ -2625,7 +2631,7 @@ app.get("/api/players/rename-team/candidates", requireLedgerOwner, (req, res) =>
   res.setHeader("Cache-Control", "no-store");
   res.json(db.getTeamRenameCandidates());
 });
-app.post("/api/players/rename-team", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
+app.post("/api/players/rename-team", requireLedgerOwner, requirePlayerMaintenanceWithPreview, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.renameTeam(b.from, b.to, { dry_run: !!b.dry_run, exact: b.exact === true });
   if (r.error) return res.status(400).json(r);
@@ -2653,7 +2659,7 @@ app.post("/api/player-merge/not-same/remove", requireLedgerOwner, (req, res) => 
   const b = req.body || {};
   res.json(db.unmarkPlayersNotSame(b.a, b.b));
 });
-app.post("/api/players/:id/merge", requireOwner, requirePlayerMergeApproval, (req, res) => {
+app.post("/api/players/:id/merge", requireOwner, requirePlayerMaintenanceWithPreview, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
   const b = req.body || {};
