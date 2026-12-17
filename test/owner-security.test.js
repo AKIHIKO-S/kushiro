@@ -1,0 +1,155 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const Database = require("better-sqlite3");
+const { createOperatorAccounts } = require("../lib/operator-accounts");
+const { createSecurityMonitor } = require("../lib/security-monitor");
+const { prepare, readPin, recover } = require("../deploy/recover-owner");
+const { authenticator } = require("./_passkey-authenticator");
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ktta-owner-"));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  return path.join(dir, "fixture.db");
+}
+
+test("失敗の集中は同一アカウントでも検知し、通知失敗を再起動後も再試行する", async t => {
+  const file = temp(t);
+  let now = Date.now(), delivered = false;
+  const attempts = [];
+  const open = () => createSecurityMonitor(file, async notice => { attempts.push(notice); return delivered; }, () => now);
+  let monitor = open();
+  t.after(() => monitor.close());
+  const login = { method: "POST", route: { path: "/api/auth/admin/password" }, path: "/api/auth/admin/password",
+    body: { email: "Fixture@example.invalid", password: "private-<script>" } };
+  for (let n = 1; n < 5; n++) monitor.observe(login, 401, "192.0.2." + n);
+  await monitor.flush();
+  assert.equal(attempts.length, 0);
+  monitor.observe(login, 401, "192.0.2.5");
+  await monitor.flush();
+  assert.equal(attempts.length, 1);
+  assert.equal(monitor.report().alerts[0].sent, null);
+  monitor.close();
+  monitor = open();
+  delivered = true;
+  now += 299999;
+  await monitor.flush();
+  assert.equal(attempts.length, 1);
+  now++;
+  await Promise.all([monitor.flush(), monitor.flush()]);
+  assert.equal(attempts.length, 2);
+  assert.equal(monitor.report().alerts[0].sent, now);
+  now++;
+  monitor.observe(login, 429, "192.0.2.6");
+  await monitor.flush();
+  assert.equal(attempts.length, 2);
+  now += 30 * 60000;
+  await monitor.flush();
+  assert.equal(attempts.length, 3);
+  assert.equal(monitor.report().events.length, 6);
+  assert.doesNotMatch(JSON.stringify([monitor.report(), attempts]), /private|@example|192\.0\.2\.|<script>/);
+  assert.equal(fs.statSync(file).mode & 0o077, 0);
+});
+
+test("通知は事務局のみに送信し、接続元や認証情報を含めない", async t => {
+  Object.assign(process.env, { SMTP_USER: "sender@example.invalid", SMTP_PASS: "fixture-only", ADMIN_EMAIL: "office@example.invalid" });
+  const send = t.mock.fn(async () => ({ accepted: ["office@example.invalid"], rejected: [] }));
+  t.mock.method(require("nodemailer"), "createTransport", () => ({ sendMail: send }));
+  const monitor = createSecurityMonitor(":memory:", require("../mailer").sendSecurityAlert);
+  t.after(() => monitor.close());
+  monitor.record("proof", { ip: "192.0.2.1", subject: "account@example.invalid" });
+  await monitor.flush();
+  assert.equal(send.mock.callCount(), 1);
+  assert.ok(monitor.report().alerts[0].sent);
+  const mail = send.mock.calls[0].arguments[0];
+  assert.deepEqual(mail.to, { address: "office@example.invalid" });
+  assert.match(mail.text, /オーナーキーの照合失敗/);
+  assert.doesNotMatch(mail.text, /192\.0\.2|example\.invalid|fixture-only/);
+});
+
+test("監査は入力本文・URL・キーを保管せず、通常の確認画面では警報を出さない", t => {
+  const monitor = createSecurityMonitor(":memory:");
+  t.after(() => monitor.close());
+  const ip = "192.0.2.10";
+  const req = { method: "POST", path: "/api/private-id", route: { path: "/api/auth/admin/backup-codes" },
+    headers: { "X-KTTA-Owner-Confirm": "private" }, query: { token: "<script>" } };
+  monitor.observe({ ...req, ownerChallenge: true }, 403, ip);
+  assert.equal(monitor.report().events.length, 0);
+  monitor.observe({ ...req, body: { changes: [{ field: "<script>" }] } }, 400, ip);
+  monitor.observe({ ...req, route: undefined, query: { field: "union select" } }, 404, ip);
+  monitor.observe({ ...req, ownerProofFailed: true }, 403, ip);
+  for (let n = 0; n < 5; n++) monitor.observe({ ...req, method: "GET" }, 401, ip);
+  assert.deepEqual(monitor.report().alerts.map(row => row.kind).sort(), ["denied", "input", "proof"]);
+  assert.equal(monitor.report().events.length, 8);
+  assert.deepEqual(monitor.report().events.filter(e => e.kind === "input").map(e => e.label), ["SQL操作の疑い", "スクリプトの疑い"]);
+  assert.doesNotMatch(JSON.stringify(monitor.report()), /private|192\.0\.2\.|<script>|union select/);
+});
+
+test("復旧先は事前指定した本人だけ。失効した認証情報を使わずメール再設定と新しいパスキーで戻る", async t => {
+  const base = temp(t);
+  const accounts = createOperatorAccounts(base);
+  const password = "Fixture-pass1";
+  const email = "one@example.invalid";
+  const create = async address => (await accounts.accept(accounts.issue(address).token, password, "合成 担当")).id;
+  const id = await create(email), other = await create("two@example.invalid");
+  const db = new Database(base + ".operators.db");
+  const monitor = createSecurityMonitor(":memory:");
+  t.after(() => { db.close(); monitor.close(); });
+  const site = { rpID: "localhost", origin: "http://localhost" };
+  const enroll = async () => {
+    const opt = await accounts.security.registrationOptions(accounts.profile(id), site);
+    const key = authenticator(site.origin).create(opt.options);
+    assert.equal((await accounts.security.register(id, opt.flow, key, site, "合成端末")).ok, true);
+  };
+  accounts.setOwner(id, true);
+  assert.throws(() => prepare(db, email));
+  await enroll();
+  const pin = prepare(db, email);
+  assert.throws(() => prepare(db, "two@example.invalid"));
+  accounts.disable(id);
+  accounts.setOwner(other, true);
+  const session = accounts.createSession(other, null, "passkey");
+  const reset = accounts.issueReset("two@example.invalid");
+  assert.throws(() => recover(db, "two@example.invalid", pin, monitor));
+  assert.throws(() => recover(db, email, pin, { record() { throw new Error("書込不可"); } }));
+  assert.ok(accounts.session(session.token));
+  assert.equal(accounts.isOwner(id), false);
+  recover(db, email, pin, monitor);
+  assert.equal(accounts.session(session.token), null);
+  assert.equal(accounts.isOwner(other), false);
+  assert.deepEqual(await accounts.accept(reset.token, password), {});
+  assert.deepEqual(await accounts.checkPassword(email, password), {});
+  assert.equal(accounts.security.hasPasskey(id), false);
+  assert.equal(monitor.report().alerts[0].kind, "recovery");
+  const restore = accounts.issueReset(email);
+  assert.equal((await accounts.accept(restore.token, "New-pass2", "", { keepAuthenticators: true })).id, id);
+  const first = accounts.createSession(id, null, "email_otp");
+  assert.equal(accounts.session(first.token).principal_type, "admin");
+  await enroll();
+  assert.equal(accounts.session(first.token), null);
+  const restored = accounts.createSession(id, null, "passkey");
+  assert.equal(accounts.session(restored.token).principal_type, "owner");
+  accounts.security.regenerateBackupCodes(id);
+  recover(db, email, pin, monitor);
+  assert.equal(accounts.session(restored.token), null);
+  assert.equal(accounts.security.hasPasskey(id), false);
+  assert.equal(accounts.security.status(id).backup_codes_left, 0);
+  assert.equal(fs.existsSync(base), false);
+});
+
+test("復旧設定は信頼する所有者の通常ファイルだけ。共有書込・リンク・不正形式を拒否", t => {
+  const file = temp(t);
+  const uid = process.getuid();
+  fs.writeFileSync(file, "a".repeat(64) + "\n", { mode: 0o644 });
+  assert.equal(readPin(file, uid), "a".repeat(64));
+  assert.throws(() => readPin(file, uid + 1));
+  fs.symlinkSync(file, file + ".link");
+  assert.throws(() => readPin(file + ".link", uid));
+  fs.chmodSync(file, 0o664);
+  assert.throws(() => readPin(file, uid));
+  fs.chmodSync(file, 0o644);
+  fs.writeFileSync(file, "invalid");
+  assert.throws(() => readPin(file, uid));
+});

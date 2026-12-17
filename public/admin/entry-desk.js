@@ -714,7 +714,7 @@
     const opCode = () => { try { return (app().ownerOperator && app().ownerOperator()) || ""; } catch (_) { return ""; } };
     const q = (extra) => "?operator=" + encodeURIComponent(opCode()) + (extra || "");
     const download = async (path, fb) => {
-      const res = await fetch(base + path, { headers: app()._ownerHeaders(), credentials: "same-origin" });
+      const res = await api().request(base + path, { headers: app()._ownerHeaders(), credentials: "same-origin" });
       if (!res.ok) { let e = ""; try { e = (await res.json()).error; } catch (_) {} return { ok: false, error: e || ("HTTP " + res.status) }; }
       const blob = await res.blob(), url = URL.createObjectURL(blob), a = doc.createElement("a");
       a.href = url; a.download = KTTAFiles.fromResponse(res, fb); doc.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
@@ -758,7 +758,7 @@
       go.addEventListener("click", async () => {
         if (!root.confirm("この内容で、保存した申込を読み込みます。\n\n新規に入る: " + totalNew + " 件(申込" + cnt.entry_submissions.new + "件)\nすでにあるものは、上書きしません。\n読み込みの直前に、いまのデータの自動バックアップを取ります。\n\n復元しますか？")) return;
         go.disabled = true;
-        const res = await fetch(b + "/entry-restore" + q((p.other_tournament && other.checked ? "&allow_other=1" : "") + (setting.checked ? "&apply_settings=1" : "")),
+        const res = await api().request(b + "/entry-restore" + q((p.other_tournament && other.checked ? "&allow_other=1" : "") + (setting.checked ? "&apply_settings=1" : "")),
           { method: "POST", headers: { ...app()._ownerHeaders(), "Content-Type": "text/plain" }, body: text, credentials: "same-origin" });
         const r = await res.json().catch(() => ({}));
         go.disabled = false;
@@ -857,7 +857,8 @@
       for (const r of rs) {
         let res = null;
         try { res = await api().post("/api/submissions/" + r.submission_id + "/delete", { reason: "運営がまとめて削除" }); } catch (_) {}
-        if (res && !res.error) ok++; else { ng++; why = (res && res.error) || why; }
+        if (res && !res.error) ok++;
+        else { ng = rs.length - ok; why = res?.error || "結果を再確認してください。"; break; }
       }
       S.sel.clear();
       closeSheet(); closeDrawer(true);

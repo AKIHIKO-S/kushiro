@@ -97,6 +97,54 @@
     });
   }
 
+  function askOwnerKey(path, method) {
+    const action = path.endsWith("/players/delete-all") ? "全選手の削除"
+      : /restore/.test(path) ? "バックアップからの復元"
+      : /\/operators\//.test(path) ? "運営アカウントの変更"
+      : /download|entry-backup|export\/all/.test(path) ? "データの書き出し"
+      : method === "DELETE" ? "データの削除" : "重要操作の実行";
+    return new Promise(resolve => {
+      const input = h("input", { type: "password", required: true, autocomplete: "off",
+        className: "input", style: { width: "100%", marginTop: "8px" } });
+      const submit = primary("確認して実行", { type: "submit" });
+      const form = h("form", { "data-login-form": "", autocomplete: "off", className: "ls-stack" },
+        h("label", {}, "オーナーキー", input),
+        h("p", { className: "ls-note" }, "この操作に限り有効です。キーは保存しません。"), submit,
+        secondary("中止する", { onClick: () => modal.querySelector(".modal-close").click() }));
+      const modal = openModal(action + "の確認", form, null, { trapFocus: true });
+      const observer = new MutationObserver(() => {
+        if (!modal.isConnected) { observer.disconnect(); input.value = ""; resolve(null); }
+      });
+      observer.observe(document.body, { childList: true });
+      form.addEventListener("submit", e => {
+        e.preventDefault();
+        if (!input.value || !modal.isConnected) return;
+        resolve(input.value);
+        input.value = "";
+        modal.querySelector(".modal-close").click();
+      });
+      input.focus();
+    });
+  }
+
+  // 実行前の確認要求にだけ応答する。転送先・外部サイトにキーを付けない。通信失敗時は再実行しない。
+  async function request(url, init = {}) {
+    let response = await fetch(url, init);
+    if (response.status !== 403 || response.redirected) return response;
+    const target = new URL(url, location.href);
+    if (target.origin !== location.origin || !target.pathname.startsWith("/api/")) return response;
+    if (response.headers.get("X-KTTA-Confirm") === "passkey") {
+      if (!await confirmPasskey()) return response;
+      response = await fetch(target, { ...init, redirect: "error" });
+    }
+    if (response.status !== 403 || response.headers.get("X-KTTA-Confirm") !== "owner") return response;
+    const key = await askOwnerKey(target.pathname, init.method);
+    if (!key) return response;
+    const headers = new Headers(init.headers);
+    headers.set("X-KTTA-Owner-Confirm", encodeURIComponent(key));
+    return fetch(target, { ...init, headers, mode: "same-origin", redirect: "error", cache: "no-store" });
+  }
+
   function openEnrollment({ finish, cancel }) {
     const feedback = feedbackLine("lsEnrollmentFeedback");
     const stage = h("div", { className: "ls-stack" });
@@ -418,5 +466,5 @@
     } });
   }
 
-  root.LoginSecurity = { supported, passkeyBlock, confirmPasskey, openEnrollment, openCodeStep, openSettings, prompt };
+  root.LoginSecurity = { supported, request, passkeyBlock, confirmPasskey, openEnrollment, openCodeStep, openSettings, prompt };
 })(window);

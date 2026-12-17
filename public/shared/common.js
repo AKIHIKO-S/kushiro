@@ -110,26 +110,29 @@
       }
       return j;
     },
+    request(url, init) {
+      return global.LoginSecurity?.request ? global.LoginSecurity.request(url, init) : fetch(url, init);
+    },
     async get(url) {
-      const r = await fetch(this.baseUrl + url, { headers: this._headers(), credentials: "same-origin" });
+      const r = await this.request(this.baseUrl + url, { headers: this._headers(), credentials: "same-origin" });
       return r.json();
     },
     async post(url, data) {
-      const r = await fetch(this.baseUrl + url, {
+      const r = await this.request(this.baseUrl + url, {
         method: "POST", headers: this._headers(), credentials: "same-origin",
         body: JSON.stringify(data || {})
       });
       return this._json(r);
     },
     async put(url, data) {
-      const r = await fetch(this.baseUrl + url, {
+      const r = await this.request(this.baseUrl + url, {
         method: "PUT", headers: this._headers(), credentials: "same-origin",
         body: JSON.stringify(data || {})
       });
       return this._json(r);
     },
     async del(url) {
-      const r = await fetch(this.baseUrl + url, {
+      const r = await this.request(this.baseUrl + url, {
         method: "DELETE", headers: this._headers(), credentials: "same-origin"
       });
       return this._json(r);

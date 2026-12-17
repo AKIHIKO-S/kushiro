@@ -24,8 +24,9 @@ test("一般は個人編集と帳票出力のみ、削除と台帳整備はオ�
   await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = "http://127.0.0.1:" + server.address().port;
-  const call = (method, path, who, body) => fetch(base + path, {
+  const call = (method, path, who, body, proof) => fetch(base + path, {
     method, headers: { Origin: base, "Content-Type": "application/json",
+      ...(proof ? { "X-KTTA-Owner-Confirm": proof } : {}),
       ...(who ? { Cookie: "ktta_session=" + who.token } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -75,10 +76,50 @@ test("一般は個人編集と帳票出力のみ、削除と台帳整備はオ�
   assert.equal(subHistory.recorded.actor, "合成 一般");
   assert.equal(subHistory.edited, null);
   assert.equal((await call("GET", "/api/tournaments/" + tournament.id + "/reception.html", admin)).status, 200);
-  assert.equal((await call("DELETE", playerPath, owner)).status, 200);
+  for (const [method, path] of [
+    ["DELETE", playerPath], ["DELETE", "/api/tournaments/" + tournament.id],
+    ["DELETE", "/api/tournaments/" + tournament.id + "/brackets"],
+    ["DELETE", "/api/tournaments/" + tournament.id + "/entrants"],
+    ["POST", "/api/owner/players/delete-all"], ["POST", "/api/admin/purge-submission-pii"],
+    ["POST", "/api/players/normalize-branches"], ["POST", "/api/submissions/" + sub.submission_id + "/delete"],
+    ["POST", "/api/tournaments/" + tournament.id + "/roster/commit"],
+    ["POST", "/api/admin/snapshots/restore"], ["POST", "/api/owner/restore-upload"],
+    ["POST", "/api/tournaments/" + tournament.id + "/entry-restore"],
+    ["GET", "/api/owner/db-download"], ["GET", "/api/export/all"],
+  ]) {
+    const denied = await call(method, path, owner);
+    assert.equal(denied.status, 403, path);
+    assert.equal(denied.headers.get("x-ktta-confirm"), "owner", path);
+    assert.equal((await call(method, path, admin, undefined, "fixture-owner")).status, 403, path);
+  }
+  assert.equal((await call("DELETE", "/api/players", owner, undefined, "fixture-owner")).status, 404);
+  const before = db.getPlayers().length;
+  const snapshot = t.mock.method(db, "createSnapshot", async () => {
+    db.operatorAccounts.setOwner(owner.id, false);
+    return { name: "synthetic.db" };
+  });
+  const deleteAll = "/api/owner/players/delete-all";
+  assert.equal((await call("POST", deleteAll, owner, { confirm: before + 1 }, "fixture-owner")).status, 400);
+  assert.equal(snapshot.mock.callCount(), 0);
+  assert.equal((await call("POST", deleteAll, owner, { confirm: before }, "fixture-owner")).status, 403);
+  assert.equal(snapshot.mock.callCount(), 1);
+  assert.equal(db.getPlayers().length, before, "事前バックアップ中の権限剥奪でも削除しない");
+  snapshot.mock.restore();
+  assert.equal(db.operatorAccounts.setOwner(owner.id, true).ok, true);
+  assert.equal((await call("DELETE", playerPath, owner, undefined, "fixture-owner")).status, 200);
   const deleted = await (await call("GET", historyPath, owner)).json();
   assert.equal(deleted.edited.action, "delete");
   assert.equal(deleted.edited.role, "オーナー");
+  const normalize = "/api/players/normalize-branches";
+  assert.equal((await call("POST", normalize, owner, { dry_run: true })).status, 200);
+  for (let i = 0; i < 8; i++) {
+    assert.equal((await call("POST", normalize, owner, {}, "wrong-fixture")).status, 403);
+  }
+  assert.equal((await call("POST", normalize, owner, {}, "fixture-owner")).status, 429);
+  const audit = await (await call("GET", "/api/owner/audit", owner)).json();
+  assert.ok(audit.security.alerts.some(a => a.kind === "proof"));
+  assert.ok(audit.security.events.some(e => e.kind === "critical" && e.method === "DELETE" && e.route === "/api/players/:id"));
+  assert.doesNotMatch(JSON.stringify(audit.security), /fixture-owner|wrong-fixture|合成 選手/);
 });
 
 test("375pxとPC幅で、権限付与設定を開けて一般アカウントでは台帳の整備が表示されない", {

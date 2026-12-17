@@ -450,7 +450,7 @@ Object.assign(A, {
 
  const downloadSnap = async (name) => {
    try {
-     const res = await fetch("/api/admin/snapshots/download", {
+     const res = await api.request("/api/admin/snapshots/download", {
        method: "POST",
        headers: A._ownerHeaders(),
        body: JSON.stringify({ name }),
@@ -466,7 +466,7 @@ Object.assign(A, {
  };
  const restoreSnap = async (name) => {
    if (!confirm("「" + name + "」で現在のデータを上書き復元します。\n直前の状態は自動で安全網バックアップに保存されます。\n復元後サーバーが再起動します。続行しますか？")) return;
-   const rr = await A.withOwnerProof(() => A.ownerFetch("/api/admin/snapshots/restore", { method: "POST", body: { name } }));
+   const rr = await A.ownerFetch("/api/admin/snapshots/restore", { method: "POST", body: { name } });
    const r = rr.json || {};
    if (r && r.ok) {
      toast("復元しました。サーバー再起動を待っています…", "ok");
@@ -520,10 +520,8 @@ Object.assign(A, {
      const fd = new FormData(); fd.append("file", f);
      const hd = A._ownerHeaders(); delete hd["Content-Type"];   // multipart は境界をブラウザに任せる
      try {
-       const result = await A.withOwnerProof(async () => {
-         const res = await fetch("/api/owner/restore-upload", { method: "POST", headers: hd, body: fd });
-         return { status: res.status, ok: res.ok, json: await res.json().catch(() => ({})) };
-       });
+       const res = await api.request("/api/owner/restore-upload", { method: "POST", headers: hd, body: fd });
+       const result = { status: res.status, ok: res.ok, json: await res.json().catch(() => ({})) };
        if (result.ok && result.json.ok) { toast("アップロードから復元しました。サーバー再起動を待っています…", "ok"); setTimeout(() => location.reload(), 5000); }
        else { upBtn.disabled = false; upBtn.textContent = "アップロードして復元"; toast("復元失敗: " + (result.json.error || result.status), "err"); }
      } catch (e) { upBtn.disabled = false; upBtn.textContent = "アップロードして復元"; toast("通信エラー: " + e.message, "err"); }
@@ -3668,7 +3666,7 @@ Object.assign(A, {
  if (format && format !== "auto") fd.append("format", format);
  if (eventHint) fd.append("event", eventHint);
  try {
- const resp = await fetch(`/api/tournaments/${tournamentId}/entrants/upload-excel`, {
+ const resp = await api.request(`/api/tournaments/${tournamentId}/entrants/upload-excel`, {
  method: "POST",
  credentials: "same-origin",
  body: fd,
@@ -4663,7 +4661,7 @@ Object.assign(A, {
        const f = inp.files && inp.files[0]; if (!f) return;
        const post = async (qs) => {
          const fd = new FormData(); fd.append("file", f);
-         const resp = await fetch(`/api/tournaments/${t.id}/bracket/import-xlsx${qs || ""}`,
+         const resp = await api.request(`/api/tournaments/${t.id}/bracket/import-xlsx${qs || ""}`,
            { method: "POST", credentials: "same-origin", body: fd });
          return resp.json().catch(() => ({ error: "サーバーからの返事を読み取れませんでした" }));
        };
@@ -6650,10 +6648,13 @@ Object.assign(A, {
      onClick: async () => {
        applyBtn.disabled = "";
        try {
-         const [rc, rb] = await Promise.all([
-           catCh.length ? api.post("/api/players/normalize-categories", {}) : Promise.resolve({ updated: 0 }),
-           brCh.length ? api.post("/api/players/normalize-branches", {}) : Promise.resolve({ updated: 0 }),
-         ]);
+         const rc = catCh.length ? await api.post("/api/players/normalize-categories", {}) : { updated: 0 };
+         if (rc.error) throw new Error(rc.error);
+         const rb = brCh.length ? await api.post("/api/players/normalize-branches", {}) : { updated: 0 };
+         if (rb.error) {
+           if (rc.updated) await A.reload();
+           throw new Error((rc.updated ? "カテゴリのみ反映済みです。支部名：" : "") + rb.error);
+         }
          document.querySelector(".modal-bg")?.remove();
          await A.reload();
          A.showBulkResult({ title: "支部・カテゴリを整えました", summary: `カテゴリ${(rc && rc.updated) || 0}件・支部名${(rb && rb.updated) || 0}件を変更しました。`,
@@ -7922,14 +7923,9 @@ Object.assign(A, {
    opts = opts || {};
    const init = { method: opts.method || "GET", headers: A._ownerHeaders(opts.headers) };
    if (opts.body !== undefined) init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
-   const res = await fetch(path, init);
+   const res = await api.request(path, init);
    let json = null; try { json = await res.clone().json(); } catch (e) {}
    return { res, status: res.status, ok: res.ok, json };
- },
- async withOwnerProof(send) {
-   const result = await send();
-   // サーバーが処理前に本人確認を求めたときだけ、確認後に同じ操作を続ける。
-   return result.status === 403 && result.json?.relogin && await window.LoginSecurity?.confirmPasskey() ? send() : result;
  },
  async ensureOwner(requireKey = false) {
    try {
@@ -8000,7 +7996,7 @@ Object.assign(A, {
      busy = send.disabled = true;
      feedback.textContent = "処理中…";
      try {
-       const r = await A.withOwnerProof(() => A.ownerFetch(path, { method: "POST", body: data }));
+       const r = await A.ownerFetch(path, { method: "POST", body: data });
        if (!r.ok) { feedback.textContent = r.json?.error || "操作できませんでした。"; return; }
        feedback.textContent = success;
        if (data.email === email.value.trim()) email.value = "";
@@ -8261,7 +8257,7 @@ Object.assign(A, {
    if (!(await A.ensureOwner())) return;
    toast("保存ファイルを準備中…", "ok");
    try {
-     const res = await fetch("/api/owner/db-download", { headers: A._ownerHeaders() });
+     const res = await api.request("/api/owner/db-download", { headers: A._ownerHeaders() });
      if (!res.ok) { const j = await res.json().catch(() => ({})); return toast("失敗: " + (j.error || res.status), "err"); }
      const blob = await res.blob();
      const name = KTTAFiles.fromResponse(res, KTTAFiles.exportName("DBバックアップ", "db"));
@@ -8369,6 +8365,23 @@ Object.assign(A, {
    const log = (r.json && r.json.log) || [];
    const accessLog = (access.json && access.json.log) || [];
    const body = h("div", {});
+   const security = r.json?.security;
+   const stamp = value => new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+   const section = h("details", { style: { marginBottom: "16px", overflowWrap: "anywhere" } },
+     h("summary", { className: "font-bold" }, "セキュリティ記録・事務局通知（日本時間）"));
+   if (!security) section.append("記録を取得できませんでした。");
+   else {
+     for (const a of security.alerts) {
+       const pending = !a.sent || a.sent < a.detected;
+       section.append(h("p", {}, a.label + "：" + (pending
+         ? "通知待ち（検知 " + stamp(a.detected) + "）" : "メールサーバー受付 " + stamp(a.sent))));
+     }
+     if (!security.events.length) section.append("セキュリティ記録はありません。");
+     for (const e of security.events) section.append(h("div", { style: { borderBottom: "1px solid var(--border)", padding: "6px 0" } },
+       stamp(e.at) + "　", h("b", {}, e.label), "　" + [e.method, e.route || "未判定"].filter(Boolean).join(" ") + (e.status ? "　HTTP " + e.status : ""),
+       h("div", { className: "text-xs text-sub" }, [e.source && "接続元 " + e.source, e.subject && "対象 " + e.subject].filter(Boolean).join("　"))));
+   }
+   body.append(section);
    body.appendChild(h("div", { className: "font-bold", style: { marginBottom: "6px" } }, "管理操作"));
    if (!log.length) body.appendChild(h("div", { className: "empty-state", style: { padding: "10px" } }, "まだ管理操作の記録がありません。"));
    else log.forEach(e => body.appendChild(h("div", { style: { borderBottom: "1px solid var(--border)", padding: "6px 2px", fontSize: "12px", lineHeight: 1.6 } },
@@ -11052,7 +11065,7 @@ const O = {
    const post = async (qs, extra) => {
      const fd = new FormData(); fd.append("file", f);
      if (extra) Object.keys(extra).forEach(k => fd.append(k, extra[k]));
-     const resp = await fetch(`/api/tournaments/${tid}/bracket/import-xlsx${qs || ""}`, { method: "POST", credentials: "same-origin", body: fd });
+     const resp = await api.request(`/api/tournaments/${tid}/bracket/import-xlsx${qs || ""}`, { method: "POST", credentials: "same-origin", body: fd });
      return resp.json().catch(() => ({ error: "サーバーからの返事を読み取れませんでした" }));
    };
    const summOf = (r) => (r.results || []).map(x => x.error ? `${x.event}: ${x.error}`

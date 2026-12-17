@@ -4,7 +4,6 @@
  "DELETE /api/auth/admin/trusted-devices",
  "DELETE /api/auth/session",
  "DELETE /api/entrants/:id",
- "DELETE /api/players",
  "DELETE /api/players/:id",
  "DELETE /api/registered-teams/:id",
  "DELETE /api/submissions/:id/pii",

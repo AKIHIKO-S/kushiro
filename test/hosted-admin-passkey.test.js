@@ -49,6 +49,9 @@ async function makeAccount(email, owner = false) {
 test("本番向け: 未登録ならメール認証で一般業務、予備コードは再登録専用。権限付与・復旧・復元はパスキーで本人確認", async t => {
   const request = await serve(t);
   const post = (url, body, who) => request(url, { method: "POST", body, cookie: who });
+  const confirm = (url, body, who, key = "fixture-owner") => request(url, {
+    method: "POST", body, cookie: who, headers: { "X-KTTA-Owner-Confirm": key },
+  });
   const codes = new Map();
   t.mock.method(mailer, "isEnabled", () => true);
   t.mock.method(mailer, "sendOperatorLoginCode", async (address, code) => codes.set(address, code));
@@ -111,8 +114,8 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   assert.equal(accounts.createSession(owner.id, null, "email_otp"), null);
   assert.equal((await who(ownerCookie)).principal_type, "owner");
   assert.equal((await request("/api/owner/operators", { cookie: ownerCookie })).status, 200);
-  assert.equal((await post(role(general.id), { granted: true }, ownerCookie)).status, 409, "登録済みパスキーのない相手は昇格させない");
-  assert.equal((await post(role(owner.id), { granted: false }, ownerCookie)).status, 409, "最後のオーナーを維持する");
+  assert.equal((await confirm(role(general.id), { granted: true }, ownerCookie)).status, 409, "登録済みパスキーのない相手は昇格させない");
+  assert.equal((await confirm(role(owner.id), { granted: false }, ownerCookie)).status, 409, "最後のオーナーを維持する");
 
   const generalDevice = authenticator(origin);
   const generalCookie = await enroll(await enrollment(general), generalDevice);
@@ -127,12 +130,19 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   const reauth = await options("/passkey/options", ownerCookie, true);
   assert.equal(reauth.options.allowCredentials.length, 1);
   ownerCookie = await deviceLogin(ownerDevice, ownerCookie, true);
-  assert.equal((await post(role(general.id), { granted: true }, ownerCookie)).status, 200);
+  const grant = role(general.id);
+  assert.equal((await post(grant, { granted: true }, ownerCookie)).headers.get("x-ktta-confirm"), "owner");
+  assert.equal((await confirm(grant, { granted: true }, generalCookie)).status, 403);
+  assert.equal((await confirm(grant, { granted: true }, ownerCookie, "fixture-admin")).status, 403);
+  assert.equal(accounts.isOwner(general.id), false);
+  assert.equal((await confirm(grant, { granted: true }, ownerCookie)).status, 200);
   assert.equal((await who(generalCookie)).principal_type, "owner");
-  assert.equal((await post(role(general.id), { granted: false }, ownerCookie)).status, 200);
+  assert.equal((await post(grant, { granted: false }, ownerCookie)).status, 403);
+  assert.equal((await confirm(grant, { granted: false }, ownerCookie)).status, 200);
   assert.equal((await who(generalCookie)).principal_type, "admin");
 
-  const backup = (await (await post(auth + "/backup-codes", {}, ownerCookie)).json()).codes[0];
+  assert.equal((await post(auth + "/backup-codes", {}, ownerCookie)).status, 403);
+  const backup = (await (await confirm(auth + "/backup-codes", {}, ownerCookie)).json()).codes[0];
   const reset = accounts.issueReset(owner.email);
   assert.equal((await post(auth + "/activate", { token: reset.token, password })).status, 200);
   assert.equal((await who(ownerCookie)).authenticated, false, "パスワード変更で既存セッションは失効");
@@ -148,7 +158,7 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   assert.equal((await post(auth + "/backup-code", { challenge: again.challenge, code: backup })).status, 401);
   const renewed = await enroll(header(recovery), authenticator(origin));
   assert.equal((await who(renewed)).principal_type, "owner");
-  const approved = await post("/api/owner/operators/" + general.id + "/passkey-recovery", {}, renewed);
+  const approved = await confirm("/api/owner/operators/" + general.id + "/passkey-recovery", {}, renewed);
   assert.equal(approved.status, 200);
   assert.equal((await who(generalCookie)).authenticated, false);
   assert.equal((await passwordStep(general.email)).sent, true, "再登録の許可後、メールで本人確認して再開できる");

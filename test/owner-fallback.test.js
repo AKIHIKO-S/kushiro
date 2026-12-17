@@ -57,15 +57,25 @@ for (const [label, env, key, standalone] of [["開発・鍵なし", "test", ""],
     assert.equal(db.listSnapshots().length, 0);
   });
 }
-test("本番では共通キーがなくても、個人認証したオーナーは重要ファイルを扱える", async t => {
-  const call = await serve(t, "production", "");
+test("本番では個人認証だけで監査できるが、重要ファイルの取得・復元には専用キーも必要", async t => {
+  const withoutKey = await serve(t, "production", "");
   const named = async role => {
     const invited = db.operatorAccounts.issue(role + "@example.invalid");
     const { id } = await db.operatorAccounts.accept(invited.token, "Fixture-pass1", "合成 担当");
     if (role === "owner") db.operatorAccounts.setOwner(id, true);
     return { Cookie: "ktta_session=" + db.operatorAccounts.createSession(id, null, "passkey").token };
   };
-  const owner = await named("owner"), admin = await named("admin");
+  const personal = await named("owner"), admin = await named("admin");
+  assert.equal((await withoutKey("GET", "/api/owner/audit", personal)).status, 200);
+  for (const [method, url] of [
+    ["GET", "/api/export/all"], ["GET", entry + "/entry-backup.json"], ["HEAD", "/api/owner/db-download"],
+    ["POST", "/api/admin/snapshots/download"], ["POST", "/api/admin/snapshots/restore"], ["POST", "/api/owner/restore-upload"],
+  ]) {
+    assert.equal((await withoutKey(method, url, personal)).status, 503, url);
+  }
+  const call = await serve(t, "production", "fixture-owner");
+  assert.equal((await call("GET", "/api/export/all", personal)).status, 403);
+  const owner = { ...personal, "X-KTTA-Owner-Confirm": "fixture-owner" };
   assert.equal((await call("POST", "/api/auth/owner/session")).status, 403);
   for (const [method, url] of routes) {
     for (const auth of [{}, admin]) {

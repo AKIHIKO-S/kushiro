@@ -280,6 +280,18 @@ app.use(compression({
     return compression.filter(req, res);
   },
 }));
+const securityDb = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
+const securityMonitor = require("./lib/security-monitor").createSecurityMonitor(
+  securityDb === ":memory:" ? securityDb : securityDb + ".security.db", mailer.sendSecurityAlert);
+app.use((req, res, next) => {
+  if (/^\/api\//i.test(req.path) && req.path !== "/api/health") {
+    res.once("finish", () => {
+      try { securityMonitor.observe(req, res.statusCode, clientIp(req)); }
+      catch { console.error("[security] 監査記録を保存できませんでした"); }
+    });
+  }
+  next();
+});
 const jsonBody = express.json({ limit: "10mb" });
 app.use((req, res, next) => {
   // 公開受付は独自の小さい上限とIP防御を通してから本文を読む。
@@ -440,7 +452,7 @@ function auditResource(req) {
 }
 function auditRoute(req) {
   const route = req.route && req.route.path;
-  return String(route || req.path || "").replace(/\/(?:[0-9a-f]{8}-[0-9a-f-]{20,}|\d{4,}|[A-Za-z0-9_-]{16,})(?=\/|$)/gi, "/:id").slice(0, 200);
+  return typeof route === "string" ? route.slice(0, 200) : "(未判定)";
 }
 function recordError(err, req, res, statusCode) {
   // 例外文やスタックには入力値・外部応答が含まれ得るため保存しない。診断には経路、
@@ -450,7 +462,7 @@ function recordError(err, req, res, statusCode) {
   const entry = {
     time: new Date().toISOString(),
     method: (req && req.method) || "",
-    url: (req && req.path) || "",
+    url: req ? auditRoute(req) : "",
     status: statusCode || 500,
     error_type: errorType,
   };
@@ -471,7 +483,7 @@ app.use((req, res, next) => {
     DIAG.recentRequests.unshift({
       time: new Date().toISOString(),
       method: req.method,
-      url: (req.path || "").slice(0, 200),
+      url: auditRoute(req),
       status: res.statusCode,
       ms,
     });
@@ -718,8 +730,70 @@ function requireOwnerProof(req, res, next) {
   if (isOwnerKeyHolder(req)) return next();
   return requireRecentLogin(req, res, next);
 }
-function requireHostedRestoreProof(req, res, next) {
-  return PASSKEY_REQUIRED ? requireOwnerProof(req, res, next) : next();
+// 認可は実行経路で行う。個人のログインを共通キーで置き換えず、操作後に確認状態も残さない。
+function requireCriticalOwner(req, res, next) {
+  if (!PASSKEY_REQUIRED) return IS_PROD ? requireOwnerKeyHolder(req, res, next) : next();
+  const s = sessionOf(req);
+  if (s?.principal_type !== "owner") return res.status(403).json({ error: "オーナー権限が必要です" });
+  if (!OWNER_KEY) return res.status(503).json({ error: "専用のオーナーキーが設定されていないため実行できません" });
+  if (s.kind === "account") {
+    if (s.auth_method !== "passkey") return res.status(403).json({ error: "パスキーでログインしてください" });
+    if (!s.signed_in_at || Date.now() - s.signed_in_at > RECENT_LOGIN_MS) {
+      req.ownerChallenge = true;
+      return res.set("X-KTTA-Confirm", "passkey").status(403).json({ relogin: true, error: "パスキーで再確認してください" });
+    }
+  }
+  const keys = [clientIp(req), "operator:" + s.principal_id];
+  if (keys.some(ownerBlocked)) {
+    req.ownerProofFailed = true;
+    return res.status(429).json({ error: "オーナーキーの確認を一時停止しました。10分後に再度お試しください。" });
+  }
+  const supplied = req.get("X-KTTA-Owner-Confirm");
+  if (!supplied) {
+    req.ownerChallenge = true;
+    return res.set("X-KTTA-Confirm", "owner").status(403).json({ error: "実行を中止しました。オーナーキーの確認が必要です。" });
+  }
+  const digest = value => crypto.createHash("sha256").update(value).digest();
+  if (!crypto.timingSafeEqual(digest(supplied), digest(encodeURIComponent(OWNER_KEY)))) {
+    keys.forEach(ownerFailMark);
+    req.ownerProofFailed = true;
+    return res.status(403).json({ error: "オーナーキーが一致しません。実行していません。" });
+  }
+  keys.forEach(ownerOk);
+  try {
+    securityMonitor.record("approved", { ip: keys[0], subject: s.principal_id, method: req.method, route: req.route.path });
+  } catch {
+    return res.status(503).json({ error: "監査記録を保存できないため、重要操作を中止しました。" });
+  }
+  req.criticalAction = true;
+  next();
+}
+// バックアップを待っている間の権限剥奪・ログアウト・緊急許可終了も反映する。
+function stillAuthorized(req, res) {
+  if (!req.criticalAction) return true;
+  delete req.kttaSession;
+  if (sessionOf(req)?.principal_type === "owner") return true;
+  res.status(403).json({ error: "オーナー権限が失効したため、処理を中止しました。" });
+  return false;
+}
+function requireCredentialChange(req, res, next) {
+  // 本人の初回登録と予備コードでの再登録は、登録専用セッションを維持する。
+  return PASSKEY_REQUIRED && sessionOf(req)?.principal_type === "owner"
+    ? requireCriticalOwner(req, res, next) : requireRecentLogin(req, res, next);
+}
+function requireForcedChange(req, res, next) {
+  return req.body?.force ? requireCriticalOwner(req, res, next) : next();
+}
+function requireBulkChange(req, res, next) {
+  return req.body?.dry_run === true ? next() : requireCriticalOwner(req, res, next);
+}
+function requireUploadChange(req, res, next) {
+  if (req.body?.dry_run === "1" || req.body?.dry_run === "true") return next();
+  // multipart のプレビュー判定は読込後のため、拒否時にも一時ファイルを残さない。
+  let accepted = false;
+  requireCriticalOwner(req, res, () => { accepted = true; });
+  if (accepted) return next();
+  if (req.file?.path) fs.unlink(req.file.path, () => {});
 }
 // オーナー操作の実行者名(自由記入・日本語可)を取り出す。監査ログ用。
 // HTTPヘッダは latin1 のみ(日本語不可)なので、ヘッダは encodeURIComponent 済みとして decode する。
@@ -1171,7 +1245,7 @@ app.post("/api/auth/admin/passkeys/options", requirePasskeyEnrollment, requireRe
     res.json({ ok: true, ...made });
   } catch (error) { next(error); }
 });
-app.post("/api/auth/admin/passkeys", requirePasskeyEnrollment, requireRecentLogin, passkeyLimit, async (req, res, next) => {
+app.post("/api/auth/admin/passkeys", requirePasskeyEnrollment, requireCredentialChange, passkeyLimit, async (req, res, next) => {
   try {
     const site = passkeySite(req);
     if (!site) return res.status(503).json({ error: PASSKEY_UNAVAILABLE });
@@ -1190,7 +1264,7 @@ app.post("/api/auth/admin/passkeys", requirePasskeyEnrollment, requireRecentLogi
     res.status(201).json({ ok: true, ...(s.auth_method === "email_otp" ? { passkey_login_required: true } : {}) });
   } catch (error) { next(error); }
 });
-app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
+app.delete("/api/auth/admin/passkeys/:id", requireAccount, requireCredentialChange, (req, res) => {
   const id = sessionOf(req).principal_id;
   if (PASSKEY_REQUIRED && db.operatorAccounts.security.status(id).passkeys.length <= 1) {
     return res.status(409).json({ error: "最後のパスキーは削除できません。別のパスキーを登録してから削除してください" });
@@ -1201,7 +1275,7 @@ app.delete("/api/auth/admin/passkeys/:id", requireAccount, (req, res) => {
   accountAction(req, "パスキーを削除");
   res.json({ ok: true });
 });
-app.post("/api/auth/admin/backup-codes", requireAccount, requireRecentLogin, rateLimit({ windowMs: 60_000, max: 6 }), (req, res) => {
+app.post("/api/auth/admin/backup-codes", requireAccount, requireCredentialChange, rateLimit({ windowMs: 60_000, max: 6 }), (req, res) => {
   if (sessionOf(req).auth_method === "email_otp") return res.status(403).json({ error: "パスキーでログインしてから予備コードを作成してください" });
   const codes = db.operatorAccounts.security.regenerateBackupCodes(sessionOf(req).principal_id);
   accountAction(req, "予備コードを作成");
@@ -1298,7 +1372,7 @@ app.post("/api/owner/operator-broadcasts/preview", requireSameOrigin, requireOwn
   if (result.error) return res.status(result.status).json({ error: result.error });
   res.json(result);
 });
-app.post("/api/owner/operator-broadcasts", requireSameOrigin, requireOwnerStrict, (req, res) => {
+app.post("/api/owner/operator-broadcasts", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!mailer.canSendOperatorBroadcast()) return res.status(503).json({ error: "一斉メールの送信設定が有効になっていません。" });
   const result = operatorBroadcasts.enqueue(req.body || {}, ownerAuditCode(req));
@@ -1306,7 +1380,7 @@ app.post("/api/owner/operator-broadcasts", requireSameOrigin, requireOwnerStrict
   if (!result.repeated) auditOwner(req, `運営アカウントへの一斉メールを予約（${result.count}件、${result.id}）`);
   res.status(result.repeated ? 200 : 202).json({ id: result.id, count: result.count });
 });
-app.post("/api/owner/operators/invite", requireSameOrigin, requireOwnerStrict, rateLimit({ max: 6 }), async (req, res, next) => {
+app.post("/api/owner/operators/invite", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, rateLimit({ max: 6 }), async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   const email = normalizeEmail(req.body?.email);
   if (!validEmail(email)) return res.status(400).json({ error: "有効なメールアドレスを入力してください" });
@@ -1327,7 +1401,7 @@ app.post("/api/owner/operators/invite", requireSameOrigin, requireOwnerStrict, r
     res.status(201).json({ ok: true });
   } catch (error) { next(error); }
 });
-app.post("/api/owner/operators/:id/disable", requireSameOrigin, requireOwnerStrict, (req, res) => {
+app.post("/api/owner/operators/:id/disable", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, (req, res) => {
   res.set("Cache-Control", "no-store");
   const disable = () => {
     if (PASSKEY_REQUIRED && db.operatorAccounts.isLastPasskeyOwner(req.params.id)) {
@@ -1339,7 +1413,7 @@ app.post("/api/owner/operators/:id/disable", requireSameOrigin, requireOwnerStri
   };
   return db.operatorAccounts.isOwner(req.params.id) ? requireOwnerProof(req, res, disable) : disable();
 });
-app.post("/api/owner/operators/:id/passkey-recovery", requireSameOrigin, requireOwnerStrict, requireOwnerProof, (req, res) => {
+app.post("/api/owner/operators/:id/passkey-recovery", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, requireOwnerProof, (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!PASSKEY_REQUIRED) return res.status(404).json({ error: "パスキー復旧の対象外です" });
   if (sessionOf(req)?.kind === "account" && sessionOf(req).principal_id === req.params.id) {
@@ -1350,7 +1424,7 @@ app.post("/api/owner/operators/:id/passkey-recovery", requireSameOrigin, require
   res.json({ ok: true });
 });
 // 役員の自己登録の承認・却下(オーナー)。承認でログインできるようになる。却下は申請を消す(同じアドレスで申し込み直せる)。
-app.post("/api/owner/operators/:id/approve", requireSameOrigin, requireOwnerStrict, (req, res) => {
+app.post("/api/owner/operators/:id/approve", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!db.operatorAccounts.approve(req.params.id)) return res.status(404).json({ error: "承認待ちの登録が見つかりません" });
   auditOwner(req, "運営アカウント:登録を承認 " + accountAuditCode(req.params.id));
@@ -1381,7 +1455,7 @@ app.post("/api/owner/operators/:id/name", requireSameOrigin, requireOwnerStrict,
   res.json({ ok: true, name: r.name });
 });
 // 本番の権限変更はパスキーで本人確認したオーナーに限る。実施者と対象を監査ログへ記録する。
-app.post("/api/owner/operators/:id/owner", requireSameOrigin, requireOwnerStrict, requireOwnerProof, (req, res) => {
+app.post("/api/owner/operators/:id/owner", requireSameOrigin, requireOwnerStrict, requireCriticalOwner, requireOwnerProof, (req, res) => {
   res.set("Cache-Control", "no-store");
   const granted = (req.body || {}).granted;
   if (typeof granted !== "boolean") return res.status(400).json({ error: "付与するか外すかを指定してください" });
@@ -1520,7 +1594,7 @@ function pubHeaders(req, res, next) {
   next();
 }
 app.get("/api/owner/public-players", requireOwner, (req, res) => res.json(pubPlayersStatus()));
-app.post("/api/owner/public-players", requireSameOrigin, requireOwner, (req, res) => {
+app.post("/api/owner/public-players", requireSameOrigin, requireOwner, requireCriticalOwner, (req, res) => {
   const want = req.body && req.body.enabled;
   if (want !== true && want !== false) return res.status(400).json({ error: "enabled に true か false を指定してください" });
   if (want) return res.status(403).json({ error: "選手名鑑の一般公開は停止しています" });
@@ -2030,7 +2104,7 @@ app.post("/api/submissions/:sid/receipt", requireAdmin, (req, res) => {
 
 // 取消は運営担当でも扱えるが、台帳からの削除・復元はオーナーに限る。
 function _opCode(req) { try { return ownerAuditCode(req) || String((req.auth && req.auth.principal_id) || "").slice(0, 40); } catch (_) { return ""; } }
-app.post("/api/submissions/:sid/delete", requireLedgerOwner, (req, res) => {
+app.post("/api/submissions/:sid/delete", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   const reason = String((req.body && req.body.reason) || "").trim();
   if (!reason) return res.status(400).json({ error: "削除する理由を書いてください。" });
   const r = db.deleteSubmission(req.params.sid, { reason, operator: _opCode(req) });
@@ -2041,7 +2115,7 @@ app.get("/api/tournaments/:id/deleted-submissions", requireLedgerOwner, (req, re
   res.setHeader("Cache-Control", "no-store");
   res.json({ items: db.listDeletedSubmissions(req.params.id) });
 });
-app.post("/api/deleted-submissions/:bid/restore", requireLedgerOwner, (req, res) => {
+app.post("/api/deleted-submissions/:bid/restore", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   const r = db.restoreDeletedSubmission(req.params.bid);
   if (r.error) return res.status(409).json(r);
   res.json(r);
@@ -2060,7 +2134,7 @@ app.post("/api/submissions/:sid/mail-resend", requireAdmin, (req, res) => {
   res.status(202).json({ ok: true });
 });
 
-app.post("/api/owner/entry-mail-recovery/:sid", requireArchiveOwner, (req, res) => {
+app.post("/api/owner/entry-mail-recovery/:sid", requireArchiveOwner, requireCriticalOwner, (req, res) => {
   const input = req.body || {};
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "担当コードを指定してください。" });
@@ -2292,7 +2366,7 @@ app.put("/api/players/:id/jtta", requireAdmin, (req, res) => {
   res.json({ ok: true, jtta: r.jtta, warnings: r.warnings, changed: r.changed });
 });
 // 一括紐づけ: 氏名+ふりがな+JTTA IDの表。プレビュー(dry_run)→適用。氏名とふりがなの両方が一致した選手だけを対象にする。
-app.post("/api/players/jtta/import", requireOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/jtta/import", requireOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" });
   const body = req.body && typeof req.body === "object" ? req.body : {};
   if (!Array.isArray(body.rows) || !body.rows.length) return res.status(400).json({ error: "取り込む表が空です" });
@@ -2339,7 +2413,7 @@ app.post("/api/registered-teams", requireAdmin, (req, res) => {
   if (r && r.error) return res.status(400).json(r);
   res.status(201).json(r);
 });
-app.delete("/api/registered-teams/:id", requireLedgerOwner, (req, res) => {
+app.delete("/api/registered-teams/:id", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   res.json(db.deleteRegisteredTeam(req.params.id));
 });
 // ─── 楽観ロック(同時編集の衝突検知) ──────────────────────────────
@@ -2417,28 +2491,28 @@ app.put("/api/players/:id", requireAdmin, (req, res) => {
 // 一括処理の実行前に自動バックアップを取る(プレビュー=dry_run のときは取らない)。
 // 取れなかったら実行しない。取れたら応答に backup(名前)を付け、画面で「戻し方」を案内する。
 async function backupBeforeBulk(req, res, next) {
-  if (req.body && req.body.dry_run) return next();
+  if (!req.criticalAction && req.body && req.body.dry_run) return next();
   try { const snap = await db.createSnapshot("manual"); req.bulkBackup = snap && snap.name; }
   catch (e) { return res.status(500).json({ error: "実行前のバックアップに失敗したため、中止しました。" }); }
-  next();
+  if (stillAuthorized(req, res)) next();
 }
 const withBackup = (req, r) => (req.bulkBackup ? { ...r, backup: req.bulkBackup } : r);
-app.post("/api/players/cleanup-invalid", requireOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/cleanup-invalid", requireOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   const dry = !!(req.body && req.body.dry_run);
   if (!dry) auditOwner(req, "players_cleanup_invalid", "");
   res.json(withBackup(req, db.cleanupInvalidPlayers({ dry_run: dry })));
 });
 // 所属(校名)から小/中/高/大カテゴリを一括自動振り分け (#247)
-app.post("/api/players/normalize-categories", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-categories", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerCategories({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // 支部名の一括整形(取込と同じ normalizeShibuName ルール)。dry_run でプレビュー。
-app.post("/api/players/normalize-branches", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/normalize-branches", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.normalizePlayerBranches({ dry_run: !!(req.body && req.body.dry_run) })));
 });
 // この大会の出場者の支部を1つにそろえる(オーナー限定)。dry_run でプレビュー、適用の直前に自動バックアップ。
 // overwrite=false は空欄の人だけ、true は別の支部の人も書き換える。所属(学校名)は変えない。
-app.post("/api/tournaments/:id/players-branch", requireOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/players-branch", requireOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const dry = !!b.dry_run;
   const r = db.setTournamentPlayersBranch(req.params.id, b.branch, { dry_run: dry, overwrite: !!b.overwrite });
@@ -2447,10 +2521,10 @@ app.post("/api/tournaments/:id/players-branch", requireOwner, backupBeforeBulk, 
   res.json(withBackup(req, r));
 });
 // 空欄の支部を入力済みの選手(所属→支部の多数決)から推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-branches", requireLedgerOwner, (req, res) => {
+app.post("/api/players/infer-branches", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.json(db.inferPlayerBranches({ dry_run: !!(req.body && req.body.dry_run) }));
 });
-app.post("/api/players/branches-by-team", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/branches-by-team", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.setBranchesByTeam(b.changes, { dry_run: !!b.dry_run });
   if (r.error) return res.status(400).json(r);
@@ -2461,7 +2535,7 @@ app.post("/api/players/branches-by-team", requireLedgerOwner, backupBeforeBulk, 
 app.post("/api/players/entry-furigana/preview", requireLedgerOwner, (req, res) => {
   res.json(db.previewEntryFurigana());
 });
-app.post("/api/players/entry-furigana/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/entry-furigana/apply", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryFurigana((req.body || {}).changes);
   auditOwner(req, "players_furigana_from_entries " + r.updated + "件(上書き" + r.overwritten + "件)", "");
   res.json(withBackup(req, r));
@@ -2472,13 +2546,13 @@ app.post("/api/participation/preview", requireAdmin, (req, res) => {
   const r = db.participation.preview(req.body || {});
   res.status(r.error ? 400 : 200).json(r);
 });
-app.post("/api/participation/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/apply", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   const r = db.participation.apply(req.body || {});
   if (r.error) return res.status(400).json(r);
   auditOwner(req, "participation_import " + r.tournaments.length + "大会 " + r.inserted + "件", "");
   res.json(withBackup(req, r));
 });
-app.post("/api/participation/remove", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/participation/remove", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   const r = db.participation.remove((req.body || {}).ext_id);
   if (r.error) return res.status(404).json(r);
   auditOwner(req, "participation_remove " + r.removed + "件", "");
@@ -2496,11 +2570,11 @@ app.post("/api/participation/link", requireAdmin, (req, res) => {
 app.get("/api/participation/seasons", requireAdmin, (req, res) => res.json({ seasons: db.participation.seasons() }));
 app.get("/api/participation/stats", requireAdmin, (req, res) => res.json(db.participation.stats(req.query.season)));
 // 空欄のふりがなを名字辞書から姓の読みで推測補完。dry_run でプレビュー。
-app.post("/api/players/infer-furigana", requireLedgerOwner, (req, res) => {
+app.post("/api/players/infer-furigana", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.json(db.inferPlayerFurigana({ dry_run: !!(req.body && req.body.dry_run) }));
 });
 // 推測補完のうち人が選んだ行だけを確定書き込み(field=branch|furigana, changes=[{id,to}])。
-app.post("/api/players/apply-fill", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/apply-fill", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyInferredFill(b.field, b.changes);
   if (r.error) return res.status(400).json(r);
@@ -2515,7 +2589,7 @@ app.post("/api/players/rename-teams/read", requireOwner, express.raw({ type: () 
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.post("/api/players/rename-teams", requireOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/rename-teams", requireOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const dry = !!b.dry_run;
   const r = db.bulkRenameTeams(b.pairs, { dry_run: dry });
@@ -2528,22 +2602,17 @@ app.get("/api/players/rename-team/candidates", requireLedgerOwner, (req, res) =>
   res.setHeader("Cache-Control", "no-store");
   res.json(db.getTeamRenameCandidates());
 });
-app.post("/api/players/rename-team", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/players/rename-team", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.renameTeam(b.from, b.to, { dry_run: !!b.dry_run, exact: b.exact === true });
   if (r.error) return res.status(400).json(r);
   res.json(withBackup(req, r));
 });
 
-app.delete("/api/players/:id", requireLedgerOwner, (req, res) => {
+app.delete("/api/players/:id", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   const r = db.deletePlayer(req.params.id);
   if (r && r.error) return res.status(409).json(r);   // 統合済み/リダイレクト先は削除不可
   res.json({ ok: true });
-});
-// 全選手削除の素の経路もオーナーへ隔離(UIは確認付きの /api/owner/players/delete-all を使う)。
-app.delete("/api/players", requireOwnerStrict, (req, res) => {
-  auditOwner(req, "players_delete_all_raw", "");
-  db.deleteAllPlayers(); res.json({ ok: true });
 });
 // 選手の重複候補 + 結合 (マージ) #275
 app.get("/api/player-merge/candidates", requireAdmin, (req, res) => {
@@ -2561,7 +2630,7 @@ app.post("/api/player-merge/not-same/remove", requireLedgerOwner, (req, res) => 
   const b = req.body || {};
   res.json(db.unmarkPlayersNotSame(b.a, b.b));
 });
-app.post("/api/players/:id/merge", requireOwner, (req, res) => {
+app.post("/api/players/:id/merge", requireOwner, requireBulkChange, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
   const b = req.body || {};
@@ -2578,7 +2647,7 @@ app.post("/api/players/:id/merge", requireOwner, (req, res) => {
 app.get("/api/player-merges", requireOwner, (req, res) => {
   res.json({ merges: db.listPlayerMerges(req.query.limit) });
 });
-app.post("/api/player-merges/:id/undo", requireOwner, (req, res) => {
+app.post("/api/player-merges/:id/undo", requireOwner, requireCriticalOwner, (req, res) => {
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください" });
   const r = db.unmergePlayers(req.params.id, { operator });
@@ -2715,7 +2784,7 @@ app.post("/api/admin/coaches/:id/set-code", requireAdmin, (req, res) => {
   if (r.error) return res.status(400).json(r);
   issuedCoachCode(res, r.coach);
 });
-app.delete("/api/admin/coaches/:id", requireLedgerOwner, (req, res) => { db.deleteCoachAccount(req.params.id); res.json({ ok: true }); });
+app.delete("/api/admin/coaches/:id", requireLedgerOwner, requireCriticalOwner, (req, res) => { db.deleteCoachAccount(req.params.id); res.json({ ok: true }); });
 // ── 共同監督メンバー (複数顧問で共有 / 年度引き継ぎ) #292 ──
 app.get("/api/admin/coaches/:id/members", requireAdmin, (req, res) => {
   res.json({ members: db.listCoachMembers(req.params.id) });
@@ -2805,9 +2874,11 @@ app.get("/api/admin/player-requests", requireAdmin, (req, res) => {
 });
 app.post("/api/admin/player-requests/:id/resolve", requireAdmin, (req, res) => {
   const b = req.body || {};
-  const r = db.resolvePlayerRequest(req.params.id, b.action, b.note, { canDelete: req.auth?.principal_type === "owner" || (!IS_PROD && !OWNER_KEY) });
-  if (r.error) return res.status(r.owner_required ? 403 : 400).json(r);
-  res.json(r);
+  const decide = canDelete => db.resolvePlayerRequest(req.params.id, b.action, b.note, { canDelete });
+  const send = r => res.status(r.error ? 400 : 200).json(r);
+  const result = decide(false);
+  if (!result.owner_required) return send(result);
+  return requireLedgerOwner(req, res, () => requireCriticalOwner(req, res, () => send(decide(true))));
 });
 
 // ── 戦績 ──
@@ -3157,8 +3228,7 @@ app.put("/api/tournaments/:id", requireAdmin, (req, res) => {
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   res.json(t);
 });
-app.delete("/api/tournaments/:id", requireOwner, (req, res) => {
-  const t = db.getTournament(req.params.id);
+app.delete("/api/tournaments/:id", requireOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   db.deleteTournament(req.params.id);
   auditOwner(req, "tournament_delete");
   res.json({ ok: true });
@@ -3236,7 +3306,7 @@ app.post("/api/tournaments/:id/entrants", requireAdmin, (req, res) => {
 });
 // 名簿(出場者)の一括削除(取込やり直し用)。?event=種目 で種目単位 / 省略で大会まるごと。
 // 結果入力済みがあれば force 必須。削除前に必ずバックアップを取り、失敗時は中止(復旧点を保証)。
-app.delete("/api/tournaments/:id/entrants", requireLedgerOwner, async (req, res) => {
+app.delete("/api/tournaments/:id/entrants", requireLedgerOwner, requireCriticalOwner, async (req, res) => {
   const event = req.query.event || "";
   const force = req.query.force === "1" || (req.body && req.body.force);
   const st = db.rosterStats(req.params.id, event);
@@ -3247,6 +3317,11 @@ app.delete("/api/tournaments/:id/entrants", requireLedgerOwner, async (req, res)
   }
   try { await db.createSnapshot("manual"); }
   catch (e) { return res.status(500).json({ error: "事前バックアップに失敗したため中止しました: " + e.message }); }
+  if (!stillAuthorized(req, res)) return;
+  const current = db.rosterStats(req.params.id, event);
+  if (current.entrants !== st.entrants || current.completed !== st.completed) {
+    return res.status(409).json({ error: "出場者または試合結果が更新されました。内容を再確認してください。" });
+  }
   const r = db.deleteRoster(req.params.id, event);
   res.json(r);
 });
@@ -3714,7 +3789,7 @@ function blockOngoingBracketEdit(req, res, next) {
 
 // シード配置でトーナメント生成
 // body: { event, regenerate?, entrant_ids? }
-app.post("/api/tournaments/:id/bracket/generate", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.post("/api/tournaments/:id/bracket/generate", requireAdmin, requireForcedChange, blockOngoingBracketEdit, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   if (bracketRevStale(req.params.id, event, req.body)) return sendBracketConflict(res, req.params.id, event);
@@ -3732,7 +3807,7 @@ app.post("/api/tournaments/:id/bracket/generate", requireAdmin, blockOngoingBrac
 //   preview=1(query/body): DBを書かず組合せだけ返す(確定前dry_run)。
 //   確定(preview無し)は操作担当コード drawn_by 必須(氏名を監査へ残さない)。
 // 同じ draw_seed を指定すれば同一結果を再現できる(検証・引き直し用)。結果入力済みは force ガード。
-app.post("/api/tournaments/:id/bracket/draw", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.post("/api/tournaments/:id/bracket/draw", requireAdmin, requireForcedChange, blockOngoingBracketEdit, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   const preview = req.query.preview === "1" || req.body?.preview === true || req.body?.preview === 1;
@@ -3782,7 +3857,7 @@ app.get("/api/tournaments/:id/bracket/preview", requireAdmin, (req, res) => {
   res.json(r);   // { preview:true, event, bracket_size, total_rounds, matches:[...] }
 });
 // 直前の抽選を取り消し、抽選直前のブラケットへ戻す。body: { event }
-app.post("/api/tournaments/:id/bracket/undo-draw", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.post("/api/tournaments/:id/bracket/undo-draw", requireAdmin, requireForcedChange, blockOngoingBracketEdit, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   if (bracketRevStale(req.params.id, event, req.body)) return sendBracketConflict(res, req.params.id, event);
@@ -3834,7 +3909,7 @@ function leagueRequest(req, res) {
 app.get(leaguePath, requireAdmin, leagueRequest);
 app.post(leaguePath, requireAdmin, leagueRequest);
 
-app.post("/api/tournaments/:id/league/generate", requireAdmin, (req, res) => {
+app.post("/api/tournaments/:id/league/generate", requireAdmin, requireForcedChange, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   const r = db.generateTeamLeague(req.params.id, event, {
@@ -3910,7 +3985,7 @@ app.post("/api/tournaments/:id/roster/preview", requireAdmin, upload.single("fil
   }
 });
 // 名簿取込の確定(プレビューで修正済みの entries を受けて entrants を冪等作成)
-app.post("/api/tournaments/:id/roster/commit", requireLedgerOwner, (req, res) => {
+app.post("/api/tournaments/:id/roster/commit", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   const r = db.importRoster(req.params.id, {
     mode: req.body?.mode, open: req.body?.open === true,
     split_gender: req.body?.split_gender === true,   // direct: 種目名を男子/女子(/混合)に分割
@@ -3921,7 +3996,7 @@ app.post("/api/tournaments/:id/roster/commit", requireLedgerOwner, (req, res) =>
   res.json(r);
 });
 // 予選リーグ→決勝トーナメント通過処理(運営限定)。mode=top(上位N進出)|byrank(順位別T)。
-app.post("/api/tournaments/:id/league/playoff", requireAdmin, (req, res) => {
+app.post("/api/tournaments/:id/league/playoff", requireAdmin, requireForcedChange, (req, res) => {
   const event = req.body?.event;
   if (!event) return res.status(400).json({ error: "event(予選リーグの種目)が必要です" });
   const r = db.generateLeaguePlayoff(req.params.id, event, {
@@ -4040,7 +4115,7 @@ app.post("/api/entrants/:id/create-player", requireAdmin, (req, res) => {
 // 組合せ表 Excel アップロード → Node.js パーサー (旧 Python 版から移行)
 // /entrants/upload-excel と同等のロジックを kumiawase エンドポイントでも提供
 app.post("/api/tournaments/:id/kumiawase/upload",
-  requireLedgerOwner, upload.single("file"), async (req, res) => {
+  requireLedgerOwner, upload.single("file"), requireUploadChange, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
   const filePath = req.file.path;
   const event = req.body.event || "";
@@ -4322,7 +4397,7 @@ app.get("/api/templates/bracket-import.xlsx", (req, res) => {
 });
 
 app.post("/api/tournaments/:id/entrants/upload-excel",
-  requireLedgerOwner, upload.single("file"), async (req, res) => {
+  requireLedgerOwner, upload.single("file"), requireUploadChange, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
   const xlsxPath = req.file.path;
   const regenerate = req.body.regenerate === "1" || req.body.regenerate === "true";
@@ -4475,7 +4550,9 @@ app.post("/api/admin/entry-statistics/:id/corrections",(req,res,next)=>{
   const single = Array.isArray(req.body?.changes) && req.body.changes.length === 1;
   return (single ? requireAdmin : requireLedgerOwner)(req,res,next);
 },(req,res,next)=>{
-  if(req.body?.preview===true||req.body?.dry_run)return next();return backupBeforeBulk(req,res,next);
+  if (req.body?.preview === true || req.body?.dry_run) return next();
+  if (req.body?.changes?.length === 1) return backupBeforeBulk(req,res,next);
+  return requireCriticalOwner(req, res, () => backupBeforeBulk(req,res,next));
 },(req,res)=>{
   const r=db.applyEntryStatisticsCorrections(req.params.id,req.body?.changes,{preview:req.body?.preview===true||!!req.body?.dry_run});
   res.set("Cache-Control","no-store");res.status(r.error?r.status||400:200).json(r);
@@ -4646,7 +4723,9 @@ app.get("/api/public/tournaments/:id/bracket/export.xlsx", requirePublicTourname
 
 // Excelラウンドトリップ取込: export.xlsx を手修正→再取込して『位置だけ』正本化する(往復ループを閉じる)。
 // _import シート(機械可読)を読み、entrantを消さず差分でブラケットを再構成。dry_run=1でプレビュー・force=1で結果上書き。
-app.post("/api/tournaments/:id/bracket/import-xlsx", requireAdmin, blockOngoingBracketEdit, upload.single("file"), (req, res) => {
+app.post("/api/tournaments/:id/bracket/import-xlsx", requireAdmin, blockOngoingBracketEdit,
+  (req, res, next) => req.query.dry_run === "1" ? next() : requireCriticalOwner(req, res, next),
+  upload.single("file"), (req, res) => {
   if (!req.file) return res.status(400).json({ error: "ファイルが添付されていません" });
   const filePath = req.file.path;
   try {
@@ -5034,14 +5113,14 @@ function sendDownload(res, name, type, buf) {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.end(buf);
 }
-app.get("/api/tournaments/:id/entry-backup.json", requireArchiveOwner, (req, res) => {
+app.get("/api/tournaments/:id/entry-backup.json", requireArchiveOwner, requireCriticalOwner, (req, res) => {
   const t = db.getTournamentMeta(req.params.id);
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   const b = db.exportEntryBackup(t.id);
   auditOwner(req, "entry_backup_export:" + String(t.id).slice(0, 8));
   sendDownload(res, entryBackupFilename(t, "json"), "application/json; charset=utf-8", JSON.stringify(b));
 });
-app.get("/api/tournaments/:id/entry-backup.xlsx", requireArchiveOwner, (req, res) => {
+app.get("/api/tournaments/:id/entry-backup.xlsx", requireArchiveOwner, requireCriticalOwner, (req, res) => {
   try {
     const t = db.getTournament(req.params.id);
     if (!t) return res.status(404).json({ error: "大会が見つかりません" });
@@ -5064,7 +5143,7 @@ app.post("/api/tournaments/:id/entry-restore/preview", requireArchiveOwner, entr
   if (r.error) return res.status(400).json(r);
   res.json(r);
 });
-app.post("/api/tournaments/:id/entry-restore", requireArchiveOwner, entryRestoreBody, readRestoreFile, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/entry-restore", requireArchiveOwner, requireCriticalOwner, entryRestoreBody, readRestoreFile, backupBeforeBulk, (req, res) => {
   const r = db.applyEntryRestore(req.params.id, req.restoreData, { allow_other: req.query.allow_other === "1", apply_settings: req.query.apply_settings === "1" });
   if (r.error) return res.status(r.code === "other_tournament" ? 409 : 400).json(withBackup(req, r));
   auditOwner(req, "entry_restore:" + String(req.params.id).slice(0, 8) + ":+" + r.inserted);
@@ -5076,7 +5155,7 @@ app.get("/api/tournaments/:id/entrants/stats", requireAdmin, (req, res) => {
 });
 
 // ═══ 進行管理 (Operations) API ═══════════════════════
-app.post("/api/tournaments/:id/bracket", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.post("/api/tournaments/:id/bracket", requireAdmin, requireForcedChange, blockOngoingBracketEdit, (req, res) => {
   const { event, regenerate, player_ids, entrant_ids, force } = req.body || {};
   if (!event) return res.status(400).json({ error: "event が必要です" });
   // 旧・生成口も同時作業ガード対象(regenerate でR1総入替する破壊的操作=draw/swap と同じ競合面)
@@ -5092,7 +5171,7 @@ app.get("/api/tournaments/:id/bracket", requireAdmin, (req, res) => {
   res.json(db.getBracket(req.params.id, req.query.event || ""));
 });
 
-app.delete("/api/tournaments/:id/bracket", requireLedgerOwner, blockOngoingBracketEdit, (req, res) => {
+app.delete("/api/tournaments/:id/bracket", requireLedgerOwner, requireCriticalOwner, blockOngoingBracketEdit, (req, res) => {
   const event = req.query.event || req.body?.event;
   if (!event) return res.status(400).json({ error: "event が必要です" });
   if (bracketRevStale(req.params.id, event, req.body)) return sendBracketConflict(res, req.params.id, event);
@@ -5109,7 +5188,7 @@ app.get("/api/tournaments/:id/bracket/validate", requireAdmin, (req, res) => {
 });
 
 // 作成済みトーナメント表の全削除(全種目一括・名簿は残す)。結果入力済みがあれば needs_force。
-app.delete("/api/tournaments/:id/brackets", requireLedgerOwner, blockOngoingBracketEdit, (req, res) => {
+app.delete("/api/tournaments/:id/brackets", requireLedgerOwner, requireCriticalOwner, blockOngoingBracketEdit, (req, res) => {
   const force = !!(req.body && req.body.force) || req.query.force === "1";
   const r = db.deleteAllBrackets(req.params.id, { force });
   if (r.error) return res.status(r.needs_force ? 409 : 400).json(r);
@@ -5233,7 +5312,7 @@ function sendDbFile(res, p, filename) {
   res.download(p, files.snapshot(filename));
 }
 // ダウンロードはオーナーのPOSTに限定する。ファイル全体を返すため、公開ルートには置かない。
-app.post("/api/admin/snapshots/download", requireSnapshotOwner, (req, res) => {
+app.post("/api/admin/snapshots/download", requireSnapshotOwner, requireCriticalOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   const p = db.snapshotPath(name);
   if (!p) return res.status(404).json({ error: "スナップショットが見つかりません" });
@@ -5254,7 +5333,7 @@ function _restartAfterResponse(res, label) {
   setTimeout(go, 3000).unref();   // 保険: finish が来なくても3秒で再起動
 }
 // 復元 (オーナー・破壊的)。安全網スナップを取ってから差し替え、プロセス再起動。
-app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireHostedRestoreProof, (req, res) => {
+app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireCriticalOwner, (req, res) => {
   const name = (req.body && req.body.name) || "";
   // 復元はDB全体(=owner_audit表ごと)を差し替えるため、復元後DBには監査が載らない。
   // ① 名前を先に検証 → ② DBクローズ前に監査を書く(prerestore安全網に残る) →
@@ -5278,7 +5357,7 @@ app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireHostedRest
 // 鍵検証だけを行う(UIのロック解除に使用)。成功で操作可能を示す。
 app.get("/api/owner/verify", requireArchiveOwner, (req, res) => res.json({ ok: true }));
 // 運営アプリのモード切替。オーナー権限のアカウント(またはオーナーキー)だけができる。一般の運営アカウントは不可(2026-11-23 オーナー決定)。データは消えない。
-app.put("/api/app-mode", requireOwner, (req, res) => {
+app.put("/api/app-mode", requireOwner, requireCriticalOwner, (req, res) => {
   const mode = String((req.body && req.body.mode) || "");
   if (!appMode.MODES.includes(mode)) return res.status(400).json({ error: "mode は full / entry のどちらかです" });
   if (appMode.MODES.includes(process.env.KTTA_APP_MODE)) {
@@ -5291,12 +5370,17 @@ app.put("/api/app-mode", requireOwner, (req, res) => {
 // オーナー機能が構成されているか(鍵不要・真偽のみ)。UIが入口を出すかの判定用。鍵自体は漏らさない。
 app.get("/api/owner/configured", (req, res) => res.json({ configured: PASSKEY_REQUIRED || !!OWNER_KEY }));
 // オーナー監査ログ。
-app.get("/api/owner/audit", requireArchiveOwner, (req, res) => res.json({ log: db.getOwnerAudit(req.query.limit) }));
+app.get("/api/owner/audit", requireArchiveOwner, (req, res) => {
+  let security = null;
+  try { security = securityMonitor.report(); } catch { console.error("[security] 監査記録を取得できませんでした"); }
+  res.set("Cache-Control", "no-store").json({ log: db.getOwnerAudit(req.query.limit), security });
+});
 app.get("/api/owner/access-audit", requireArchiveOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
 // DB全体の保存(.dbダウンロード)。一貫スナップショットを生成してそのまま返す=全PIIを含む最重要操作。
-app.get("/api/owner/db-download", requireSnapshotOwner, async (req, res) => {
+app.get("/api/owner/db-download", requireSnapshotOwner, requireCriticalOwner, async (req, res) => {
   try {
     const snap = await db.createSnapshot("manual");   // WAL下でも一貫スナップショット(=バックアップも兼ねる)
+    if (!stillAuthorized(req, res)) return;
     const p = db.snapshotPath(snap.name);
     if (!p) return res.status(500).json({ error: "スナップショット生成に失敗しました" });
     auditOwner(req, "db_download", snap.name);
@@ -5304,7 +5388,7 @@ app.get("/api/owner/db-download", requireSnapshotOwner, async (req, res) => {
   } catch (e) { res.status(500).json({ error: "DB保存に失敗しました: " + e.message }); }
 });
 // 全選手の削除 (取り返しのつかない操作)。実行前に自動バックアップ + 件数の打鍵確認 + 担当コードを要求。
-app.post("/api/owner/players/delete-all", requireOwnerStrict, async (req, res) => {
+app.post("/api/owner/players/delete-all", requireOwnerStrict, requireCriticalOwner, async (req, res) => {
   const b = req.body || {};
   const operator = ownerAuditCode(req);
   if (!operator) return res.status(400).json({ error: "操作担当コードを入力してください（監査ログに記録します）。" });
@@ -5315,14 +5399,19 @@ app.post("/api/owner/players/delete-all", requireOwnerStrict, async (req, res) =
   try { backup = await db.createSnapshot("manual"); }   // 実行前に自動バックアップ(復元可能に)
   catch (e) { return res.status(500).json({ error: "事前バックアップに失敗したため中止しました: " + e.message }); }
   try {
-    const r = db.deleteAllPlayers ? db.deleteAllPlayers() : null;
+    if (!stillAuthorized(req, res)) return;
+    if (!backup?.name || db.getPlayers().length !== total) {
+      return res.status(409).json({ error: "バックアップと現在の選手数を確認できないため、削除しませんでした。" });
+    }
+    db.deleteAllPlayers();
     auditOwner(req, "players_delete_all", "deleted=" + total + " backup=" + (backup && backup.name));
     res.json({ ok: true, deleted: total, backup: backup && backup.name });
   } catch (e) { res.status(500).json({ error: "削除に失敗しました: " + e.message }); }
 });
 // 選手登録台帳(registry.json)と選手DBの統合(2026-11-15・オーナー)。台帳を優先し、削除はしない。
 // apply なし=件数と保留の一覧だけ返す(書き込まない)。apply=true は事前バックアップ+担当コード必須。
-app.post("/api/owner/player-registry/sync", requireOwner, async (req, res) => {
+app.post("/api/owner/player-registry/sync", requireOwner,
+  (req, res, next) => req.body?.apply ? requireCriticalOwner(req, res, next) : next(), async (req, res) => {
   const b = req.body || {};
   let reg = b.registry;
   // 選手登録リスト(.xlsx)をそのまま受け付ける(画面から base64 で送る)。読むのは「選手一覧」シートだけ。
@@ -5366,7 +5455,7 @@ function cleanupRestoreUpload(req) {
   try { fs.rmSync(req.restoreUploadDir, { recursive: true, force: true }); }
   catch (_) { console.error("[restore] 専用の一時ディレクトリを削除できませんでした"); }
 }
-app.post("/api/owner/restore-upload", requireSnapshotOwner, requireHostedRestoreProof,
+app.post("/api/owner/restore-upload", requireSnapshotOwner, requireCriticalOwner,
   (req, res, next) => uploadDb.single("file")(req, res, (err) => {
     if (!err) return next();
     cleanupRestoreUpload(req);
@@ -5992,7 +6081,7 @@ app.get("/api/public/tournaments/:id/bracket/export", requirePublicTournament, (
   }
 });
 
-app.post("/api/tournaments/:id/bracket/import", requireAdmin, blockOngoingBracketEdit, (req, res) => {
+app.post("/api/tournaments/:id/bracket/import", requireAdmin, requireCriticalOwner, blockOngoingBracketEdit, (req, res) => {
   const _ev = req.body && req.body.event;
   if (_ev && bracketRevStale(req.params.id, _ev, req.body)) return sendBracketConflict(res, req.params.id, _ev);
   const r = db.importBracket(req.params.id, req.body || {});
@@ -6168,7 +6257,7 @@ app.post("/api/tournaments/:id/bracket/print-log", requireAdmin, (req, res) => {
   if (!b.event) return res.status(400).json({ error: "event が必要です" });
   res.json(db.recordPrintLog(req.params.id, b.event, b.kind || ""));
 });
-app.post("/api/tournaments/:id/bracket/sheet/confirm", requireAdmin, (req, res) => {
+app.post("/api/tournaments/:id/bracket/sheet/confirm", requireAdmin, requireForcedChange, (req, res) => {
   const b = req.body || {};
   if (!b.event) return res.status(400).json({ error: "event が必要です" });
   const r = db.confirmSheet(req.params.id, b.event, { by: b.by || "", reason: b.reason || "", force: !!b.force });
@@ -6241,14 +6330,14 @@ app.get("/api/tournaments/:id/entry-issues", requireAdmin, (req, res) => {
   res.json(db.findEntrantDataIssues(req.params.id));
 });
 // PII 削除依頼対応: 申込原本と紐づく entrants の連絡先を匿名化(構造は残す)。閲覧トークンも失効。
-app.delete("/api/submissions/:id/pii", requireOwner, (req, res) => {
+app.delete("/api/submissions/:id/pii", requireOwner, requireCriticalOwner, (req, res) => {
   const r = db.deleteSubmissionPII(req.params.id, { revoke_tokens: true });
   if (r.error) return res.status(404).json(r);
   auditOwner(req, "pii_delete_one", "submission=" + req.params.id);
   res.json(r);
 });
 // 保持期間超過の申込原本PIIを手動で一括匿名化(?days=N)。env PII_RETENTION_DAYS 既定。
-app.post("/api/admin/purge-submission-pii", requireOwner, (req, res) => {
+app.post("/api/admin/purge-submission-pii", requireOwner, requireCriticalOwner, (req, res) => {
   const days = req.query.days || req.body?.days || process.env.PII_RETENTION_DAYS;
   const r = db.purgeOldSubmissionPII(days);
   auditOwner(req, "pii_purge_old", "days=" + (days || ""));
@@ -6270,7 +6359,7 @@ app.post("/api/tournaments/:id/entries/:pid/fix", requireAdmin, (req, res) => {
 app.get("/api/tournaments/:id/player-matches", requireAdmin, (req, res) => {
   res.json(db.getPlayerMatchReview(req.params.id));
 });
-app.post("/api/tournaments/:id/player-matches/rematch", requireLedgerOwner, (req, res) => {
+app.post("/api/tournaments/:id/player-matches/rematch", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   res.json(db.rematchTournamentPlayers(req.params.id));
 });
 // 申込された選手の選手DB連携(プレビュー→適用)。適用の直前にバックアップを取る。統合(マージ)はしない。
@@ -6278,7 +6367,7 @@ app.get("/api/tournaments/:id/player-sync/plan", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(db.planEntrantPlayerSync(req.params.id));
 });
-app.post("/api/tournaments/:id/player-sync/apply", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/player-sync/apply", requireLedgerOwner, requireCriticalOwner, backupBeforeBulk, (req, res) => {
   const b = req.body || {};
   const r = db.applyEntrantPlayerSync(req.params.id, { expected: b.expected, by: _opCode(req) });
   if (r.error) return res.status(r.status || 400).json(r);
@@ -6291,7 +6380,7 @@ app.post("/api/entrants/:id/player-match", requireAdmin, (req, res) => {
   if (r.error) return res.status(r.status || 400).json(r);
   res.json(r);
 });
-app.post("/api/tournaments/:id/entry-issues/bulk-fix", requireLedgerOwner, backupBeforeBulk, (req, res) => {
+app.post("/api/tournaments/:id/entry-issues/bulk-fix", requireLedgerOwner, requireBulkChange, backupBeforeBulk, (req, res) => {
   res.json(withBackup(req, db.bulkFixEntrantInference(req.params.id, req.body || {})));
 });
 app.put("/api/tournaments/:id/entry-settings", requireAdmin, (req, res) => {
@@ -6307,7 +6396,8 @@ app.put("/api/tournaments/:id/entry-settings", requireAdmin, (req, res) => {
 
 // ═══ インポート/エクスポート ══════════════════════════
 app.get("/api/export/all", (req, res, next) => {
-  return (["players_csv", "matches_csv"].includes(req.query.report) ? requireAdmin : requireArchiveOwner)(req, res, next);
+  if (["players_csv", "matches_csv"].includes(req.query.report)) return requireAdmin(req, res, next);
+  return requireArchiveOwner(req, res, () => requireCriticalOwner(req, res, next));
 }, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const report = req.query.report;
@@ -6332,7 +6422,7 @@ app.get("/api/export/all", (req, res, next) => {
   }
   res.status(400).json({ error: "書き出しの種類が正しくありません" });
 });
-app.post("/api/import/players", requireLedgerOwner, (req, res) => {
+app.post("/api/import/players", requireLedgerOwner, requireCriticalOwner, (req, res) => {
   res.json(db.importPlayers(req.body.players || []));
 });
 
@@ -6428,7 +6518,7 @@ app.get("/api/diagnostics", requireArchiveOwner, (req, res) => {
 });
 
 // 診断ログクリア (admin)
-app.post("/api/diagnostics/clear", requireArchiveOwner, (req, res) => {
+app.post("/api/diagnostics/clear", requireArchiveOwner, requireCriticalOwner, (req, res) => {
   DIAG.errors = [];
   DIAG.recentRequests = [];
   DIAG.errorCount = 0;
@@ -6861,6 +6951,11 @@ function lanIPv4s() {
 module.exports = { app, _resolveEvents, __test__: { deliverEntryMail, deliverEntryChangeMail, deliverSheetBackups, makeSuggestTicket, useSuggestTicket, effectiveBrowserSession } };
 
 if (require.main === module) {
+if (PASSKEY_REQUIRED && IS_PROD) {
+  const alert = () => securityMonitor.flush().catch(() => console.error("[security] 監査通知を処理できませんでした"));
+  alert();
+  setInterval(alert, 30_000).unref();
+}
 setInterval(() => { scheduleEntryMail(); scheduleEntryChangeMail(); scheduleSheetBackups(); }, 15000).unref();
 if (OWNER_KEY && mailer.canSendOperatorBroadcast()) {
   setInterval(() => {

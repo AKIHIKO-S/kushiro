@@ -45,7 +45,7 @@ before(async () => {
   const invite = accounts.issue("restore-fixture@example.invalid");
   const { id } = await accounts.accept(invite.token, "Fixture-pass1", "合成 オーナー");
   accounts.setOwner(id, true);
-  oh = { Origin: BASE, Cookie: "ktta_session=" + accounts.createSession(id, null, "passkey").token };
+  oh = { Origin: BASE, Cookie: "ktta_session=" + accounts.createSession(id, null, "passkey").token, "X-KTTA-Owner-Confirm": OKEY };
   await startServer();
 });
 after(() => {

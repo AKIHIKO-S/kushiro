@@ -74,8 +74,10 @@ test("オーナー権限の付与はキー保持者だけ・上限つき・剥�
   const over = await grant(c.id, true, owner);
   assert.equal(over.status, 409);
   assert.match((await over.json()).error, /2 アカウントまで/);
-  // 権限なしのアカウントの停止は、付与されたアカウントでもできる(運営アカウント管理)
-  assert.equal((await post("/api/owner/operators/" + c.id + "/disable", {}, a.cookie)).status, 200);
+  // 一般アカウントの停止にも会場版のオーナーキーを要求する。
+  assert.equal((await post("/api/owner/operators/" + c.id + "/disable", {}, a.cookie)).status, 403);
+  assert.equal((await request("/api/tournaments", { cookie: c.cookie })).status, 200);
+  assert.equal((await post("/api/owner/operators/" + c.id + "/disable", {}, owner)).status, 200);
   assert.equal((await request("/api/tournaments", { cookie: c.cookie })).status, 401);
   // 停止中・未設定のアカウントには付けられない
   assert.equal((await grant(c.id, true, owner)).status, 409);
@@ -95,6 +97,6 @@ test("オーナー権限の付与はキー保持者だけ・上限つき・剥�
   const code = id => "acct-" + id.slice(0, 8);
   assert.ok(log.some(e => e.action === "運営アカウント:オーナー権限を付与 " + code(a.id) && e.operator === "keyholder"));
   assert.ok(log.some(e => e.action === "運営アカウント:オーナー権限を解除 " + code(b.id)));
-  assert.ok(log.some(e => e.action === "運営アカウント:停止 " + code(c.id) && e.operator === code(a.id)));
+  assert.ok(log.some(e => e.action === "運営アカウント:停止 " + code(c.id) && e.operator === "keyholder"));
   assert.ok(!JSON.stringify(log).includes("@example.invalid"));
 });

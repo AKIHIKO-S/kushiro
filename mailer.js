@@ -439,6 +439,20 @@ async function sendOperatorLoginCode(to, code) {
   if (!info.accepted?.length) throw new Error("認証コードのメールを受け付けませんでした");
 }
 
+async function sendSecurityAlert({ reason, at }) {
+  const to = ADMIN_EMAIL.trim();
+  if (!isEnabled() || !validRecipient(to)) return false;
+  const info = await getTransporter().sendMail({
+    from: SMTP_FROM || SMTP_USER, to: { address: to },
+    subject: "KTTA Platform | セキュリティ通知",
+    text: [reason, "検知日時（日本時間）: " + new Date(at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
+      "管理画面の「システム管理（オーナー）」で監査ログを確認してください。",
+      "検知だけでは不正アクセスの成立を意味しません。心当たりのない権限変更はサーバー管理者へ連絡してください。",
+      "このメールへの返信でパスワードやキーを知らせないでください。"].join("\n"),
+  });
+  return recipientOutcome(to, info) === "sent";
+}
+
 async function sendEntryMailR2Alert({ state, checkedAt, lastSuccessAt }) {
   const reasons = {
     failed: "送信記録のR2退避処理が失敗しました。",
@@ -505,6 +519,7 @@ module.exports = {
   sendOperatorLoginCode,
   sendOperatorRegistrationNotice,
   sendEntryMailR2Alert,
+  sendSecurityAlert,
   sendOperatorBroadcast,
   sendApplicantRecovery,
   sendConfirmationEmail,

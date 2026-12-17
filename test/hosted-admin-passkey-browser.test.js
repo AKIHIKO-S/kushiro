@@ -129,7 +129,25 @@ test("ブラウザ: パスキー初回登録とオーナー権限付与の再確
   page.once("dialog", d => d.accept());
   await page.getByRole("button", { name: staffEmail + " にオーナー権限を付ける" }).click();
   await page.getByRole("button", { name: "パスキーで本人確認" }).click();
+  const proof = page.getByLabel("オーナーキー", { exact: true });
+  await proof.waitFor();
+  assert.equal(await proof.getAttribute("type"), "password");
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    const size = await dialogSize();
+    assert.ok(size.scroll <= size.width + 1);
+    if (process.env.KTTA_AUTH_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.KTTA_AUTH_SCREENSHOTS, `20261217_重要操作_${width}.png`), animations: "disabled" });
+  }
+  await proof.fill("fixture-owner");
+  await page.getByRole("button", { name: "確認して実行", exact: true }).click();
   await page.getByText("オーナー権限を付けました。", { exact: true }).waitFor();
+  assert.equal(accounts.isOwner(staffId), true);
+  assert.ok(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes("fixture-owner")));
+  page.once("dialog", d => d.accept());
+  await page.getByRole("button", { name: staffEmail + " のオーナー権限を外す" }).click();
+  await proof.waitFor();
+  await page.getByRole("button", { name: "中止する", exact: true }).click();
+  await proof.waitFor({ state: "detached" });
   assert.equal(accounts.isOwner(staffId), true);
   assert.deepEqual(exceptions, []);
 });
