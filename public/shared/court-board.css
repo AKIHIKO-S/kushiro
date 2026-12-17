@@ -61,7 +61,8 @@
   border: 1px solid #8da5bf; border-radius: 3px; color: var(--st-navy);
   font: 700 14px/1.25 var(--st-jp); text-align: center; padding: 0; margin: 0; background: var(--st-white);
 }
-.cb-grid button.cb-cell { cursor: pointer; appearance: none; }
+/* 選択直後も種目名と背景を同時に切り替える。共通ボタンの色の遷移を引き継がない。 */
+.cb-grid button.cb-cell { cursor: pointer; appearance: none; transition: none; }
 .cb-grid .cb-cell.is-empty { color: #50627a; border-style: dashed; border-color: #9eafc3; background: #f3f5f7; }
 .cb-grid button.cb-cell:hover { border-color: var(--st-blue); box-shadow: inset 0 0 0 1px var(--st-blue); }
 .cb-grid button.cb-cell:focus-visible { outline-offset: -4px; }
@@ -69,13 +70,16 @@
 .cb-grid .cb-cell[aria-current]:focus-visible { outline-color: var(--cb-mint); }
 .cb-tile { display: flex; flex-direction: column; align-items: center; justify-content: start; gap: 4px;
   padding: 8px; min-height: 99px; min-width: 0; }
-.cb-head { display: flex; width: 100%; align-items: center; gap: 2px 5px; justify-content: space-between; flex-wrap: wrap; }
+.cb-head { display: flex; width: 100%; align-items: center; gap: 5px 8px; justify-content: space-between; flex-wrap: wrap; }
 .cb-number { font: 800 27px/1 var(--st-num); }
 .cb-event { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .cb-add { margin: auto 0; font-size: 16px; }
 .cb-add span { font-size: 13px; vertical-align: middle; }
 .cb-pair { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 10px; font-size: 13px; margin-block: auto; }
-.cb-pair span { overflow-wrap: anywhere; }
+.cb-pair span { overflow-wrap: anywhere; text-wrap: balance; }
+.cb-floor.is-expanded .cb-tile { padding: 11px 9px; gap: 9px; }
+.cb-floor.is-expanded .cb-event { font-size: 14px; line-height: 1.4; }
+.cb-floor.is-expanded .cb-pair { row-gap: 5px; line-height: 1.45; }
 .cb-pair span + span::before { content: "対 "; font-size: 12px; opacity: .86; }
 .cb-score { font: 800 25px/1 var(--st-num); }
 .cb-clock { display: inline-block; font: 700 14px/1.35 var(--st-jp); font-variant-numeric: tabular-nums; }
