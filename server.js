@@ -1900,7 +1900,7 @@ app.post("/api/public/tournaments/:id/submit-team-entry",
       }
       const r = db.createTeamEntry(req.params.id, { ...payload, source: "form" }, opId,
         { enforce: true, explicit_additions: true, queue_mail: true, reject_registered: true, reject_same_applicant: true,
-          confirm_player_links: true, review_only: reviewOnly,
+          review_only: reviewOnly,
           receipt: receiptKey && !reviewOnly ? { key: receiptKey, digest: receiptDigest } : null,
           confirm_duplicates: review => !!requestId && verifyEntryDuplicateConfirmation(confirmation, opId, reviewDigest, review) });
 
@@ -2095,6 +2095,19 @@ app.get("/api/tournaments/:id/desk", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (r.error) return res.status(404).json(r);
   res.json(r);
+});
+
+app.post("/api/tournaments/:id/desk/name-review", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const result = db.resolveEntryNameDifference(req.params.id, req.body || {}, {
+    notifyOffice: mailer.isEnabled() ? "enabled" : "disabled",
+  });
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  if (!result.unchanged) {
+    if (db.entryChangeMailStatus(result.submission_id, result.group)?.state === "pending") scheduleEntryChangeMail();
+    backupSubmission(result.submission_id, "修正");
+  }
+  res.json({ ok: true });
 });
 
 app.get("/api/tournaments/:id/desk/manual", requireAdmin, (req, res) => {

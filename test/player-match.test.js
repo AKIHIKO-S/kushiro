@@ -7,7 +7,7 @@
 //   ④ 該当なしで「初めて出場する」と答えた人は新規登録の候補になる
 //   ⑤ 推定のふりがな(苗字辞書の補完)では一致と判定しない
 //   ⑥ 人の判断(既存に付ける・新規登録・照合しない)は再照合で上書きされない
-//   ⑦ 新規登録には6桁の選手番号が付く。別表記で付けた名前は別名として残り、次から自動一致する
+//   ⑦ 新規登録には6桁の選手番号が付く。別表記で付けた名前は次回も候補に出る
 // 実行: NODE_OPTIONS='--require ./test/_setup.js' node --test test/player-match.test.js
 process.env.DB_PATH = require("path").join(require("os").tmpdir(), "ktta_playermatch_" + process.pid + ".db");
 
@@ -53,14 +53,15 @@ const matchOf = (id) => JSON.parse(db.getEntrant(id).player_match || "{}");
 test("① 漢字+ふりがな一致は自動で選手IDが付く(空白・カタカナの違いは畳む)", () => {
   const { ids } = submit([{ event: "一般男子シングルス", type: "singles", name: "架空太郎", furigana: "カクウ タロウ", team: "試験クラブ" }]);
   const m = matchOf(ids[0]);
-  assert.strictEqual(m.p1.status, "matched");
+  assert.strictEqual(m.p1.status, "linked");
   assert.strictEqual(db.getEntrant(ids[0]).player_id, P.a.id);
 });
 
-test("① 旧字(髙)で申し込んでも新字の登録と一致する", () => {
+test("① 旧字と新字の違いは同一人物の候補に出し、氏名の採用は保留する", () => {
   const { ids } = submit([{ event: "一般男子シングルス", type: "singles", name: "高試 一", furigana: "たかし はじめ", team: "試験クラブ" }]);
-  assert.strictEqual(matchOf(ids[0]).p1.status, "matched");
-  assert.strictEqual(db.getEntrant(ids[0]).player_id, P.b.id);
+  assert.strictEqual(matchOf(ids[0]).p1.status, "review");
+  assert.strictEqual(matchOf(ids[0]).p1.candidates[0].player_id, P.b.id);
+  assert.strictEqual(db.getEntrant(ids[0]).player_id, null);
 });
 
 test("③ 読みが違えば自動で付けず要確認(候補に出す)", () => {
@@ -81,7 +82,7 @@ test("③ 1字違いは要確認。⑤ ふりがな無しの申込は推定の�
   assert.ok(s.p1.candidates.some(c => c.player_id === P.a.id && c.reason === "1字違い"));
   const d = matchOf(ids[1]);
   assert.strictEqual(d.p1.status, "review", "ふりがな無しは要確認");
-  assert.strictEqual(d.p2.status, "matched");
+  assert.strictEqual(d.p2.status, "linked");
   const e = db.getEntrant(ids[1]);
   assert.strictEqual(e.player_id, null);
   assert.strictEqual(e.partner_player_id, P.d.id);
@@ -116,15 +117,16 @@ test("⑦ 新規登録で6桁番号が付き、⑥ 再照合しても人の判�
   assert.strictEqual(db.getEntrant(ids[0]).player_id, r.player.id);
 });
 
-test("⑦ 別表記を既存選手に付けると別名が残り、次の申込で自動一致する", () => {
+test("⑦ 別表記を既存選手に付けると別名が残り、次の申込でも照合候補になる", () => {
   const first = submit([{ event: "一般男子シングルス", type: "singles", name: "別明 三郎", furigana: "べつめい さぶろう", team: "試験クラブ" }]);
   assert.strictEqual(matchOf(first.ids[0]).p1.status, "review");
   const r = db.resolveEntrantPlayerMatch(first.ids[0], "p1", "link", { player_id: P.d.id });
   assert.ok(r.ok, r.error);
   assert.deepStrictEqual(JSON.parse(db.getPlayer(P.d.id).name_aliases), ["別明 三郎"]);
   const second = submit([{ event: "一般男子シングルス", type: "singles", name: "別明 三郎", furigana: "べつめい さぶろう", team: "試験クラブ" }]);
-  assert.strictEqual(matchOf(second.ids[0]).p1.status, "matched");
-  assert.strictEqual(db.getEntrant(second.ids[0]).player_id, P.d.id);
+  assert.strictEqual(matchOf(second.ids[0]).p1.status, "review");
+  assert.strictEqual(matchOf(second.ids[0]).p1.candidates[0].player_id, P.d.id);
+  assert.strictEqual(db.getEntrant(second.ids[0]).player_id, null);
 });
 
 test("照合しない・やり直し・不正な指定", () => {
@@ -169,7 +171,7 @@ test("選手登録用の項目: 必須チェック・支部の保存・集計シ
   assert.strictEqual(JSON.parse(e.player_match).p1.status, "new");
 });
 
-test("選手の統合で消える側の氏名が別名に残り、自動照合で一致する。取り消すと戻る", () => {
+test("選手の統合で消える側の氏名が別名に残り、照合候補になる。取り消すと戻る", () => {
   seed();
   const keep = db.createPlayer({ name: "統合 残夫", furigana: "とうごう のこお", team: "試験クラブ" });
   const dup = db.createPlayer({ name: "統合 遺夫", furigana: "とうごう のこお", team: "試験クラブ" });
@@ -177,7 +179,8 @@ test("選手の統合で消える側の氏名が別名に残り、自動照合�
   assert.ok(m.ok || m.merge_id, m.error);
   assert.deepStrictEqual(JSON.parse(db.getPlayer(keep.id).name_aliases), ["統合 遺夫"]);
   const { ids } = submit([{ event: "一般男子シングルス", type: "singles", name: "統合 遺夫", furigana: "とうごう のこお", team: "試験クラブ" }]);
-  assert.strictEqual(db.getEntrant(ids[0]).player_id, keep.id);
+  assert.strictEqual(matchOf(ids[0]).p1.candidates[0].player_id, keep.id);
+  assert.strictEqual(db.getEntrant(ids[0]).player_id, null);
   const u = db.unmergePlayers(m.merge_id, { operator: "試験" });
   assert.ok(u.ok, u.error);
   assert.strictEqual(db.getPlayer(keep.id).name_aliases, "");

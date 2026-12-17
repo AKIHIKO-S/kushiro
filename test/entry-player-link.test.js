@@ -34,7 +34,7 @@ test('シングルスとダブルス両名の手動IDは保存・再照合でも
   assert.equal(JSON.parse(db.getEntrant(d.id).player_match).p2.status, 'linked');
 });
 
-test('空白のない氏名と全角空白の氏名は候補に一致し、本人確認済みの表記だけ台帳にそろえる', () => {
+test('空白差だけなら氏名・読み・所属の一致で連携し、明示IDでは登録表記にそろえる', () => {
   const t = tournament();
   const date = t.date || '2099-05-04';
   for (const name of ['合成甲', '合成 甲', '合成　甲']) {
@@ -48,8 +48,8 @@ test('空白のない氏名と全角空白の氏名は候補に一致し、本�
   assert.ok(entry.ok, entry.error);
   db.rematchTournamentPlayers(t.id);
   const [unconfirmed, confirmed] = entry.entrant_ids.map(id => db.getEntrant(id));
-  assert.equal(unconfirmed.player_id, null);
-  assert.equal(JSON.parse(unconfirmed.player_match).p1.status, 'review');
+  assert.equal(unconfirmed.player_id, a.id);
+  assert.equal(JSON.parse(unconfirmed.player_match).p1.status, 'linked');
   assert.equal(confirmed.name, a.name);
   assert.equal(confirmed.partner_name, b.name);
   assert.equal(confirmed.partner_player_id, b.id);
@@ -258,4 +258,113 @@ test('中学生の所属空欄は本人の学校が確認できれば公開申�
   assert.equal(db.getEntrant(ok.entrant_ids[0]).team, p.team);
   assert.equal(db.getEntrant(ok.entrant_ids[0]).player_id, p.id);
   assert.match(submit({ name: '該当 未登録', furigana: 'がいとう みとうろく' }).error, /所属を入力/);
+});
+
+test('受付で氏名・読み・所属がそろう枠だけを自動連携し、団体メンバーとペアのIDも個別に保持する', () => {
+  const t = tournament();
+  const ambiguous = db.createPlayer({ name: '合成 同名', furigana: 'ごうせい どうめい', team: a.team });
+  db.createPlayer({ name: ambiguous.name, furigana: ambiguous.furigana, team: a.team });
+  const r = db.createTeamEntry(t.id, form([
+    { ...single(), player_id: null, furigana: a.furigana },
+    { ...single(), player_id: null, furigana: a.furigana, team: b.team },
+    { ...single(ambiguous), player_id: null, furigana: ambiguous.furigana },
+    { ...pair(), player_id1: null, player_id2: null, furigana1: a.furigana, furigana2: b.furigana },
+    { event: TEAM, type: 'team', team_name: '架空団体戦', members: [a.name, b.name],
+      members_detail: [{ name: a.name, furigana: a.furigana, team: a.team }, { name: b.name, team: b.team }] },
+  ]));
+  assert.ok(r.ok, r.error);
+  const [s, otherTeam, sameName, d, team] = r.entrant_ids.map(db.getEntrant);
+  assert.equal(s.player_id, a.id);
+  assert.equal(otherTeam.player_id, null);
+  assert.equal(sameName.player_id, null);
+  assert.deepEqual([d.player_id, d.partner_player_id], [a.id, b.id]);
+  assert.deepEqual(JSON.parse(team.extra_json).members.map(m => m.player_id), [a.id, null]);
+});
+
+test('氏名相違は受付一覧と申込詳細に出し、採用した側にだけ訂正して別名・履歴・料金を保持する', () => {
+  const t = tournament(), other = tournament();
+  const prior = db.createPlayer({ name: '改姓前 例子', furigana: 'かいせいまえ れいこ', team: '架空改姓クラブ' });
+  const renamed = '改姓後 例子', typo = '合生 乙';
+  const r = db.createTeamEntry(t.id, form([
+    { ...single(prior), name: renamed, player_id: null, furigana: prior.furigana },
+    { ...pair(), name2: typo, player_id2: null, furigana2: b.furigana },
+  ]));
+  assert.ok(r.ok, r.error);
+  const summary = () => db.getEntryDesk(t.id, { summary: true }).rows[0];
+  const detail = () => db.getEntryDesk(t.id, { submissionId: r.submission_id }).row;
+  assert.equal(summary().name_difference_count, 2);
+  assert.equal(summary().name_differences, undefined);
+  const [first, second] = detail().name_differences;
+  assert.deepEqual([first.slot, second.slot], ['p1', 'p2']);
+  assert.equal(second.candidates[0].player_id, b.id);
+  assert.equal(db.getEntrant(second.entrant_id).partner_player_id, null);
+  const payload = (diff, choice) => ({
+    submission_id: r.submission_id, entrant_id: diff.entrant_id, slot: diff.slot, choice,
+    player_id: diff.candidates[0].player_id, entry_name: diff.name, database_name: diff.candidates[0].name,
+  });
+  assert.equal(db.resolveEntryNameDifference(other.id, payload(second, 'database')).status, 404);
+  assert.equal(db.resolveEntryNameDifference(t.id, { ...payload(second, 'database'), database_name: '古い表示' }).status, 409);
+  assert.equal(db.resolveEntryNameDifference(t.id, { ...payload(second, 'database'), player_id: a.id }).status, 409);
+  const fee = db.getSubmissionById(r.submission_id).total_amount;
+  const useMaster = db.resolveEntryNameDifference(t.id, payload(second, 'database'));
+  assert.ok(useMaster.ok, useMaster.error);
+  const d = db.getEntrant(second.entrant_id);
+  assert.deepEqual([d.player_id, d.partner_player_id, d.partner_name, d.partner_team], [a.id, b.id, b.name, b.team]);
+  assert.equal(summary().name_difference_count, 1);
+  const useEntry = db.resolveEntryNameDifference(t.id, payload(first, 'entry'));
+  assert.ok(useEntry.ok, useEntry.error);
+  const player = db.getPlayer(prior.id);
+  assert.equal(player.name, renamed);
+  assert.equal(player.player_no, prior.player_no);
+  assert.equal(player.team, prior.team);
+  assert.ok(JSON.parse(player.name_aliases).includes(prior.name));
+  assert.equal(db.getEntrant(first.entrant_id).player_id, prior.id);
+  assert.equal(summary().name_difference_count, 0);
+  assert.equal(db.getSubmissionById(r.submission_id).total_amount, fee);
+  assert.equal(db.listEntryChanges(t.id).filter(c => c.kind === 'edit').length, 2);
+});
+
+test('団体メンバーの氏名だけを訂正し、他のメンバーと回答を保持する', () => {
+  const t = tournament(), typo = '合生 甲';
+  const r = db.createTeamEntry(t.id, form([{ event: TEAM, type: 'team', team_name: '架空団体戦',
+    members: [typo, b.name], members_detail: [{ name: typo, team: a.team, furigana: a.furigana, grade: '2' },
+      { name: b.name, team: b.team, player_id: b.id }] }]));
+  assert.ok(r.ok, r.error);
+  const [diff] = db.getEntryDesk(t.id, { submissionId: r.submission_id }).row.name_differences;
+  const result = db.resolveEntryNameDifference(t.id, { submission_id: r.submission_id, entrant_id: diff.entrant_id,
+    slot: 'member:0', player_id: a.id, entry_name: typo, database_name: a.name, choice: 'database' });
+  assert.ok(result.ok, result.error);
+  const saved = db.getEntrant(diff.entrant_id);
+  assert.deepEqual(JSON.parse(saved.team_members), [a.name, b.name]);
+  assert.deepEqual(JSON.parse(saved.extra_json).members.map(m => m.player_id), [a.id, b.id]);
+  assert.equal(JSON.parse(saved.extra_json).members[0].grade, '2');
+});
+
+test('実HTTP: 氏名相違は管理者だけに表示し、受付モードの管理者が詳細から訂正できる', async t => {
+  const { app } = require('../server'), server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`, tour = tournament(), typo = '合生 乙';
+  const submit = await fetch(`${origin}/api/public/tournaments/${tour.id}/submit-team-entry`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...form([{ ...single(b), name: typo, player_id: null, furigana: b.furigana }]), contact_tel: '000-0000-0000' }),
+  });
+  const receipt = await submit.json();
+  assert.equal(submit.status, 201, receipt.error);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.name_differences, undefined);
+  const { submission_id } = db.getSubmissionList(tour.id).rows[0];
+  const base = `${origin}/api/tournaments/${tour.id}/desk`, detailUrl = `${base}?submission_id=${submission_id}`;
+  assert.equal((await fetch(detailUrl)).status, 401);
+  const headers = { 'X-Admin-Key': process.env.ADMIN_KEY, 'Content-Type': 'application/json', Origin: origin };
+  const { row } = await (await fetch(detailUrl, { headers })).json();
+  const [diff] = row.name_differences;
+  assert.equal(diff.name, typo);
+  assert.equal(diff.candidates[0].name, b.name);
+  const body = JSON.stringify({ submission_id, entrant_id: diff.entrant_id, slot: 'p1', player_id: b.id,
+    entry_name: typo, database_name: b.name, choice: 'database' });
+  assert.equal((await fetch(base + '/name-review', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body })).status, 401);
+  const resolved = await fetch(base + '/name-review', { method: 'POST', headers, body });
+  assert.equal(resolved.status, 200, await resolved.clone().text());
+  assert.equal(db.getEntrant(diff.entrant_id).player_id, b.id);
+  assert.equal((await (await fetch(detailUrl, { headers })).json()).row.name_differences.length, 0);
 });

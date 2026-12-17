@@ -200,6 +200,7 @@
  "POST /api/tournaments",
  "POST /api/tournaments/:id/desk/manual",
  "POST /api/tournaments/:id/desk/manual-template/read",
+ "POST /api/tournaments/:id/desk/name-review",
  "POST /api/tournaments/:id/entries",
  "POST /api/tournaments/:id/entries/:pid/fix",
  "POST /api/tournaments/:id/entry-issues/bulk-fix",

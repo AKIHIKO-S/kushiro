@@ -67,6 +67,7 @@ const ENTRY_MODE_API = [
   [new RegExp(`^${T}/desk/manual$`), ["GET", "HEAD", "POST"]],
   [new RegExp(`^${T}/desk/manual-template(\\.xlsx|/read)$`), ["GET", "HEAD", "POST"]],
   [new RegExp(`^${T}/desk$`), ["GET", "HEAD"]],
+  [new RegExp(`^${T}/desk/name-review$`), ["POST"]],
   [/^\/api\/entry-desk\/tournaments$/, ["GET", "HEAD"]],
   [new RegExp(`^${T}/reception\\.html$`), ["GET", "HEAD"]],
   [new RegExp(`^${T}/reception\\.xlsx$`), ["GET", "HEAD"]],

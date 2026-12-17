@@ -50,6 +50,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   };
   await page.evaluate(data => {
     window.A = { entryOnly: true };
+    window.deskData = data;
     window.deskRequests = [];
     window.deferredDetails = new Set();
     window.pendingDetails = new Map();
@@ -223,5 +224,37 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   await sheet.waitFor({ state: "detached" });
   await page.evaluate(() => window.EntryDesk.refresh());
   assert.equal((await page.evaluate(() => window.deskRequests)).at(-1), summaryRequest);
+
+  await page.evaluate(() => {
+    const first = window.deskData.rows[0];
+    first.name_difference_count = 1;
+    const longTeam = "架空の長い所属名".repeat(15);
+    first.name_differences = [{ entrant_id: "sample-a-entry", slot: "p1", event: first.players[0].event,
+      name: "仮名 太郎", team: longTeam, candidates: [{ name: "仮名 大郎", team: longTeam, player_id: "sample-one", player_no: "000123" }] }];
+    window.TT.api.post = async (url, body) => {
+      window.nameDecision = { url, body };
+      first.name_difference_count = 0;
+      first.name_differences = [];
+      return { ok: true };
+    };
+  });
+  await page.evaluate(() => window.EntryDesk.refresh());
+  await page.getByRole("button", { name: "氏名の相違 1件" }).click();
+  assert.equal(await desktop.locator("tbody tr").count(), 1);
+  await row.press("Enter");
+  await sheet.getByText("選手DBとの氏名の相違", { exact: true }).waitFor();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.equal(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  }
+  const saveName = sheet.getByRole("button", { name: "氏名を確定する" });
+  assert.equal(await saveName.isDisabled(), true);
+  await sheet.getByRole("combobox", { name: "正しい氏名" }).selectOption("database");
+  await saveName.click();
+  await page.getByRole("button", { name: "氏名の相違 0件" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nameDecision), { url: base + "/name-review",
+    body: { submission_id: "sample-a", entrant_id: "sample-a-entry", slot: "p1", choice: "database",
+      player_id: "sample-one", entry_name: "仮名 太郎", database_name: "仮名 大郎" } });
   assert.deepEqual(errors, []);
 });

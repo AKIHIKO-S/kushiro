@@ -549,6 +549,7 @@
       if (S.ev && !((r.by_event && r.by_event[S.ev]) > 0)) return false;
       if (S.only === "warn" && !r.issues.length) return false;
       if (S.only === "mail_recovery" && !r.issues.some(i => i.type === "mail_recovery")) return false;
+      if (S.only === "name_difference" && !r.name_difference_count) return false;
       if (["web", "excel", "manual"].includes(S.only) && r.route !== S.only) return false;
       if (!q) return true;
       const hay = [r.team_name, r.contact_name].concat(r.players.map(p => p.label + " " + p.kana)).join(" ");
@@ -640,6 +641,7 @@
     }
     const d = S.data;
     const recoveryCount = d.rows.filter(r => r.issues.some(i => i.type === "mail_recovery")).length;
+    const differenceCount = d.rows.filter(r => r.name_difference_count).length;
     if (!recoveryCount && S.only === "mail_recovery") S.only = "all";
     const routeN = (k) => d.rows.filter(r => r.route === k).length;
     const chip = (v, label, n, extra) => h("button", { class: "ed-chip" + (extra || ""), type: "button", "aria-pressed": String(S.only === v),
@@ -662,6 +664,12 @@
       headBox(),
       h("nav", { class: "ed-alerts", "aria-label": "受付の確認事項" },
         h("button", { class: "ed-chip", type: "button", onclick: () => { S.only = "warn"; renderDesk(); } }, "要確認 " + d.rows.filter(r => r.issues.length).length + "件"),
+        h("button", { class: "ed-chip", type: "button", "data-name-differences": "", "aria-pressed": String(S.only === "name_difference"), onclick: () => {
+          S.only = S.only === "name_difference" ? "all" : "name_difference";
+          S.q = ""; S.ev = "";
+          renderDesk();
+          doc.querySelector("[data-name-differences]")?.focus({ preventScroll: true });
+        } }, "氏名の相違 " + differenceCount + "件"),
         h("button", { class: "ed-chip", type: "button", onclick: (e) => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id, e.currentTarget); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
         recoveryCount ? h("button", { class: "ed-chip", type: "button", "aria-pressed": String(S.only === "mail_recovery"), onclick: () => {
           S.only = S.only === "mail_recovery" ? "all" : "mail_recovery";
@@ -687,7 +695,7 @@
         h("p", { class: "ed-flow" }, h("b", {}, "申込の流れ"), " 受付（申込が届く）→ 確認（要確認を直す）→ 出場確定（出場数に入る）"),
         d.unlinked ? h("p", { class: "ed-routes" }, "申込番号のない出場（取込や以前の画面で入れた分）が " + d.unlinked + " 件あります。合計には入っていますが、団体の行には出ません。") : null,
         S.listBox,
-      ], st === "open" || S.only === "mail_recovery"),
+      ], st === "open" || S.only === "mail_recovery" || S.only === "name_difference"),
       phase(3, "締切後", "集計と書類を出す", st === "closed", closeButtons()),
       backupCard(),
       app().session?.owner ? h("div", { class: "ed-foot" }, h("button", { class: "ed-link", type: "button", onclick: deletedSheet }, "削除した申込を見る（元に戻せます）")) : null,
@@ -1046,6 +1054,50 @@
         h("b", {}, person.name),
         h("span", { class: "ed-person__team" }, [person.event, person.team].filter(Boolean).join("・"))))));
   }
+  function nameDifferences(row) {
+    if (!row.name_differences?.length) return null;
+    return h("details", { class: "ed-fold", open: true },
+      h("summary", {}, h("b", {}, "選手DBとの氏名の相違"), h("span", {}, row.name_differences.length + "枠")),
+      h("ul", { class: "ed-plist" }, row.name_differences.map(item => {
+        const options = item.candidates;
+        const selected = h("select", {}, options.length > 1 ? h("option", { value: "" }, "本人の候補を選ぶ") : null,
+          options.map(p => h("option", { value: p.player_id }, [p.name, p.team, p.player_no && "選手番号 " + p.player_no].filter(Boolean).join("／"))));
+        const choice = h("select", {}, h("option", { value: "" }, "保留"),
+          h("option", { value: "database" }, "選手DBの氏名で申込を訂正"),
+          h("option", { value: "entry" }, "申込の氏名で選手DBを訂正"));
+        const save = h("button", { class: "ed-btn ed-btn--main", type: "submit", disabled: true }, "氏名を確定する");
+        const status = h("p", { class: "ed-sub", role: "status" });
+        const update = () => { save.disabled = !selected.value || !choice.value; };
+        selected.addEventListener("change", () => { choice.value = ""; update(); });
+        choice.addEventListener("change", update);
+        const form = h("form", { class: "ed-recovery__form" },
+          h("label", { class: "ed-recovery__field" }, h("b", {}, "選手DBの氏名・所属"), selected),
+          h("label", { class: "ed-recovery__field" }, h("b", {}, "正しい氏名"), choice),
+          h("p", { class: "ed-sub" }, "同一人物と確認できない場合は保留にしてください。選手DBを訂正すると、元の氏名は別名として残ります。"),
+          save, status);
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          if (save.disabled) return;
+          const player = options.find(p => p.player_id === selected.value);
+          const body = { submission_id: row.submission_id, entrant_id: item.entrant_id, slot: item.slot,
+            choice: choice.value, player_id: player.player_id, entry_name: item.name, database_name: player.name };
+          save.disabled = selected.disabled = choice.disabled = true;
+          status.textContent = "";
+          let result;
+          try { result = await api().post(deskUrl(S.tid) + "/name-review", body); } catch (_) {}
+          selected.disabled = choice.disabled = false;
+          update();
+          if (!result?.ok) {
+            status.textContent = result?.error || "氏名を確定できませんでした。詳細を開き直して確認してください。";
+            return;
+          }
+          toast("氏名を確定し、選手DBと紐づけました", "ok");
+          if (form.isConnected) await reload();
+        });
+        return h("li", {}, h("b", {}, item.event), h("p", { class: "ed-sub" }, "申込の氏名：", h("b", {}, item.name),
+          item.team ? "（" + item.team + "）" : ""), form);
+      })));
+  }
   // ペアやチームの並びは変えず、出場者ごとに登録済みの選手台帳へ案内する。
   function groupPlayers(entry, teamEntry) {
     const people = entryPeople(entry);
@@ -1168,6 +1220,7 @@
     return [
       h("p", { class: "ed-sub" }, [r.contact_name ? "申込者 " + r.contact_name : "", jpDateTime(r.received_at) + " 受付", ROUTE[r.route] || ""].filter(Boolean).join("・")),
       root.KTTARecordHistory?.create("submission", r.submission_id),
+      nameDifferences(r),
       unmatchedPlayers(r.players),
       (r.mail || []).map(m => h("p", { class: "ed-sub" },
         (m.recipient === "change" ? (m.state === "sent" && !m.applicant_sent && !m.admin_sent ? "修正の事務局通知（PDF添付開始前）" : "修正のPDF控え・事務局通知") + (m.created_at ? "（修正 " + jpDateTime(m.created_at) + "）" : "") : m.recipient === "admin" ? "運営通知" : "申込者控え") + "：" +
@@ -1176,7 +1229,7 @@
           : ({ pending: "送信待ち", sending: "送信中", sent: "メールサーバー受付済み", failed: "送信失敗", skipped: "送信対象外", restore_hold: "送信結果の確認待ち" }[m.state] || "未確認")) +
         mailDateText(m))),
       restoredMail(r),
-      r.issues.filter(i => i.type !== "mail_recovery").map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
+      r.issues.filter(i => !["mail_recovery", "name_difference"].includes(i.type)).map(i => h("div", { class: "ed-issue" + (i.type === "dup" ? " ed-issue--dup" : "") },
         h("b", {}, i.title), h("br"), i.detail,
         i.type === "mail" ? h("div", {}, h("button", { class: "ed-btn", type: "button", onclick: (e) => resend(r, i, e.currentTarget) }, "このメールを再送")) : null)),
       eventGroups(r),
