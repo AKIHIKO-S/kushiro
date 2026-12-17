@@ -439,13 +439,18 @@ async function sendOperatorLoginCode(to, code) {
   if (!info.accepted?.length) throw new Error("認証コードのメールを受け付けませんでした");
 }
 
-async function sendSecurityAlert({ reason, at }) {
-  const to = ADMIN_EMAIL.trim();
+async function sendSecurityAlert({ reason, at, recipient, testId }, ownerEmail) {
+  if (recipient !== "office" && recipient !== "owner") return false;
+  const office = ADMIN_EMAIL.trim();
+  const to = recipient === "owner" ? ownerEmail() : office;
   if (!isEnabled() || !validRecipient(to)) return false;
+  if (recipient === "owner" && to.toLowerCase() === office.toLowerCase()) return false;
+  const test = typeof testId === "string" && /^[A-Z0-9]{10,24}$/.test(testId);
   const info = await getTransporter().sendMail({
     from: SMTP_FROM || SMTP_USER, to: { address: to },
-    subject: "KTTA Platform | セキュリティ通知",
-    text: [reason, "検知日時（日本時間）: " + new Date(at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
+    subject: "KTTA Platform | セキュリティ通知" + (test ? "【到達確認・対応不要】" + testId : ""),
+    text: test ? "これはセキュリティ通知の到達確認です。実際の警報ではありません。返信は不要です。\n確認番号：" + testId
+      : [reason, "検知日時（日本時間）: " + new Date(at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
       "管理画面の「システム管理（オーナー）」で監査ログを確認してください。",
       "検知だけでは不正アクセスの成立を意味しません。心当たりのない権限変更はサーバー管理者へ連絡してください。",
       "このメールへの返信でパスワードやキーを知らせないでください。"].join("\n"),

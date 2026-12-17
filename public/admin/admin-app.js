@@ -8368,12 +8368,13 @@ Object.assign(A, {
    const security = r.json?.security;
    const stamp = value => new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
    const section = h("details", { style: { marginBottom: "16px", overflowWrap: "anywhere" } },
-     h("summary", { className: "font-bold" }, "セキュリティ記録・事務局通知（日本時間）"));
+     h("summary", { className: "font-bold" }, "セキュリティ記録・通知状況（日本時間）"));
    if (!security) section.append("記録を取得できませんでした。");
    else {
      for (const a of security.alerts) {
        const pending = !a.sent || a.sent < a.detected;
-       section.append(h("p", {}, a.label + "：" + (pending
+       const recipient = a.recipient === "owner" ? "復旧対象者" : "事務局";
+       section.append(h("p", {}, a.label + "（" + recipient + "）：" + (pending
          ? "通知待ち（検知 " + stamp(a.detected) + "）" : "メールサーバー受付 " + stamp(a.sent))));
      }
      if (!security.events.length) section.append("セキュリティ記録はありません。");

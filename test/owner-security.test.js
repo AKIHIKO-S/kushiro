@@ -6,6 +6,7 @@ const os = require("node:os");
 const Database = require("better-sqlite3");
 const { createOperatorAccounts } = require("../lib/operator-accounts");
 const { createSecurityMonitor } = require("../lib/security-monitor");
+const { pinnedEmail } = require("../lib/owner-recovery-pin");
 const { prepare, readPin, recover } = require("../deploy/recover-owner");
 const { authenticator } = require("./_passkey-authenticator");
 
@@ -19,7 +20,10 @@ test("失敗の集中は同一アカウントでも検知し、通知失敗を�
   const file = temp(t);
   let now = Date.now(), delivered = false;
   const attempts = [];
-  const open = () => createSecurityMonitor(file, async notice => { attempts.push(notice); return delivered; }, () => now);
+  const open = () => createSecurityMonitor(file, async notice => {
+    attempts.push(notice);
+    return notice.recipient === "office" || delivered;
+  }, () => now);
   let monitor = open();
   t.after(() => monitor.close());
   const login = { method: "POST", route: { path: "/api/auth/admin/password" }, path: "/api/auth/admin/password",
@@ -29,44 +33,73 @@ test("失敗の集中は同一アカウントでも検知し、通知失敗を�
   assert.equal(attempts.length, 0);
   monitor.observe(login, 401, "192.0.2.5");
   await monitor.flush();
-  assert.equal(attempts.length, 1);
-  assert.equal(monitor.report().alerts[0].sent, null);
+  assert.deepEqual(attempts.map(n => n.recipient), ["office", "owner"]);
+  assert.equal(monitor.report().alerts.find(a => a.recipient === "owner").sent, null);
   monitor.close();
   monitor = open();
   delivered = true;
   now += 299999;
   await monitor.flush();
-  assert.equal(attempts.length, 1);
+  assert.equal(attempts.length, 2);
   now++;
   await Promise.all([monitor.flush(), monitor.flush()]);
-  assert.equal(attempts.length, 2);
-  assert.equal(monitor.report().alerts[0].sent, now);
+  assert.deepEqual(attempts.map(n => n.recipient), ["office", "owner", "owner"]);
+  assert.equal(monitor.report().alerts.find(a => a.recipient === "owner").sent, now);
   now++;
   monitor.observe(login, 429, "192.0.2.6");
   await monitor.flush();
-  assert.equal(attempts.length, 2);
+  assert.equal(attempts.length, 3);
   now += 30 * 60000;
   await monitor.flush();
-  assert.equal(attempts.length, 3);
+  assert.equal(attempts.length, 5);
   assert.equal(monitor.report().events.length, 6);
   assert.doesNotMatch(JSON.stringify([monitor.report(), attempts]), /private|@example|192\.0\.2\.|<script>/);
   assert.equal(fs.statSync(file).mode & 0o077, 0);
 });
 
-test("通知は事務局のみに送信し、接続元や認証情報を含めない", async t => {
+test("通知は本人と事務局に別送し、接続元・相互のアドレス・認証情報を含めない", async t => {
   Object.assign(process.env, { SMTP_USER: "sender@example.invalid", SMTP_PASS: "fixture-only", ADMIN_EMAIL: "office@example.invalid" });
-  const send = t.mock.fn(async () => ({ accepted: ["office@example.invalid"], rejected: [] }));
+  const send = t.mock.fn(async mail => ({ accepted: [mail.to.address], rejected: [] }));
   t.mock.method(require("nodemailer"), "createTransport", () => ({ sendMail: send }));
-  const monitor = createSecurityMonitor(":memory:", require("../mailer").sendSecurityAlert);
+  const { sendSecurityAlert } = require("../mailer");
+  const monitor = createSecurityMonitor(":memory:", notice => sendSecurityAlert(notice, () => "owner@example.invalid"));
   t.after(() => monitor.close());
   monitor.record("proof", { ip: "192.0.2.1", subject: "account@example.invalid" });
   await monitor.flush();
-  assert.equal(send.mock.callCount(), 1);
-  assert.ok(monitor.report().alerts[0].sent);
-  const mail = send.mock.calls[0].arguments[0];
-  assert.deepEqual(mail.to, { address: "office@example.invalid" });
-  assert.match(mail.text, /オーナーキーの照合失敗/);
-  assert.doesNotMatch(mail.text, /192\.0\.2|example\.invalid|fixture-only/);
+  assert.equal(send.mock.callCount(), 2);
+  assert.ok(monitor.report().alerts.every(a => a.sent));
+  const messages = send.mock.calls.map(c => c.arguments[0]);
+  assert.deepEqual(messages.map(m => m.to.address).sort(), ["office@example.invalid", "owner@example.invalid"]);
+  for (const mail of messages) {
+    assert.equal(mail.cc || mail.bcc, undefined);
+    assert.match(mail.text, /オーナーキーの照合失敗/);
+    assert.doesNotMatch(mail.text, /192\.0\.2|example\.invalid|fixture-only/);
+  }
+  const notice = { recipient: "owner", at: Date.now(), reason: "合成警報" };
+  assert.equal(await sendSecurityAlert(notice, () => "office@example.invalid"), false);
+  assert.equal(await sendSecurityAlert({ ...notice, recipient: "other" }), false);
+  assert.equal(send.mock.callCount(), 2);
+  assert.ok(await sendSecurityAlert({ ...notice, recipient: "office", testId: "TEST20261217" }));
+  const check = send.mock.calls[2].arguments[0];
+  assert.match(check.subject, /到達確認・対応不要.*TEST20261217/);
+  assert.doesNotMatch(check.text, /合成警報/);
+});
+
+test("復旧対象の通知先が不明でも事務局の後続通知を止めず、本人宛てを保留する", async t => {
+  let now = Date.now(), office = 0;
+  const monitor = createSecurityMonitor(":memory:", async notice => {
+    if (notice.recipient === "owner") throw new Error("照合不可");
+    office++;
+    return true;
+  }, () => now);
+  t.after(() => monitor.close());
+  monitor.record("proof");
+  await monitor.flush();
+  now += 31 * 60000;
+  monitor.record("proof");
+  await monitor.flush();
+  assert.equal(office, 2);
+  assert.equal(monitor.report().alerts.find(a => a.recipient === "owner").sent, null);
 });
 
 test("監査は入力本文・URL・キーを保管せず、通常の確認画面では警報を出さない", t => {
@@ -81,7 +114,9 @@ test("監査は入力本文・URL・キーを保管せず、通常の確認画�
   monitor.observe({ ...req, route: undefined, query: { field: "union select" } }, 404, ip);
   monitor.observe({ ...req, ownerProofFailed: true }, 403, ip);
   for (let n = 0; n < 5; n++) monitor.observe({ ...req, method: "GET" }, 401, ip);
-  assert.deepEqual(monitor.report().alerts.map(row => row.kind).sort(), ["denied", "input", "proof"]);
+  for (const recipient of ["office", "owner"]) {
+    assert.deepEqual(monitor.report().alerts.filter(a => a.recipient === recipient).map(row => row.kind).sort(), ["denied", "input", "proof"]);
+  }
   assert.equal(monitor.report().events.length, 8);
   assert.deepEqual(monitor.report().events.filter(e => e.kind === "input").map(e => e.label), ["SQL操作の疑い", "スクリプトの疑い"]);
   assert.doesNotMatch(JSON.stringify(monitor.report()), /private|192\.0\.2\.|<script>|union select/);
@@ -110,6 +145,9 @@ test("復旧先は事前指定した本人だけ。失効した認証情報を�
   assert.throws(() => prepare(db, "two@example.invalid"));
   accounts.disable(id);
   accounts.setOwner(other, true);
+  assert.equal(pinnedEmail(accounts.list(), pin), email);
+  assert.throws(() => pinnedEmail([{ id, email: "two@example.invalid" }], pin));
+  assert.throws(() => pinnedEmail([{ id: other, email }], pin));
   const session = accounts.createSession(other, null, "passkey");
   const reset = accounts.issueReset("two@example.invalid");
   assert.throws(() => recover(db, "two@example.invalid", pin, monitor));

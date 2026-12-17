@@ -2,7 +2,7 @@
 
 // Web側には接続しない。管理用SSHで、事前に固定した一人だけを復旧する。
 const fs = require("node:fs");
-const crypto = require("node:crypto");
+const { pinFile, digestFor, readPin } = require("../lib/owner-recovery-pin");
 const { execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline/promises");
 const Database = require("better-sqlite3");
@@ -16,7 +16,7 @@ function account(db, email) {
   const row = validEmail(address) && db.prepare(`SELECT id, disabled, owner_granted FROM operator_accounts
     WHERE email=? AND approved=1 AND password_hash IS NOT NULL`).get(address);
   if (!row) throw new Error("復旧対象を確認できません");
-  const digest = crypto.createHash("sha256").update(JSON.stringify(["KTTA-recovery-v1", row.id, address])).digest("hex");
+  const digest = digestFor(row.id, address);
   return { ...row, digest };
 }
 
@@ -26,18 +26,6 @@ function prepare(db, email) {
     throw new Error("パスキー登録済みで利用中のオーナーだけを指定できます");
   }
   return row.digest;
-}
-
-function readPin(file, uid = 0) {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  try {
-    const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.uid !== uid || info.mode & 0o022 || info.size > 65) throw new Error("復旧設定の権限を確認してください");
-    const buf = Buffer.alloc(66);
-    const pin = buf.toString("utf8", 0, fs.readSync(fd, buf));
-    if (!/^[0-9a-f]{64}\n?$/.test(pin)) throw new Error("復旧設定が不正です");
-    return pin.trim();
-  } finally { fs.closeSync(fd); }
 }
 
 function recover(db, email, pin, monitor) {
@@ -84,7 +72,7 @@ async function main() {
     }
     db = new Database(base + ".operators.db", { fileMustExist: true, readonly: mode === "--prepare" });
     if (mode === "--prepare") return process.stdout.write(prepare(db, email) + "\n");
-    const pin = readPin("/etc/ktta-owner-recovery.sha256");
+    const pin = readPin(pinFile);
     monitor = createSecurityMonitor(base + ".security.db");
     recover(db, email, pin, monitor);
     process.stdout.write("復旧しました。再起動後にメールでパスワードを再設定し、パスキーを登録してください。\n");

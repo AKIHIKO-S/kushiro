@@ -55,6 +55,7 @@ const { releaseVersionLabel } = require("./lib/release-version");
 const { readHealth: readEntryMailR2Health } = require("./lib/entry-mail-r2-health");
 const { ENTRY_ANALYTICS_RELAY, ENTRY_ANALYTICS_ORIGIN } = require("./lib/entry-analytics");
 const mailer = require("./mailer");
+const { pinnedEmail } = require("./lib/owner-recovery-pin");
 mailer.configureBulkQuota({ reserve: db.reserveBulkMailQuota, finish: db.finishBulkMailQuota });
 mailer.configureEntryMailJournal(db.entryMailJournal);
 const { conditional } = require("./lib/http-cache");          // 条件付きGET(ETag/304)で未変化ポーリングを軽量化
@@ -282,7 +283,8 @@ app.use(compression({
 }));
 const securityDb = process.env.DB_PATH || path.join(__dirname, "data", "tournament.db");
 const securityMonitor = require("./lib/security-monitor").createSecurityMonitor(
-  securityDb === ":memory:" ? securityDb : securityDb + ".security.db", mailer.sendSecurityAlert);
+  securityDb === ":memory:" ? securityDb : securityDb + ".security.db",
+  notice => mailer.sendSecurityAlert(notice, () => pinnedEmail(db.operatorAccounts.list())));
 app.use((req, res, next) => {
   if (/^\/api\//i.test(req.path) && req.path !== "/api/health") {
     res.once("finish", () => {
