@@ -110,6 +110,19 @@ test("台の見出しは同姓の名を残し、ダブルスの相方も1人ず�
   assert.equal(a.player1_name,"白波 甲 / 緑丘　乙");
 });
 
+test("呼出一覧と選択欄でペアの並びと原本番号を保ち、氏名の空白で分割しない", () => {
+  const TT = { h: (tag, attrs, ...children) => ({ ...attrs, children: children.flat().filter(Boolean) }) };
+  for (const script of ["../public/shared/court-board.js", "../public/admin/operation-desk.js"]) {
+    vm.runInNewContext(fs.readFileSync(require.resolve(script), "utf8"), { TT });
+  }
+  const match = { player1_name: "試演 甲 / 試演　乙", player2_main_name: "白波 丙", player2_partner_name: "青空丁" };
+  const sides = (m, slots) => TT.operationDesk.matchup(m, slots).children.map(part =>
+    part.children.map(child => child.children?.[0] || child));
+  assert.deepEqual(sides(match), [["試演 甲", "試演　乙"], ["対"], ["白波 丙", "青空丁"]]);
+  assert.deepEqual(sides(match, [17, 3]), [["#17", "試演 甲", "試演　乙"], ["対"], ["#3", "白波 丙", "青空丁"]]);
+  assert.deepEqual(sides({ player1_name: "白波 甲", player2_name: "試演　乙" }), [["白波 甲"], ["対"], ["試演　乙"]]);
+});
+
 test("観戦の4方向で全24台の座標が重複せず、回転しても台番号に対応する", () => {
   const TT = {};
   vm.runInNewContext(fs.readFileSync(require.resolve("../public/shared/court-board.js"),"utf8"),{TT});

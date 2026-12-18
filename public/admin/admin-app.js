@@ -10295,7 +10295,7 @@ const O = {
  let evFilter = (opts.match && opts.match.event) || "all";   // コート選択起点は「すべて」から種目で絞れる
  const evChipsWrap = h("div", { style: { display: "flex", gap: "5px", flexWrap: "wrap", margin: "0 0 6px" } });
  const matchListWrap = h("div", { style: { maxHeight: "240px", overflowY: "auto",
-   border: "1px solid var(--border)", borderRadius: "8px", padding: "6px", background: "#f8fafc" } });
+   border: "1px solid var(--border)", borderRadius: "4px", padding: "6px", background: "#fff" } });
  const search = h("input", { type:"search", className:"input cb-call-search", "aria-label":"呼べる対戦を検索",
    placeholder:"氏名・所属・原本番号で検索", autocomplete:"off" });
  const norm = value => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s/g,"");
@@ -10345,24 +10345,16 @@ const O = {
        const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
        const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
        matchListWrap.appendChild(h("button", {
-         type: "button", className: "cb-picker "+TT.courtBoard.eventInfo(m.event).tone, "aria-pressed": String(!!isSel),
-         style: { display: "flex", alignItems: "center", gap: "8px", padding: "7px 9px",
-           marginBottom: "4px", borderRadius: "7px", cursor: "pointer",
-           border: "2px solid " + (isSel ? "var(--st-navy)" : (blocked ? "#ba632a" : "var(--event-edge,var(--border))")) },
+         type: "button", className: "cb-picker", "aria-pressed": String(!!isSel),
          onClick: () => {
            if (selMatch?.id!==m.id) { extraTables=[]; refreshChips(); }
            selMatch = m;
            onMatchChange();
            matchListWrap.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
          } },
-         h("span", { style: { width: "16px", height: "16px", borderRadius: "50%", flex: "0 0 auto",
-           border: "2px solid " + (isSel ? "var(--accent)" : "#cbd5e1"),
-           background: isSel ? "var(--accent)" : "#fff" } }),
-         h("span", { className: "round-badge", style: { flex: "0 0 auto" } }, m.round || ""),
-         h("span", { style: { flex: "1 1 auto", minWidth: 0, fontSize: "14px", overflowWrap: "anywhere" } },
-           (num1 ? "#" + num1 + " " : "") + (m.player1_name || "") +
-           "  vs  " + (num2 ? "#" + num2 + " " : "") + (m.player2_name || "")),
-         blocked ? h("span", { className: "text-xs", style: { flex: "0 0 auto", color: "var(--accent)" } }, "呼出制限") : null));
+         h("span", { className: "round-badge" }, m.round || ""),
+         TT.operationDesk.matchup(m, [num1, num2]),
+         blocked ? h("span", { className: "cb-limit" }, "呼出制限") : null));
      });
    });
  };
@@ -10492,8 +10484,12 @@ const O = {
    const ready = !!(selMatch && selectedTable && !hard && !conflict && !sending);
    printBtn.disabled = !ready || !data || !(selMatch.paper_state==="ready" || (data.printer && selMatch.paper_state==="queued"));
    printBtn.textContent = data?.printer ? "呼んで本部で印刷" : "呼んで印刷";
-   picked.textContent = (selectedTable ? selectedTable+"番台　":"台を選択　") +
-     (selMatch ? [selMatch.event,selMatch.round,selMatch.player1_name+" 対 "+selMatch.player2_name].join("　") : "対戦を選んでください");
+   picked.replaceChildren(selectedTable ? selectedTable+"番台　" : "台を選択　");
+   if (selMatch) {
+     picked.append(TT.courtBoard.eventText(selMatch.event || "その他"), "　" + (selMatch.round || ""), TT.operationDesk.matchup(selMatch));
+   } else {
+     picked.append("対戦を選んでください");
+   }
    paperNote.textContent = !data ? "最終受信時の台配置です。印刷には再接続が必要です。" : showPrint && selMatch ? ({
      issued:"対戦票は発行済みです。再発行は原本照合から行えます。",
      queued:"本部端末で印刷待ちです。",

@@ -9,6 +9,16 @@
   const short = text => text.replace(/シングルス/g, "単").replace(/ダブルス/g, "複");
   const norm = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   const pair = m => [m.player1_name, m.player2_name].join(" 対 ");
+  // 台配置と同じ選手順で、同じ側のペアをひとまとまりにする。
+  function matchup(m, numbers) {
+    const side = n => {
+      const no = numbers?.[n - 1];
+      return h("span", { className: "od-side" },
+        no ? h("span", { className: "od-slot" }, "#" + no) : null,
+        TT.courtBoard.names(m, n).map(name => h("span", {}, name || "未定")));
+    };
+    return h("strong", { className: "od-versus" }, side(1), h("span", { className: "od-vs" }, "対"), side(2));
+  }
   const category = name => {
     const { group, team, pair } = TT.courtBoard.eventInfo(name);
     if (team) return 3;
@@ -45,6 +55,7 @@
     };
     const waitingForCall = m => m.is_blocked || !!(free.length && !targetFor(m));
     const ready = matches.filter(m => !waitingForCall(m)).length;
+    const readyLabel = free.length ? "呼出可" : "台待ち";
     if (plan?.table && hasRef.has(plan.table)) {
       const cell = map.querySelector('[data-court="'+plan.table+'"].is-empty');
       if (cell) {
@@ -113,7 +124,7 @@
     })));
     const capacity = () => h("span", {}, "使用中 " + busy + "　空き " + free.length + "　全 " + s.tables.length + "台");
     function button(m) {
-      if (m.is_blocked) return btn(ui.reason === m.id ? "閉じる" : "理由", () => {
+      if (m.is_blocked) return btn(ui.reason === m.id ? "閉じる" : ui.tab === 2 ? "理由" : "待ち理由", () => {
         ui.reason = ui.reason === m.id ? "" : m.id;
         refreshRows();
       }, { className: "od-why", "aria-expanded": String(ui.reason === m.id), "aria-label": pair(m) + "の待ち理由", "data-od": "m"+m.id });
@@ -132,11 +143,12 @@
     }
     function callRow(m) {
       const b = m.blocks?.[0];
-      return el("line " + tone(m.event) + (b ? " od-wait" : ""), el("match",
-        h("small", {}, eventText(m.event), "　", m.round), h("strong", {}, pair(m)),
-        ui.tab === 1 ? h("small", {}, [m.player1_team,m.player2_team].filter(Boolean).join("　／　")) : null),
+      return el("line" + (b ? " od-wait" : ""), el("match",
+        h("small", {}, eventText(m.event), "　", m.round), matchup(m),
+        ui.tab === 1 && (m.player1_team || m.player2_team) ? h("small", { className:"od-teams" },
+          h("span", {}, m.player1_team || "—"), h("span", {}, m.player2_team || "—")) : null),
         b ? el("amber", h("b", {}, b.player_name + (m.blocks.length > 1 ? " ほか" : "")), h("small", {}, short(b.label)))
-          : free.length && !targetFor(m) ? el("amber","審判の指定あり") : el("ok","呼出可"), button(m), reasons(m));
+          : free.length && !targetFor(m) ? el("amber","審判の指定あり") : el("ok",readyLabel), button(m), reasons(m));
     }
     function playerRow(row) {
       const groups = [[],[],[],[]];
@@ -152,7 +164,7 @@
           !row.p.linked ? h("small", { className:"od-amber" }, "ID未照合") : null),
         groups.slice(0,3).map(g => el("cell", g.length ? g : "—")),
         el("now", groups[3], row.p.referee ? el("amber",row.p.referee.table+"番台　"+(row.p.referee.waiting?"審判待機":"審判中")) : b ? el("amber", eventText(m.event,short(m.event)), " 待ち", h("small", {}, b.player_name + " " + short(b.label)))
-          : current ? current.table_no + "番台 試合中" : m ? [eventText(m.event,short(m.event)), " 呼出可"] : null),
+          : current ? current.table_no + "番台 試合中" : m ? [eventText(m.event,short(m.event)), " " + readyLabel] : null),
         row.p.referee && handlers.referee ? btn("審判管理",manage) : m ? button(m) : current ? btn("台を確認", () => handlers.open(current)) : null, reasons(m));
     }
     let refreshRows;
@@ -170,7 +182,7 @@
       const target = el("rows"), count = h("span", { "aria-live":"polite" });
       const input = h("input", { type:"search", value:ui.q[t], placeholder:"選手名・所属・種目", "aria-label":"選手名・所属・種目を検索",
         "data-od":"query", onInput: () => { ui.q[t] = input.value; ui.limit[t] = 36; target.scrollTop = 0; refreshRows(); } });
-      const filters = choices(tracking ? ["全員","掛け持ち","呼出待ち","審判"] : ["全件","呼出可","待ち"], ui.filter[t], i => {
+      const filters = choices(tracking ? ["全員","掛け持ち","呼出待ち","審判"] : ["全件",readyLabel,"待ち"], ui.filter[t], i => {
         ui.filter[t] = i; ui.limit[t] = 36; draw("f"+i);
       }, "f");
       refreshRows = () => {
@@ -187,7 +199,7 @@
       };
       refreshRows();
       return el("queue", el("head", h("h2", {}, tracking ? "選手の進行状況" : t ? "対戦の呼び出し" : "次の呼び出し"), count,
-        tracking ? capacity() : h("span", {}, "呼出可 " + ready + "　待ち " + (matches.length-ready))),
+        tracking ? capacity() : h("span", {}, readyLabel + " " + ready + "　待ち " + (matches.length-ready))),
         guidance(), el("filter", input, filters), tracking ? el("columns", ["選手・所属","混合ダブルス","男女ダブルス","シングルス","現在の状況","操作"].map(x => h("b",{},x))) : null, target);
     }
     function sequence() {
@@ -211,5 +223,5 @@
     list.classList.add("od-more");
     return base;
   }
-  TT.operationDesk = { build };
+  TT.operationDesk = { build, matchup };
 })();
