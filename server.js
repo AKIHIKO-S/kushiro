@@ -245,6 +245,8 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const PASSKEY_REQUIRED = IS_PROD
   ? process.env.KTTA_ADMIN_PROFILE !== "standalone" && process.env.KTTA_APP_MODE !== "spectator"
   : process.env.NODE_ENV === "test" && process.env.KTTA_TEST_PASSKEY_REQUIRED === "1";
+const TRIAL_HANDOFF = process.env.KTTA_APP_MODE === "spectator" &&
+  (IS_PROD || process.env.NODE_ENV === "test" && process.env.KTTA_TEST_TRIAL_HANDOFF === "1");
 const ALLOW_LEGACY_KEY_HEADERS = !PASSKEY_REQUIRED && (!IS_PROD || process.env.ALLOW_LEGACY_KEY_HEADERS === "1");
 const emergencyAdmin = require("./lib/emergency-admin");
 function emergencyGrant(req) {
@@ -556,10 +558,11 @@ function sessionOf(req) {
   if (req.kttaSession !== undefined) return req.kttaSession;
   const token = cookieValue(req, SESSION_COOKIE);
   let s = db.getAuthSession(token) || db.operatorAccounts.session(token);
+  if (TRIAL_HANDOFF && (s?.principal_type !== "admin" || s.scope?.trial !== true)) s = null;
   if (PASSKEY_REQUIRED && s && ["admin", "owner"].includes(s.principal_type)) {
     if (s.kind === "account") {
       if (s.auth_method === "enroll") s = { ...s, principal_type: "operator_setup" };
-      else if (s.auth_method !== "passkey" && s.auth_method !== "email_otp") s = null;
+      else if (!["passkey", "email_otp", "email_operator"].includes(s.auth_method)) s = null;
     } else if (!s.scope?.emergency || emergencyGrant(req)?.id !== s.scope.emergency) {
       s = null;
     }
@@ -605,7 +608,7 @@ function requireSession(types) {
 // 管理APIはサーバー側Cookieセッションだけで保護する。旧ヘッダ鍵は開発・自動テスト以外では閉じる。
 function requireAdmin(req, res, next) {
   if (sessionHas(req, "admin", "owner")) return requireSameOrigin(req, res, next);
-  if (PASSKEY_REQUIRED) return res.status(401).json({ error: "パスキーでログインしてください" });
+  if (PASSKEY_REQUIRED || TRIAL_HANDOFF) return res.status(401).json({ error: "運営アカウントでログインしてください" });
   if (!ADMIN_KEY) {
     // 本番で管理キー未設定なら「フェイルクローズ」: 無保護で通さず拒否する。
     // (キー流出やメール悪用による想定外コストを防ぐ — 開発時のみバイパス)
@@ -626,7 +629,7 @@ function requireAdmin(req, res, next) {
 // requireAdmin と同じ判定の真偽値版。リクエストは拒否せず「秘密フィールドを返すか」の出し分けに使う。
 function isAdminAuthed(req) {
   if (sessionHas(req, "admin", "owner")) return true;
-  if (PASSKEY_REQUIRED) return false;
+  if (PASSKEY_REQUIRED || TRIAL_HANDOFF) return false;
   if (!ADMIN_KEY) return !IS_PROD;            // 開発時のみ許可 / 本番でキー未設定はフェイルクローズ
   const key = ALLOW_LEGACY_KEY_HEADERS ? req.get("X-Admin-Key") : "";
   if (key && safeEqualStr(key, ADMIN_KEY)) { setPrincipal(req, "admin", "server-key"); return true; }
@@ -798,6 +801,9 @@ function stillAuthorized(req, res) {
   return false;
 }
 function requireCredentialChange(req, res, next) {
+  if (sessionOf(req)?.auth_method === "email_operator") {
+    return res.status(403).json({ error: "認証設定の変更には、パスキーでのログインが必要です" });
+  }
   // 本人の初回登録と予備コードでの再登録は、登録専用セッションを維持する。
   return PASSKEY_REQUIRED && sessionOf(req)?.principal_type === "owner"
     ? requireCriticalOwner(req, res, next) : requireRecentLogin(req, res, next);
@@ -1033,16 +1039,45 @@ app.get("/api/app-mode", (req, res) => {
   res.json({ mode: currentAppMode(), locked: process.env.KTTA_APP_MODE === "spectator" || appMode.MODES.includes(process.env.KTTA_APP_MODE) });
 });
 
+const demoAuth = require("./lib/demo-auth");
+const demoLoginLimit = rateLimit({ windowMs: 60_000, max: 20 });
+app.post("/api/auth/demo-launch", requireSession(["admin", "owner"]), demoLoginLimit, (req, res) => {
+  const s = sessionOf(req);
+  if (!PASSKEY_REQUIRED || s.kind !== "account") return res.status(403).send("運営アカウントで本番にログインしてください。");
+  let ticket;
+  try { ticket = demoAuth.issue(s.principal_id); }
+  catch { return res.status(503).send("デモの認証を準備できませんでした。"); }
+  const nonce = crypto.randomBytes(16).toString("base64");
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "strict-origin",
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action " +
+      demoAuth.trial + "; script-src 'nonce-" + nonce + "'" });
+  res.type("html").send(`<!doctype html><html lang="ja"><meta charset="utf-8"><title>運営デモ</title>
+    <form method="post" action="${demoAuth.trial}/api/auth/demo-session"><input type="hidden" name="ticket" value="${ticket}">
+    <button>運営デモを開く</button></form><script nonce="${nonce}">document.forms[0].submit()</script></html>`);
+});
+app.post("/api/auth/demo-session", demoLoginLimit, express.urlencoded({ extended: false, limit: "2kb", parameterLimit: 1 }), (req, res) => {
+  if (!TRIAL_HANDOFF || req.get("Origin") !== demoAuth.production) return res.status(403).send("本番の管理画面から運営デモを開いてください。");
+  let verified;
+  try { verified = demoAuth.verify(req.body?.ticket); }
+  catch { return res.status(503).send("デモの認証を準備できませんでした。"); }
+  const made = verified && db.redeemDemoSession(verified);
+  if (!made) return res.status(403).send("本番の管理画面から運営デモを開き直してください。");
+  const previous = cookieValue(req, SESSION_COOKIE);
+  if (previous) db.destroyAuthSession(previous);
+  setSessionCookie(res, made.token, made.expires_at);
+  res.redirect(303, "/admin/#operations");
+});
+
 app.get("/api/auth/session", (req, res) => {
   res.set("Cache-Control", "no-store");
   const s = sessionOf(req);
   const windowOpen = PASSKEY_REQUIRED && !!emergencyGrant(req);
   const flags = PASSKEY_REQUIRED ? { passkey_required: true, emergency_admin: windowOpen && !!ADMIN_KEY,
-    emergency_owner: windowOpen && !!OWNER_KEY } : {};
+    emergency_owner: windowOpen && !!OWNER_KEY } : TRIAL_HANDOFF ? { trial_handoff: true } : {};
   if (s?.principal_type === "operator_setup") return res.json({ authenticated: false, enrollment_required: true, ...flags });
   // 認証コードのメールを送れないサーバー(会場のオフライン版など)では、他の端末が専用アドレスなしでも
   // 入れるように、管理キーの画面を最初に出させる(出し分けは画面だけ。認証の条件は変わらない)
-  if (!s) return res.json({ authenticated: false, ...flags, ...(!PASSKEY_REQUIRED && !mailer.isEnabled() ? { key_login_first: true } : {}) });
+  if (!s) return res.json({ authenticated: false, ...flags, ...(!PASSKEY_REQUIRED && !TRIAL_HANDOFF && !mailer.isEnabled() ? { key_login_first: true } : {}) });
   // kind: account=メールで入った運営アカウント / key=管理キー・オーナーの鍵で入ったセッション
   // label: 画面右上に出す名前(アカウントは氏名、未登録ならメールアドレス。鍵は操作担当コード)
   const kind = s.kind === "account" ? "account" : "key";
@@ -1061,6 +1096,7 @@ app.delete("/api/auth/session", requireSession(["admin", "owner", "coach", "appl
   res.json({ ok: true });
 });
 function requireSharedKeyWindow(req, res, next) {
+  if (TRIAL_HANDOFF) return res.status(403).json({ error: "本番の管理画面から運営デモを開いてください" });
   if (!PASSKEY_REQUIRED) return next();
   res.set("Cache-Control", "no-store");
   req.emergencyGrant = emergencyGrant(req);
@@ -1144,12 +1180,12 @@ app.post("/api/auth/admin/password", requireSameOrigin, operatorLoginLimit, oper
       const done = finishOperatorLogin(req, res, checked.id, checked.passwordHash);
       return done ? res.json(done) : denied();
     }
-    const started = security.begin(checked.id, checked.passwordHash, { requireBackupForPasskey: PASSKEY_REQUIRED });
+    const started = security.begin(checked.id, checked.passwordHash);
     // メールを送れなくても認証は省かない(予備コードは使える)
     const sent = started.code ? await sendLoginCode(address, started.code) : false;
     if (started.code && !sent) security.sendFailed(started.challenge);
     res.json({ need_code: true, challenge: started.challenge, to: maskEmail(address), sent, limited: !!started.limited,
-      ...(PASSKEY_REQUIRED ? { enrollment: !!started.backupOnly, backup_only: !!started.backupOnly, require_code: true } : {}) });
+      ...(PASSKEY_REQUIRED ? { require_code: true, has_passkey: security.hasPasskey(checked.id) } : {}) });
   } catch (error) { next(error); }
 });
 
@@ -1166,15 +1202,16 @@ function codeLogin(backup) {
     try {
       const { challenge, code, remember } = req.body || {};
       const security = db.operatorAccounts.security;
-      const result = security.verify(challenge, code, { backup, requireBackupForPasskey: PASSKEY_REQUIRED });
+      const result = security.verify(challenge, code, { backup });
       if (result.error === "format") return res.status(400).json({ error: backup ? "予備コードは8桁の数字です" : "認証コードは6桁の数字です" });
       if (result.error === "invalid") return res.status(401).json({ error: (backup ? "予備コード" : "認証コード") + "が違います。あと" + result.left + "回まで入力できます" });
       if (result.error) {
         const [status, message] = CODE_ERRORS[result.error];
         return res.status(status).json({ error: message, restart: result.error !== "code_expired" });
       }
-      // 未登録の本人のみメール認証で通常業務に入れる。予備コードは再登録専用のまま。
-      const method = PASSKEY_REQUIRED ? (backup ? "enroll" : "email_otp") : "";
+      // 登録済みでもメール確認で通常業務に入れる。認証設定とオーナー権限は追加で付与しない。
+      const method = !PASSKEY_REQUIRED ? "" : backup ? "enroll"
+        : security.hasPasskey(result.accountId) ? "email_operator" : "email_otp";
       const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, method);
       if (!done) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
       if (backup) db.logOwnerAction({ action: "運営アカウント:予備コードでログイン " + accountAuditCode(result.accountId) });
@@ -1192,7 +1229,7 @@ app.post("/api/auth/admin/code/resend", requireSameOrigin, operatorCodeLimit, as
   res.set("Cache-Control", "no-store");
   try {
     const security = db.operatorAccounts.security;
-    const result = security.resend(req.body?.challenge, { requireBackupForPasskey: PASSKEY_REQUIRED });
+    const result = security.resend(req.body?.challenge);
     if (result.error === "backup_required") return res.status(403).json({ error: CODE_ERRORS.backup_required[1] });
     if (result.error === "wait") return res.status(429).json({ error: "あと" + result.wait + "秒で送り直せます", wait: result.wait });
     if (result.error === "limited") return res.status(429).json({ error: "認証コードを送れる回数の上限です。予備コードを使うか、しばらくしてからお試しください" });
@@ -1258,6 +1295,9 @@ function requireRecentLogin(req, res, next) {
 }
 const accountAction = (req, action) => db.logOwnerAction({ action: "運営アカウント:" + action + " " + accountAuditCode(sessionOf(req).principal_id) });
 function requirePasskeyEnrollment(req, res, next) {
+  if (sessionOf(req)?.auth_method === "email_operator") {
+    return res.status(403).json({ error: "登録済みの認証を変更するには、パスキーまたは予備コードを使ってください" });
+  }
   if (sessionOf(req)?.principal_type === "operator_setup") {
     res.set("Cache-Control", "no-store");
     return requireSameOrigin(req, res, next);

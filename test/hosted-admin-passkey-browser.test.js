@@ -68,7 +68,6 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
     if (process.env.KTTA_AUTH_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.KTTA_AUTH_SCREENSHOTS, `20261216_運営ログイン_${width}.png`), animations: "disabled" });
   }
   const emailLogin = async (target = page) => {
-    if (target === page) await target.getByText("メールアドレスでログイン・パスキーの再登録").click();
     await target.getByLabel("メールアドレス", { exact: true }).fill(email);
     await target.getByLabel("パスワード", { exact: true }).fill(password);
     await target.getByRole("button", { name: "本人確認へ進む" }).click();

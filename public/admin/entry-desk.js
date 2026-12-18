@@ -462,9 +462,11 @@
     frame("spectator-trial", [
       h("div", { class: "ed-head" }, h("div", {},
         h("h1", {}, "観戦トライアル"),
-        h("p", { class: "ed-sub" }, "プレゼン専用・架空大会。本番とは別のデータとログインを使用します。"))),
+        h("p", { className: "ed-sub" }, "プレゼン専用・架空大会。本番の大会データには反映されません。"))),
       h("div", { class: "ed-more" },
-        link("管理者画面を開く", "専用の管理キーが必要です（別タブで開きます）", "/admin#kanri-key"),
+        h("form", { action: "/api/auth/demo-launch", method: "post", target: "_blank", rel: "noopener" },
+          h("button", { className: "ed-more__row", type: "submit", style: "width:100%;text-align:left" },
+            h("b", {}, "管理者画面を開く"), h("span", {}, "本番のログインを使います（別タブ）"))),
         link("観戦者画面を開く", "ログイン不要（別タブで開きます）", "/viewer/live/")),
     ]);
   }

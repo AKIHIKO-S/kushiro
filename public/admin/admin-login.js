@@ -208,6 +208,11 @@ const A = {
  // ─── 設定モーダル ────────────────────────────────
  openLogin(inviteToken, message) {
  const required = A.authPolicy?.passkey_required === true;
+ if (A.authPolicy?.trial_handoff) {
+   return openModal("運営デモ", h("div", {},
+     h("p", {}, "KTTA Platformにログインし、進行管理の「運営デモ」から開いてください。"),
+     h("a", { className: "btn", href: "https://ktta.kushirotta.jp/admin/#operations" }, "本番の管理画面を開く")), null, { trapFocus: true });
+ }
  if (A.spectatorOnly || (!inviteToken && A.keyEntry && (!required || A.authPolicy.emergency_admin || A.authPolicy.emergency_owner))) return A.openKeyLogin(message);
  const field = (label, attrs) => {
    const input = h("input", { className: "input", required: true, "aria-describedby": "adminLoginFeedback", ...attrs });
@@ -269,20 +274,17 @@ const A = {
      : "パスワードを設定し直すと、登録したパスキーと予備コードは使えなくなります。ログイン後に、作り直してください。") : null,
    inviteToken ? h("p", { className: "text-sm text-sub" }, "パスワードは6文字以上で、英字・数字・記号（! # $ % など）をそれぞれ1つ以上入れてください。") : emailField,
    passField, inviteToken ? confirmField : null, submit);
- const passkey = inviteToken ? null : window.LoginSecurity?.passkeyBlock({ preferred: required, finish: async () => { await finish(); modal.remove(); } });
- const enrollment = required && !inviteToken;
+ const passkey = inviteToken ? null : window.LoginSecurity?.passkeyBlock({ finish: async () => { await finish(); modal.remove(); } });
  modal = openModal(askName ? "運営アカウントの登録" : inviteToken ? "パスワードを設定" : "運営ログイン",
    h("div", { "data-login-form": "" },
-     enrollment ? passkey : null,
-     enrollment ? h("details", { className: "ls-section", open: !passkey || undefined }, h("summary", {}, "メールアドレスでログイン・パスキーの再登録"), form, feedback) : form,
-     enrollment ? null : feedback, enrollment ? null : passkey,
+     form, feedback, passkey,
      inviteToken ? null : h("div", { className: "flex gap-2 flex-wrap", style: { marginTop: "8px" } },
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openPasswordReset(email.value); } }, "パスワードを忘れた場合"),
        h("button", { type: "button", className: "btn btn-ghost btn-sm", style: { minHeight: "44px" },
          onClick: () => { modal.remove(); A.openRegister(email.value); } }, "役員登録"))),
    null, { trapFocus: true });
- (askName ? fullName : inviteToken ? password : enrollment ? passkey?.querySelector("button") || modal.querySelector("summary") : email)?.focus();
+ (askName ? fullName : inviteToken ? password : email)?.focus();
  return modal;
  },
  // 管理キーの入口(非常用)。ログイン画面には出さず、/admin/#kanri-key で開いたときだけ

@@ -32,10 +32,13 @@ test("申込集計の主ナビには観戦タブを出さず、観戦トライ�
   assert.ok(all.some(e => e.tag === "h1" && e.children[0].text === "観戦トライアル"));
 });
 
-for (const entryOnly of [true, false]) test(`本番のデータを変更せず、別ログインの2画面へ案内する（受付モード=${entryOnly}）`, () => {
-  const links = render(entryOnly).filter(e => e.tag === "a" && /^https:/.test(e.attrs.href || ""));
+for (const entryOnly of [true, false]) test(`本番データを変更せず、運営の引渡しと公開観戦へ案内する（受付モード=${entryOnly}）`, () => {
+  const entries = render(entryOnly);
+  const form = entries.find(e => e.tag === "form");
+  assert.deepEqual(form.attrs, { action: "/api/auth/demo-launch", method: "post", target: "_blank", rel: "noopener" });
+  assert.equal(form.children[0].tag, "button");
+  const links = entries.filter(e => e.tag === "a" && /^https:/.test(e.attrs.href || ""));
   assert.deepEqual(links.map(e => e.attrs.href), [
-    "https://ktta-platform-trial.sakusaku-pate.workers.dev/admin#kanri-key",
     "https://ktta-platform-trial.sakusaku-pate.workers.dev/viewer/live/",
   ]);
   for (const link of links) {

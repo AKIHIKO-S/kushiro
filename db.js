@@ -17814,6 +17814,17 @@ function createAuthSession({ principal_type, principal_id, scope, ttl_seconds } 
     .run(uid(), _hashAuthSecret(token), type, id, JSON.stringify(scope || {}), expiresAt);
   return { token, expires_at: expiresAt };
 }
+function redeemDemoSession({ id, actor, exp }) {
+  sqlite.exec("CREATE TABLE IF NOT EXISTS demo_ticket_uses (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
+  return sqlite.transaction(() => {
+    const now = Date.now();
+    if (exp <= now) return null;
+    sqlite.prepare("DELETE FROM demo_ticket_uses WHERE expires<=?").run(now);
+    const used = sqlite.prepare("INSERT OR IGNORE INTO demo_ticket_uses VALUES (?,?)").run(id, exp);
+    if (!used.changes) return null;
+    return createAuthSession({ principal_type: "admin", principal_id: actor, scope: { trial: true }, ttl_seconds: 3600 });
+  }).immediate();
+}
 function getAuthSession(token) {
   if (!token) return null;
   const row = sqlite.prepare(`SELECT * FROM auth_sessions WHERE token_hash=?`).get(_hashAuthSecret(token));
@@ -18257,7 +18268,7 @@ module.exports = {
   kvGet, kvSet, savePushSubscription, getPushSubscriptionsForPlayer, deletePushSubscription, deletePushSubscriptionForPlayer, getPushPlayerIds,
   getPushSubscribersDetailed, deletePushSubscriptionsForPlayer,
   // 認証セッション・本人確認コード・個人情報を含まないアクセス監査
-  createAuthSession, getAuthSession, destroyAuthSession, revokeOwnerKeySessions, revokeCommonKeySessions,
+  createAuthSession, redeemDemoSession, getAuthSession, destroyAuthSession, revokeOwnerKeySessions, revokeCommonKeySessions,
   operatorAccounts: require("./lib/operator-accounts").createOperatorAccounts(DB_PATH),
   issuePlayerAccessCode, verifyPlayerAccessCode, logAccessAudit, listAccessAudit,
   // DB スナップショット (バックアップ/復元)

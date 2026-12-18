@@ -244,7 +244,8 @@
       modal = openModal("メールで確認", h("div", { "data-login-form": "" }, form, feedback,
         h("div", { className: "ls-links" },
           limited ? null : resend,
-          step.require_code ? null : link("予備コードを使う", { onClick: showBackup }),
+          !step.require_code || step.has_passkey
+            ? link(step.has_passkey ? "予備コードでパスキーを再登録" : "予備コードを使う", { onClick: showBackup }) : null,
           link("ログインに戻る", { onClick: () => { close(); back(); } }))), null, { trapFocus: true });
       tick();
       input.focus();
@@ -255,7 +256,8 @@
       const input = h("input", { className: "input ls-code", id: "lsBackup", required: true, inputmode: "numeric", autocomplete: "off",
         maxlength: 10, placeholder: "例 0000-0000", "aria-describedby": "lsBackupFeedback" });
       const feedback = feedbackLine("lsBackupFeedback");
-      const submit = h("button", { type: "submit", className: "btn ls-wide" }, step.enrollment ? "確認してパスキーを登録" : "確認してログイン");
+      const submit = h("button", { type: "submit", className: "btn ls-wide" },
+        step.enrollment || step.has_passkey ? "確認してパスキーを登録" : "確認してログイン");
       const form = h("form", { onSubmit: event => {
         event.preventDefault();
         submitCode("/api/auth/admin/backup-code", { challenge: step.challenge, code: input.value }, feedback, submit);

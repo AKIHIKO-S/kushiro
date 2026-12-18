@@ -23,7 +23,8 @@ test("観戦専用は環境設定でのみ有効。本番の既定と保存さ�
 test("観戦専用APIは認証・進行と観戦に限定する", () => {
   const allowed = [
     ["GET", "/api/app-mode"], ["GET", "/api/health"], ["GET", "/api/auth/session"], ["DELETE", "/api/auth/session"],
-    ["POST", "/api/auth/admin/session"], ["GET", "/api/tournaments"], ["GET", "/api/tournaments/t1/operations"],
+    ["POST", "/api/auth/admin/session"], ["POST", "/api/auth/demo-session"],
+    ["GET", "/api/tournaments"], ["GET", "/api/tournaments/t1/operations"],
     ["PUT", "/api/tournaments/t1/court-layout"], ["POST", "/api/matches/m1/call"], ["POST", "/api/matches/m1/finish"],
     ["GET", "/api/public/tournaments"], ["GET", "/api/public/tournaments/t1/live"], ["GET", "/api/public/tournaments/t1/ops-stream"],
   ];

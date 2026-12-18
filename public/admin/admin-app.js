@@ -8474,9 +8474,8 @@ const O = {
  main.replaceChildren(O._opEmpty("大会を読み込んでいます…"));
  const sel = document.getElementById("opTournamentSel");
  if (!A.spectatorOnly && !A.entryOnly && !document.getElementById("opDemoLink")) {
-   sel.parentNode.append(h("a",{id:"opDemoLink",className:"btn btn-sm btn-ghost",
-     href:"https://ktta-platform-trial.sakusaku-pate.workers.dev/admin/#operations",target:"_blank",rel:"noopener noreferrer",
-     title:"別環境の架空大会を開きます。デモ用のログインが必要です。"},"運営デモ（100人）"));
+   sel.parentNode.append(h("form",{id:"opDemoLink",action:"/api/auth/demo-launch",method:"post",target:"_blank",rel:"noopener"},
+     h("button",{type:"submit",className:"btn btn-sm btn-ghost",title:"別環境の架空大会を開きます"},"運営デモ（100人）")));
  }
  sel.replaceChildren(h("option", { value: "" }, "大会を読み込んでいます…"));
  TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });

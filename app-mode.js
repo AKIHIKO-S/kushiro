@@ -32,6 +32,7 @@ const ENTRY_MODE_API = [
   // 2段階認証とパスキー(ログインの2段階目と、本人の「ログインの設定」)
   [/^\/api\/auth\/admin\/(code|code\/resend|backup-code|passkey\/options|passkey\/verify|passkeys|passkeys\/options|passkey-reminder\/defer|backup-codes)$/, ["POST"]],
   [/^\/api\/auth\/admin\/security$/, ["GET", "HEAD"]],
+  [/^\/api\/auth\/demo-launch$/, ["POST"]],
   [/^\/api\/auth\/admin\/(passkeys\/[^/]+|trusted-devices)$/, ["DELETE"]],
   [/^\/api\/app-mode$/],
   [/^\/api\/health$/],
@@ -127,6 +128,7 @@ const SPECTATOR_MODE_API = [
   [/^\/api\/(app-mode|health)$/, ["GET", "HEAD"]],
   [/^\/api\/auth\/session$/, ["GET", "HEAD", "DELETE"]],
   [/^\/api\/auth\/admin\/session$/, ["POST"]],
+  [/^\/api\/auth\/demo-session$/, ["POST"]],
   [/^\/api\/tournaments$/, ["GET", "HEAD"]],
   [new RegExp(`^${T}$`), ["GET", "HEAD", "PUT"]],
   [new RegExp(`^${T}/(operations|team-rosters|best8|bracket/export|op-log)$`), ["GET", "HEAD"]],
