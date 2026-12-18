@@ -197,6 +197,17 @@
       players:p.numbers.map((no,i)=>({no,people:[{name:i?"練習選手 乙":"練習選手 甲",team:"テスト用",other:[]}]}))};
   }
   let prefs={},printer=null;
+  // 確認済みの本部窓が見える間だけスリープ抑止を依頼する。OS設定は変更しない。
+  async function keepAwake(job) {
+    if(!job?.checked || job.locking || (job.lock && !job.lock.released) || document.hidden || !navigator.wakeLock) return;
+    job.locking=true;
+    try {
+      const lock=await navigator.wakeLock.request("screen");
+      if(printer===job && !document.hidden) job.lock=lock;
+      else await lock.release();
+    } catch { /* 省電力モードでは画面の再表示時に再試行する。 */ }
+    finally {job.locking=false;}
+  }
   function syncSwitch() {
     for (const button of document.querySelectorAll(".mp-switch")) {
       button.textContent=printer ? printer.paused?"印刷再接続中　停止":"自動印刷中　停止" : "自動印刷を設定";
@@ -210,6 +221,7 @@
     syncSwitch();
     if (prev) {
       clearTimeout(prev.timer);
+      prev.lock?.release().catch(()=>{});
       post(endpoint(prev.tid)+"/printer",{device:prev.device,action:"stop"}).catch(()=>{});
     }
   }
@@ -228,7 +240,9 @@
     if (!navigator.onLine) return pausePrinter();
     job.busy=true;
     try {
-      const data=await post(endpoint(tid)+"/printer",{device,mode,action:start?"start":"next"});
+      // ロック・最小化中は印刷端末の予約だけを更新し、サーバーの発行待ちには触れない。
+      const hold=job.checked && document.hidden;
+      const data=await post(endpoint(tid)+"/printer",{device,mode,action:start||hold?"start":"next"});
       if (printer!==job) return;
       if (!data.ticket && data.ok!==true) throw Error("印刷端末を確認してください。");
       const resumed=job.paused;
@@ -236,7 +250,8 @@
       syncSwitch();
       if (data.ticket) await print(data,job);
       if (resumed || data.ticket) refreshLedger();
-      if (printer===job) job.timer=setTimeout(()=>poll(device,job.paused),start?50:data.ticket?650:1500);
+      if (start) keepAwake(job);
+      if (printer===job) job.timer=setTimeout(()=>poll(device,job.paused),hold && document.hidden?8000:start||hold?50:data.ticket?650:1500);
     } catch (e) {
       if (printer!==job) return;
       if (!navigator.onLine || e.retry) {
@@ -247,6 +262,12 @@
   }
   window.addEventListener("offline",pausePrinter);
   window.addEventListener("online",()=>{if (printer?.paused) poll(printer.device,true);});
+  document.addEventListener("visibilitychange",()=>{
+    if (!document.hidden && printer?.checked) {
+      keepAwake(printer);
+      poll(printer.device,true);
+    }
+  });
   window.addEventListener("pagehide",stop);
   function setup(tid) {
     if (printer) return stop();
@@ -258,7 +279,7 @@
     };
     const modal=openModal("本部の印刷端末にする",box("stack",
       title(testedHere()?"この窓でテスト票を確認済み":"プリンターのある端末で開いてください"),
-      testedHere()?note("用紙はA5横。印刷先を変えた時は専用の起動ファイルから開き直してください。"):downloads(),
+      testedHere()?note("A5横。自動印刷中は画面の消灯を抑えます。本部の画面を開いたままにしてください。最小化中は印刷待ちになります。"):downloads(),
       "この大会で新たに発行できる対戦票を、この端末で1枚ずつ印刷します。スマホからの結果も対象です。",
       action("台に呼び出した時だけ印刷",()=>start("call")),
       note("推奨　台と審判を割り当ててから印刷します。"),
@@ -805,7 +826,7 @@
         const current=await scan(p.ticket);
         if (current.id!==p.id || current.token!==p.token || p.tid!==O.tournamentId || (p.court && p.court!==current.table)) throw Error("対戦が更新されました。再照合してください");
       }
-      if (job && (job!==printer || job.paused)) throw Error("印刷を停止しました。出力未確認の対戦票をご確認ください。");
+      if (job && (job!==printer || job.paused || (job.checked && document.hidden))) throw Error("印刷を停止しました。出力未確認の対戦票をご確認ください。");
       // afterprintは排紙の証明にはならない。用紙の確認状態は本部が更新する。
       if (check || job?.checked || testedHere()) {
         await new Promise((resolve,reject)=>{

@@ -96,6 +96,20 @@ test("途中登場を含む左右の枠番号を再取込しても変えない�
   assert.deepEqual(numbers(t.id),numbers(next.id));
 });
 
+test("台の見出しは同姓の名を残し、ダブルスの相方も1人ずつ区別する", () => {
+  const TT={};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../public/shared/court-board.js"),"utf8"),{TT});
+  const a={player1_name:"白波 甲 / 緑丘　乙",player2_main_name:"試演 丙",player2_partner_name:"青空丁"};
+  const b={player1_name:"白波　戊",player2_name:"山川 己"};
+  const active=TT.courtBoard.courtNames([{match:a},{match:b}]);
+  assert.deepEqual([...active(a,1)],["白波甲","緑丘"]);
+  assert.deepEqual([...active(a,2)],["試演","青空丁"]);
+  assert.deepEqual([...active(b,1)],["白波戊"]);
+  const other=TT.courtBoard.courtNames([{match:a},{match:a,is_extra:true}]);
+  assert.deepEqual([...other(a,1)],["白波","緑丘"]);
+  assert.equal(a.player1_name,"白波 甲 / 緑丘　乙");
+});
+
 test("観戦の4方向で全24台の座標が重複せず、回転しても台番号に対応する", () => {
   const TT = {};
   vm.runInNewContext(fs.readFileSync(require.resolve("../public/shared/court-board.js"),"utf8"),{TT});

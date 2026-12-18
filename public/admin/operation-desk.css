@@ -21,6 +21,7 @@
 .od-desk .od-amber,.od-desk .od-amber small,.od-desk .od-why {color:#815105}
 .od-desk .od-queue .od-why {color:#815105;border-color:#d9b868;background:#fffcf6}
 .od-a,.od-b {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(14px,2vw,30px)}
+.od-a {grid-template-columns:minmax(0,1.6fr) minmax(355px,1fr)}
 .od-b {grid-template-columns:minmax(0,2fr) minmax(275px,.88fr)}
 .od-desk .cb-map,.od-head {border-top:3px solid var(--od-ink)}
 .od-head,.od-desk .cb-map-title {min-height:58px;font-weight:600;font-size:13px;gap:6px;border-bottom:none;padding:6px 0}
@@ -67,7 +68,7 @@
 }
 @media(max-width:900px) {
   .od-b {grid-template-columns:1fr}.od-desk .od-controls button {padding-inline:4px;font-size:12px}
-  .od-a {grid-template-columns:minmax(0,.94fr) minmax(0,1fr)}
+  .od-a {grid-template-columns:minmax(0,1fr)}
   .od-person,.od-columns {grid-template-columns:1fr 1fr 1fr 1fr 1.1fr 58px}
   .od-filter input {font-size:16px}
 }
