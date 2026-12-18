@@ -95,3 +95,7 @@ html.auth-gate:has(.mp-report) {max-width:none;margin:0;padding:0}
   .mp-scores {gap:6px}
   .mp-stack .mp-buttons .mp-action {flex:auto}
 }
+.mp-launch {border-block:1px solid #cdd9e6;text-align:left}
+.mp-launch summary {cursor:pointer;color:#152b4c;padding:12px 0;min-height:44px;font-size:15px;font-weight:700}
+.mp-launch .mp-stack {padding-bottom:12px}
+.mp-launch .mp-btn {display:inline-grid;place-content:center;text-decoration:none}

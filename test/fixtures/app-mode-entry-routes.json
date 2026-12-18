@@ -62,6 +62,8 @@
  "GET /api/pub/players/:pid",
  "GET /api/pub/schools",
  "GET /api/pub/tournaments",
+ "GET /api/public/match-paper/mac.zip",
+ "GET /api/public/match-paper/windows.zip",
  "GET /api/public/open-tournaments",
  "GET /api/public/tournaments/:id/entry-template.xlsx",
  "GET /api/public/tournaments/:id/ops-version",

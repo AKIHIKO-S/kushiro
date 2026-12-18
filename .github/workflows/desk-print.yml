@@ -1,0 +1,38 @@
+name: 本部の対戦票を仮想印刷
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/ktta-ops-v2]
+    paths:
+      - '.github/workflows/desk-print.yml'
+      - 'standalone/print/*'
+      - 'lib/print-launcher.js'
+      - 'public/admin/match-paper.*'
+      - 'tools/check-desk-print.js'
+      - 'test/print-launcher.test.js'
+
+permissions:
+  contents: read
+
+jobs:
+  print:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: node --test test/print-launcher.test.js
+      - name: 練習票と連続呼出3試合をChromeからPDFに出力
+        env:
+          KTTA_PRINT_RUNNER: ${{ runner.environment }}
+          KTTA_PDF_TEST_DIR: ${{ runner.temp }}
+        run: node tools/check-desk-print.js

@@ -20,6 +20,23 @@
   const scan=code=>post("/api/match-paper/scan",{code});
   const warn=e=>toast(e.message||"通信できません。対戦票を確認してください。","err");
   const randomId=()=>Array.from(crypto.getRandomValues(new Uint8Array(14)),n=>n.toString(16).padStart(2,"0")).join("");
+  // 起動用のURLは案内を切り替えるだけ。印刷先と確認省略はChromeの起動方法で決まる。
+  const printCheck="ktta.deskPrintTest";
+  function testedHere() {
+    try {
+      const age=Date.now()-Number(sessionStorage.getItem(printCheck));
+      return age>=0 && age<12*3600*1000;
+    } catch {return false;}
+  }
+  function downloads() {
+    const get=(os,label)=>h("a",{className:"mp-btn",href:"/api/public/match-paper/"+os+".zip",download:""},label+"用 ZIP");
+    return h("details",{className:"mp-launch"},
+      h("summary",{},"本部PCで印刷確認を省く"),
+      box("stack",note("本部のプリンターを既定にして、用紙をA5に設定します。Google Chrome が必要です。"),
+        box("buttons",get("mac","Mac"),get("windows","Windows")),
+        note("ZIPを展開し、Macは「KTTA-Print.command」、Windowsは「KTTA-Print.cmd」を開きます。専用の窓でテスト票を確認後、ログインして自動印刷を設定してください。"),
+        note("専用のChromeでは他の印刷も確認なしで実行されます。大会以外には使用せず、終了時はログアウトして専用のChromeを終了してください。")));
+  }
   const testLink=()=>h("a",{className:"mp-btn",href:"/admin/#operations/paper/test",target:"_blank",rel:"noopener"},"印刷・読取テスト");
   // 比較に使う前回分は、この画面を開いている間だけメモリに保持する。
   let previous=null,deskSeq=0;
@@ -52,6 +69,10 @@
   }
   async function guest(gate,code) {
     const test=code==="test";
+    const preparing=test && new URLSearchParams(location.search).get("printDesk")==="1";
+    if (preparing) {
+      try {sessionStorage.removeItem(printCheck);} catch {}
+    }
     document.title="大会進行｜"+(test?"対戦票テスト":"選手からの結果報告");
     gate.classList.add("mp-report");
     const head=h("h1",{},"大会進行　"+(test?"対戦票テスト":"選手報告"));
@@ -79,6 +100,32 @@
     } catch (e) {
       content.replaceChildren(box("alert",A.entryOnly&&!test?"現在は申込集計モードです。対戦票を本部にお渡しください。":e.message),
         btn("再度確認する",()=>location.reload()));
+      return;
+    }
+    if (preparing) {
+      head.textContent="本部PCの印刷テスト";
+      const info=h("div",{role:"status"});
+      const proceed=action("用紙を確認して大会運営へ",()=>{
+        try {sessionStorage.setItem(printCheck,String(Date.now()));} catch {}
+        location.replace("/admin/#operations");
+      });
+      proceed.hidden=true;
+      const run=action("テスト票を1枚印刷",async()=>{
+        run.disabled=true;
+        proceed.hidden=true;
+        info.textContent="プリンターに送信中です。";
+        try {
+          await print(testPaper(p),null,true);
+          info.textContent="印刷確認が出ず、指定したプリンターから12番台の票が1枚出たことを確認してください。";
+          proceed.hidden=false;
+          proceed.focus();
+        } catch(e) {info.textContent=e.message;}
+        finally {run.disabled=false;}
+      });
+      content.replaceChildren(title("既定のプリンターにA5用紙をセットしてください。"),
+        note("専用のChromeは印刷確認を省きます。大会以外のページは開かないでください。"),
+        run,info,proceed,note("紙が出ない場合は印刷待ちと既定のプリンターを確認してください。確認画面が出る場合は専用の起動ファイルから開き直してください。"),
+        note("この後、管理画面の「大会運営」で大会を選び、「D 原本照合」で自動印刷を開始します。"));
       return;
     }
     const scores=[null,null];
@@ -137,14 +184,17 @@
       const sample=btn("テスト対戦票を印刷（A5横）",async()=>{
         sample.disabled=true;
         try {
-          await print({...p,tournament:"大会進行　印刷・読取テスト",code:"練習用",revision:1,serial:1,court:p.table,
-            round:"1回戦",position:1,event:"男子シングルス",next:"練習用 第2試合",slot:1,
-            players:p.numbers.map((no,i)=>({no,people:[{name:i?"練習選手 乙":"練習選手 甲",team:"テスト用",other:[]}]}))});
+          await print(testPaper(p));
         } catch(e) {error.textContent=e.message;} finally {sample.disabled=false;}
       });
-      content.append(sample);
+      content.append(sample,downloads());
     }
     update();
+  }
+  function testPaper(p) {
+    return {...p,tournament:"大会進行　印刷・読取テスト",code:"練習用",revision:1,serial:1,court:p.table,
+      round:"1回戦",position:1,event:"男子シングルス",next:"練習用 第2試合",slot:1,
+      players:p.numbers.map((no,i)=>({no,people:[{name:i?"練習選手 乙":"練習選手 甲",team:"テスト用",other:[]}]}))};
   }
   let prefs={},printer=null;
   function syncSwitch() {
@@ -184,7 +234,7 @@
       const resumed=job.paused;
       job.paused=false;
       syncSwitch();
-      if (data.ticket) await print(data);
+      if (data.ticket) await print(data,job);
       if (resumed || data.ticket) refreshLedger();
       if (printer===job) job.timer=setTimeout(()=>poll(device,job.paused),start?50:data.ticket?650:1500);
     } catch (e) {
@@ -203,18 +253,19 @@
     const start=mode=>{
       modal.remove();
       const device=randomId();
-      printer={tid,device,mode};
+      printer={tid,device,mode,checked:testedHere()};
       poll(device,true);
     };
     const modal=openModal("本部の印刷端末にする",box("stack",
-      title("プリンターのある端末で開いてください"),
+      title(testedHere()?"この窓でテスト票を確認済み":"プリンターのある端末で開いてください"),
+      testedHere()?note("用紙はA5横。印刷先を変えた時は専用の起動ファイルから開き直してください。"):downloads(),
       "この大会で新たに発行できる対戦票を、この端末で1枚ずつ印刷します。スマホからの結果も対象です。",
       action("台に呼び出した時だけ印刷",()=>start("call")),
       note("推奨　台と審判を割り当ててから印刷します。"),
       btn("勝ち上がりで両者がそろった時に印刷",()=>start("advance")),
       note("台が未定ならコート欄は手書き。1回戦は呼出時に発行します。"),
       note("通信復帰時は印刷待ちから再開します。出力未確認の票は紙を確認してください。"),
-      note("A5横・等倍を選択。通常のブラウザでは印刷確認が開きます。画面を閉じると停止します。中止や紙詰まりは「再発行」で対応してください。")));
+      note("通常のブラウザでは印刷確認が開きます。A5横・等倍を選択してください。画面を閉じると自動印刷は停止します。")));
   }
   function scanner(tid,summary=null) {
     const input=h("input",{type:"text",placeholder:"QRリーダーで読み取るか貼り付け",autocomplete:"off",
@@ -708,7 +759,14 @@
         data.court!==table || data.status!=="on_table" || !data.qr) throw Error("台と対戦を再確認してください。");
     await print(data);
   }
-  async function print(p) {
+  // Chromeが前の票を処理中に次の印刷を呼ぶと、後の指示が無視される場合がある。
+  let printing=Promise.resolve();
+  function print(p,job=null,check=false) {
+    const task=printing.then(()=>printOne(p,job,check));
+    printing=task.catch(()=>{});
+    return task;
+  }
+  async function printOne(p,job,check) {
     const frame=h("iframe",{title:"審判用対戦票　"+p.code,className:"mp-sheet"});
     document.body.appendChild(frame);
     const page=frame.contentDocument,win=frame.contentWindow;
@@ -747,10 +805,23 @@
         const current=await scan(p.ticket);
         if (current.id!==p.id || current.token!==p.token || p.tid!==O.tournamentId || (p.court && p.court!==current.table)) throw Error("対戦が更新されました。再照合してください");
       }
-      win.addEventListener("afterprint",()=>setTimeout(()=>frame.remove(),500),{once:true});
-      win.focus();
-      win.print();
-      setTimeout(()=>frame.remove(),180000);
+      if (job && (job!==printer || job.paused)) throw Error("印刷を停止しました。出力未確認の対戦票をご確認ください。");
+      // afterprintは排紙の証明にはならない。用紙の確認状態は本部が更新する。
+      if (check || job?.checked || testedHere()) {
+        await new Promise((resolve,reject)=>{
+          const done=()=>{clearTimeout(timeout);resolve();};
+          const fail=()=>{win.removeEventListener("afterprint",done);reject(Error("印刷の終了を確認できません。印刷待ちと用紙を確認してください。"));};
+          const timeout=setTimeout(fail,30000);
+          win.addEventListener("afterprint",done,{once:true});
+          try {win.focus();win.print();} catch {clearTimeout(timeout);fail();}
+        });
+        setTimeout(()=>frame.remove(),500);
+      } else {
+        win.addEventListener("afterprint",()=>setTimeout(()=>frame.remove(),500),{once:true});
+        win.focus();
+        win.print();
+        setTimeout(()=>frame.remove(),180000);
+      }
     } catch(e) {frame.remove();throw e;}
   }
   TT.matchPaper={ledger,shortcut,button,read,stop,printCalled,guest,loadDesk,afterResult,quickResult};

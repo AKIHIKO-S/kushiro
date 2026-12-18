@@ -5938,6 +5938,15 @@ app.post("/api/public/match-paper/report",requireSameOrigin,paperLimit,(req,res)
   const result=db.matchPapers.submitReport(req.body || {});
   paperResponse(res,result.error ? {...result,recheck:true} : result);
 });
+// 起動用のZIPだけを配布する。専用窓でもログインと本部端末の選択が必要。
+function sendPrintLauncher(os, res) {
+  const site = process.env.KTTA_ADMIN_PROFILE === "standalone" ? "local" : currentAppMode() === "spectator" ? "trial" : "live";
+  const bytes = require("./lib/print-launcher")(os, site, Number(PORT));
+  res.set("Cache-Control", "no-store").attachment("KTTA-Print-" + site + "-" + os + ".zip").send(bytes);
+}
+app.get("/api/public/match-paper/mac.zip", (req, res) => sendPrintLauncher("mac", res));
+app.get("/api/public/match-paper/windows.zip", (req, res) => sendPrintLauncher("windows", res));
+
 // 実機確認の用紙は本物の発券番号を持たず、受信確認までデータベースを使わない。
 app.post("/api/public/match-paper/test",requireSameOrigin,paperLimit,async(req,res)=>{
   if (req.body?.submit===true) {
