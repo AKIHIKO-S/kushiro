@@ -76,18 +76,79 @@
       note("A5横・等倍を選択。通常のブラウザでは印刷確認が開きます。画面を閉じると停止します。中止や紙詰まりは「再発行」で対応してください。")));
   }
   function scanner(tid) {
-    const input=h("input",{type:"text",placeholder:"QRの読み取り内容を貼り付け",autocomplete:"off","aria-label":"対戦票のQR"});
-    const submit=()=>{
-      const match=input.value.trim().match(/(?:^|#paper=)([\w-]{16})$/);
-      if (!match) return toast("対戦票のQRを読み取ってください","err");
-      read(match[1],false,tid,modal);
+    const input=h("input",{type:"text",placeholder:"QRリーダーで読み取るか貼り付け",autocomplete:"off",
+      spellcheck:"false",autocapitalize:"none","aria-label":"対戦票のQR"});
+    const status=h("small",{role:"status"});
+    let busy=false, stream=null, timer, camera;
+    const stopVideo=()=>{
+      clearTimeout(timer);
+      stream?.getTracks().forEach(track=>track.stop());
+      stream=null;
+      camera?.remove();
+      camera=null;
+      start.disabled=false;
     };
-    input.addEventListener("keydown",e=>{if (e.key==="Enter") submit();});
+    const submit=async(value,automatic=false)=>{
+      if (busy || !modal.isConnected) return;
+      const match=value.trim().match(/^(?:(?:https?:\/\/[^/\s]+)?\/admin\/?#paper=|#paper=)?([\w-]{16})$/);
+      if (!match) {
+        if (!automatic) status.textContent="対戦票のQRを読み取ってください。";
+        return;
+      }
+      busy=true;
+      stopVideo();
+      status.textContent="対戦票を照合しています…";
+      try { await read(match[1],false,tid,modal); }
+      finally {
+        busy=false;
+        if (modal.isConnected) {
+          status.textContent="大会と対戦票を確認して再度読み取ってください。";
+          input.select();
+        }
+      }
+    };
+    input.addEventListener("input",()=>submit(input.value,true));
+    input.addEventListener("keydown",e=>{if (e.key==="Enter") {e.preventDefault();submit(input.value);}});
+    const start=btn("カメラで読み取る",async()=>{
+      start.disabled=true;
+      try {
+        const detector=new BarcodeDetector({formats:["qr_code"]});
+        stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+        if (!modal.isConnected || busy || document.hidden) return stopVideo();
+        camera=h("video",{playsinline:"",muted:true,"aria-label":"対戦票のQRを映してください"});
+        camera.srcObject=stream;
+        status.before(camera);
+        await camera.play();
+        status.textContent="対戦票のQRを映してください。";
+        const current=camera;
+        const detect=async()=>{
+          if (!current || current!==camera) return;
+          try {
+            const codes=await detector.detect(current);
+            if (current!==camera) return;
+            if (codes.length===1) await submit(codes[0].rawValue);
+            else if (codes.length>1) status.textContent="対戦票は1枚ずつ映してください。";
+            if (current===camera) timer=setTimeout(detect,240);
+          } catch (_) {stopVideo();status.textContent="スマホの標準カメラから読み取ってください。";}
+        };
+        detect();
+      } catch (_) {stopVideo();status.textContent="カメラを開けません。スマホの標準カメラかQRリーダーをご利用ください。";}
+    });
     const modal=openModal("対戦票から結果を入力",box("stack",
-      title("スマホは標準カメラでQRを読み取ってください"),
-      "管理画面にログインすると、この試合の番号と対戦者が表示されます。パソコンのQRリーダーは下の欄を使います。",
-      input,action("対戦票を照合",submit),note("読み取れない場合は「D 原本照合」で試合番号を検索し、両者を確認してください。")));
-    input.focus();
+      title("スマホの標準カメラでQRを読み取れます"),
+      "ログイン後、該当する対戦の結果入力欄が開きます。",
+      globalThis.BarcodeDetector && navigator.mediaDevices?.getUserMedia ? start : null,
+      status,input,action("対戦票を照合",()=>submit(input.value)),note("読み取れない場合は「D 原本照合」で試合番号を検索し、両者を確認してください。")),null,{trapFocus:true});
+    const pause=()=>{if(document.hidden) stopVideo();};
+    document.addEventListener("visibilitychange",pause);
+    const observer=new MutationObserver(()=>{
+      if (modal.isConnected) return;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange",pause);
+      stopVideo();
+    });
+    observer.observe(modal.parentNode,{childList:true});
+    if (!matchMedia("(pointer:coarse)").matches) input.focus();
   }
   function shortcut(tid) {
     if (printer && printer.tid!==tid) stop();
@@ -96,6 +157,7 @@
   async function read(code,deep,tid,modal) {
     try {
       const p=await scan(code);
+      if (modal && !modal.isConnected) return;
       if (tid && p.tid!==tid) throw Error("別の大会の用紙です");
       modal?.remove();
       if (deep) await A.showTab("operations",true,p.tid);
@@ -120,6 +182,7 @@
       const win=play ? (score[0]>score[1]?1:2) : winner;
       const outcome=!complete?"":both?"両者棄権・勝者なし":name(p.players[win-1])+(play?" の勝ち":" の不戦勝");
       body.replaceChildren(...[box("summary",note(p.tournament+"　"+(p.table?p.table+"番台":"台未定")),title(p.event+"　"+p.round),
+        p.referees?.length ? note("審判　"+p.referees.join("・")) : null,
         note((p.ticket?"原本 第"+p.revision+"版　対戦票 "+p.serial+"枚目　":"")+"進出先　"+link(p))),
         !active ? box("alert","呼び出し前です。台に呼び出した後で再度読み取ってください。") : null,
         correct ? box("alert","訂正前　"+(p.win?p.win+"番　":"")+p.score+"。次戦用紙は失効します。先の試合が進行中・終了済みなら訂正できません。") : null,
@@ -160,6 +223,11 @@
       !p.nextId?"決勝の結果を記録しました。":!next?"登録済みです。D 原本照合で次戦を確認してください。":
        [note("次戦　"+link(p)),title(next.players.map(name).join(" 対 ")),next.issues.length?box("alert",next.issues.join("　")):
         next.status==="completed"?"対戦なしで進出しました。":next.waiting?"もう一方の結果を待っています。":
+        next.status==="pending" ? action("次の対戦を呼ぶ",()=>{
+          modal.remove();
+          O.openCallFlow({match:{id:next.id,event:p.event,op_token:next.token}});
+        }) : null,
+        next.waiting || next.issues.length || next.status==="completed" ? null :
         next.serial?"対戦票を発行済みです。":next.queued?"本部端末の印刷設定に従って発行します。":action("次の対戦票を印刷",()=>issue(p.tid,next,modal))]);
     const modal=openModal("結果を登録しました",actions,btn("閉じる",()=>modal.remove()));
   }
@@ -307,6 +375,12 @@
     footer{border-top:.35mm solid;display:grid;align-content:center;padding-left:5mm;line-height:1.43;font-size:10pt}
     .fit{white-space:nowrap;display:block}
   `;
+  async function printCalled(code,tid,id,table) {
+    const data=await post("/api/match-paper/scan",{code,print:true});
+    if (tid!==O.tournamentId || data.tid!==tid || data.id!==id || data.table!==table ||
+        data.court!==table || data.status!=="on_table" || !data.qr) throw Error("台と対戦を再確認してください。");
+    await print(data);
+  }
   async function print(p) {
     const frame=h("iframe",{title:"審判用対戦票　"+p.code,className:"mp-sheet"});
     document.body.appendChild(frame);
@@ -324,15 +398,16 @@
         box("court",note("コート番号"),p.court?String(p.court):"　　　　　")),
       h("main",{},participant(p.players[0]),box("result",note("ゲーム数"),h("div",{className:"score"},h("b"),"対",h("b")),
         note("結果はゲーム数のみ記入"),note("棄権は明記してください"),h("div",{className:"space"}),note(p.next?"勝者の進出先":"決勝"),p.next?note(link(p)):null),participant(p.players[1])),
-      h("footer",{},["審判は結果を記入し、両者で確認後、この用紙を勝者に渡してください。",
-        "勝者は本部へ結果を報告してください。敗者は次の試合の審判を担当します。",
-        "勝者は本部で受け取った次の対戦票を、審判を担当する敗者に渡してください。"].map((x,i)=>h("div",{},(i+1)+"．"+x))));
+      h("footer",{},title(fit("審判　"+(p.referees?.join("・") || "＿＿＿＿＿＿＿＿＿＿＿＿"))),
+        h("div",{},"審判は結果を記入し、両者で確認してください。勝者はこの用紙を本部へ。"),
+        h("div",{},p.sameCourtReferee ? "敗者は同じ台の次戦の審判です。ダブルスは2人とも台に残ってください。" :
+          "次の試合の審判は本部の指示に従ってください。")));
     page.body.append(sheet);
     try {
       await qr.decode();
       await page.fonts.ready;
       for (const node of sheet.querySelectorAll(".fit,.person,.team")) {
-        const bound=node.closest("header") ? 150 : node.closest("section") ? (node.closest(".mp-event")?74:54) : 62;
+        const bound=node.closest("footer") ? 172 : node.closest("header") ? 150 : node.closest("section") ? (node.closest(".mp-event")?74:54) : 62;
         node.style.width=bound+"mm";
         let size=parseFloat(win.getComputedStyle(node).fontSize);
         while (node.scrollWidth>node.clientWidth+1 && size>11) node.style.fontSize=(size-=0.5)+"px";
@@ -342,12 +417,12 @@
          [...sheet.querySelectorAll("main>div")].some(x=>x.offsetHeight>sheet.querySelector("main").offsetHeight))
         throw Error("対戦者欄が用紙を超えました。表記を確認してください");
       const current=await scan(p.ticket);
-      if (current.id!==p.id || p.tid!==O.tournamentId || (p.court && p.court!==current.table)) throw Error("対戦が更新されました。再照合してください");
+      if (current.id!==p.id || current.token!==p.token || p.tid!==O.tournamentId || (p.court && p.court!==current.table)) throw Error("対戦が更新されました。再照合してください");
       win.addEventListener("afterprint",()=>setTimeout(()=>frame.remove(),500),{once:true});
       win.focus();
       win.print();
       setTimeout(()=>frame.remove(),180000);
     } catch(e) {frame.remove();throw e;}
   }
-  TT.matchPaper={ledger,shortcut,button,read,stop};
+  TT.matchPaper={ledger,shortcut,button,read,stop,printCalled};
 })();

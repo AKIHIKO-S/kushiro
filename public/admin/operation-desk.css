@@ -89,3 +89,50 @@
 .od-share a {display:block;overflow-wrap:anywhere;margin:5px 0}
 .od-share p {margin:8px 0;line-height:1.65}
 .od-review {display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:#823600;background:#fff5db;padding:10px;margin-bottom:12px}
+
+/* 呼出可は行全体を着色。待機は理由と琥珀色で区別し、種目名を残す。 */
+.od-event,.od-line:not(.od-wait),.od-desk .od-live .od-running,.od-stage,.cb-call-modal .cb-picker {
+  background:var(--event-bg,#fff);color:var(--od-ink,#152b4c)
+}
+.od-stage {padding:4px 6px}
+.od-desk :is(.od-event,.od-stage,.od-line:not(.od-wait),.od-running) small {color:#293d52}
+.od-desk .od-event .od-amber {color:#633900}
+.od-desk .od-line:not(.od-wait) .od-ok {color:#084832;font-weight:700}
+.od-desk .od-live .od-running:hover,.cb-call-modal .cb-picker:hover {outline:2px solid #152b4c;outline-offset:-2px}
+.cb-call-modal .modal-box {width:min(650px,100%);max-height:94dvh}
+.cb-call-modal .modal-body {min-height:0;overscroll-behavior:contain}
+.cb-call-body .btn,.cb-call-settings summary {min-height:44px}
+.cb-call-settings summary {display:flex;align-items:center;text-decoration:underline;cursor:pointer;font-weight:700}
+.cb-call-search {margin-bottom:6px;font-size:16px}
+.cb-call-modal .cb-picker {min-height:48px;line-height:1.45}
+.cb-call-modal .cb-picker[aria-pressed=true] {box-shadow:inset 0 0 0 1px #152b4c}
+.cb-call-footer {display:grid;gap:6px;width:100%;min-width:0;text-align:left;color:#152b4c}
+.cb-call-footer > div:last-child {display:flex;flex-wrap:wrap;gap:8px}
+.cb-call-footer .btn {min-height:46px;flex:1 1 auto}
+.cb-call-footer .btn:disabled {opacity:.55;cursor:not-allowed}
+.cb-call-choice {font-size:15px;line-height:1.45;font-weight:700;overflow-wrap:anywhere}
+.cb-call-note {font-size:13px;line-height:1.45;color:#3e5069}
+.cb-call-note:empty {display:none}
+@media(max-width:540px) {
+  .cb-call-modal .modal-head,.cb-call-modal .modal-foot,.cb-call-modal .modal-body {padding:10px 12px}
+  .cb-call-modal .modal-title {font-size:17px}
+  .cb-call-footer .btn {font-size:14px;padding-inline:9px}
+  .cb-call-modal .cb-picker .round-badge {max-width:6em;white-space:normal}
+}
+
+.od-duties {font-size:15px;color:#152b4c}
+.od-duty {display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #c9d5e3;padding:9px 0}
+.od-duty span {flex:1 1 112px;overflow-wrap:anywhere;font-weight:700}
+.od-duty small {display:block;font-weight:500;color:#40556c}
+.od-duty button {font:inherit;font-weight:700;min-height:44px;min-width:60px;background:white;color:inherit;border:1px solid #99aac0;padding:6px 10px;cursor:pointer}
+.cb-duty-line {font-size:14px;color:#152b4c;font-weight:700;overflow-wrap:anywhere}
+
+.od-duties .od-head {border-color:#152b4c;color:#152b4c}
+.od-duties h2 {margin:0;font-size:17px;line-height:1.4}
+.od-duties h2:first-child {margin-left:0}
+.od-duties .od-head {justify-content:space-between}
+@media(max-width:520px) {
+  .od-duty {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}
+  .od-duty button,.od-duty > small {grid-column:2;justify-self:start}
+  .od-duty > small {color:#17634e;font-weight:700}
+}

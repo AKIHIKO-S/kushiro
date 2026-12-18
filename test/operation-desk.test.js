@@ -10,17 +10,20 @@ const seed = require("../tools/seed-operation-demo");
 const conflicts = require("../lib/operation-conflicts");
 
 test("独立したデモを一度だけ取り込み、3種目の掛け持ちと台の競合を防ぐ", () => {
-  const id = seed(db);
+  const id = db.seedOperationDemo();
   assert.equal(seed(db), id);
   assert.equal(db.getTournaments().length, 1);
   const st = db.getOperationState(id, true);
   assert.deepEqual([st.player_progress.length, st.total_matches, st.tables.length, st.on_table.length, st.waiting],
-    [64,83,24,18,39]);
+    [100,107,24,18,51]);
   assert.equal(st.player_progress.filter(p => Object.keys(p.events).length === 3).length, 8);
   const pair = st.on_table.find(m => m.player1_partner_id);
   assert.ok(db.getPlayerSurvivalByEvent(pair.player1_partner_id, id)[pair.event].has_active_match);
   const blocked = st.callable.filter(m => m.is_blocked);
-  assert.equal(blocked.length, 22);
+  assert.equal(blocked.length, 26);
+  const choices=db.matchPapers.callOptions(id,st.callable.filter(m=>!m.is_blocked));
+  assert.equal(choices.length,12);
+  assert.ok(choices.every(m=>m.paper_state==="ready" && !m.blocks.length));
   const active = blocked.find(m => m.blocks.some(b => b.type === "playing"));
   assert.ok(db.callMatch(active.id, 3, null, { force: true }).error);
   const [a,b] = st.callable.filter(m => !m.is_blocked);
@@ -32,6 +35,34 @@ test("独立したデモを一度だけ取り込み、3種目の掛け持ちと�
   const pub = db.getOperationState(id);
   assert.equal(pub.on_table.length, 19);
   assert.ok(!pub.player_progress && pub.on_table.every(m => !m.op_token));
+});
+
+test("呼出と発券を一緒に行い、印刷済み・二重呼出・別端末による台の使用では発券しない", () => {
+  const id = db.seedOperationDemo();
+  const state = db.getOperationState(id,true);
+  const [a,b,c] = db.matchPapers.callOptions(id,state.callable.filter(m=>!m.is_blocked));
+  const [x,y] = state.tables.filter(t=>!t.match).map(t=>t.table_no);
+  const call=(m,no)=>db.callMatch(m.id,no,null,{print_paper:true,auto_assign_referee:false});
+  const first=call(a,x);
+  assert.match(first.paper_ticket,/^[\w-]{16}$/);
+  const scanned=db.matchPapers.scan(first.paper_ticket);
+  assert.deepEqual([scanned.id,scanned.court,scanned.status],[a.id,x,"on_table"]);
+  assert.ok(call(a,y).error);
+  assert.ok(call(b,x).error);
+  assert.equal(db.getMatch(b.id).status,"pending");
+  const prior=db.matchPapers.issue(b.id,{tid:id,token:b.op_token});
+  assert.ok(prior.ticket);
+  assert.match(call(b,y).error,/発行済み/);
+  assert.equal(db.getMatch(b.id).status,"pending");
+  assert.equal(db.matchPapers.scan(prior.ticket).id,b.id);
+  const second=call(c,y);
+  assert.ok(second.paper_ticket);
+  assert.notEqual(first.paper_ticket,second.paper_ticket);
+  assert.equal(db.matchPapers.scan(second.paper_ticket).id,c.id);
+  assert.equal(db.seedOperationDemo(),id);
+  assert.equal(db.getMatch(c.id).table_no,y);
+  db.uncallMatch(c.id);
+  assert.ok(db.matchPapers.scan(second.paper_ticket).error);
 });
 
 test("相方が別所属や同じ優先度の別種目でも重ねて呼べない。同姓の別IDは呼べる", () => {
@@ -99,4 +130,24 @@ test("観戦と運営で種目の区分を合わせ、台の幅に応じて単�
     const e = TT.courtBoard.eventInfo(name);
     assert.deepEqual([e.tone, e.label, e.code], [tone, label, code], name);
   }
+});
+
+test("ダブルス相方の審判待機と担当中は強制呼出でも停止し、終了時に解除する",()=>{
+  const entrants=new Map([["d",{name:"試演甲",player_id:"a",partner_name:"試演乙",partner_player_id:"b"}]]);
+  const first={id:"a1",event:"混合複",status:"completed",table_no:2,referee_turn:1,next_referee:1,
+    player1_entrant_id:"d",player1_id:"a",loser_id:"a",loser_name:"試演甲 / 試演乙"};
+  const next={id:"a2",event:"女子単",status:"pending",player1_id:"b",player1_name:"試演乙"};
+  const sameName={...next,id:"a3",player1_id:"z"};
+  const pair={id:"a4",event:"女子複",status:"pending",player1_entrant_id:"d"};
+  const referee={id:"a5",event:"男子単",status:"on_table",table_no:2,referee_id:"a",referee_name:"試演甲",referee_partner_id:"b",referee_partner_name:"試演乙"};
+  const index=games=>conflicts([first,next,sameName,pair,...games],entrants,()=>1,()=>[],true,true);
+  assert.equal(index([]).nextRefs.get(2).candidates[1].id,"b");
+  for (const x of [index([]),index([referee])]) {
+    assert.equal(x.blocks(next,false)[0].type,"referee");
+    assert.deepEqual(x.blocks(pair,false).map(b=>b.slot),["player1","player1_partner"]);
+    assert.equal(x.blocks(sameName,false).length,0);
+    assert.ok(x.refereeError(pair,{id:"b",name:"試演乙"}));
+  }
+  const finished=index([{...referee,referee_turn:2,status:"completed"}]);
+  assert.equal(finished.blocks(next,false).length,0);
 });

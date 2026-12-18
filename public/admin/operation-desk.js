@@ -3,6 +3,7 @@
   "use strict";
   const { h } = TT;
   const { eventText } = TT.courtBoard;
+  const tone = event => TT.courtBoard.eventInfo(event).tone;
   const el = (cls, ...children) => h("div", { className: "od-" + cls }, children);
   const btn = (text, run, attrs = {}) => h("button", { type: "button", onClick: run, ...attrs }, text);
   const short = text => text.replace(/シングルス/g, "単").replace(/ダブルス/g, "複");
@@ -31,12 +32,34 @@
       const active = s.on_table.filter(m => m.event === event);
       const stage = active.sort((a,b) => b.bracket_round - a.bracket_round)[0]?.round;
       const held = matches.filter(m => m.event === event && m.is_blocked).length;
-      stats.append(el("event", eventText(event, short(event)), h("small", {}, stage || (x.total === x.completed ? "終了" : "未開始")),
+      stats.append(el("event "+tone(event), eventText(event, short(event)), h("small", {}, stage || (x.total === x.completed ? "終了" : "未開始")),
         h("span", {}, active.length + "台", held ? h("strong", { className: "od-amber" }, " 待" + held) : null)));
     }
+    const standby = s.referee_standby || [];
+    const dutyRow = d => el("duty", h("b",{},d.table+"番台"),
+      h("span",{},d.candidates.map(p=>p.name).join("・"),
+        h("small",{},d.candidates.length===2 ? "2人とも次戦終了まで呼出不可" : "次戦終了まで呼出不可")),
+      btn("待機を解除",async e=>{
+        const modal=e.currentTarget.closest(".modal-bg");
+        if (await handlers.standby(d)) modal?.remove();
+      }));
+    const waiting = standby.length && handlers.standby ? el("duties",
+      el("head",h("h2",{},"審判待機"),standby.length+"台"),standby.map(dutyRow)) : null;
     map.append(stats, board.querySelector(".cb-detail"));
+    if (waiting) map.append(waiting);
+    function manage() {
+      const lines=[...s.on_table].sort((a,b)=>a.table_no-b.table_no);
+      const freeRefs=lines.filter(m=>!m.referee_name && m.referee_required!==0);
+      const body=el("duties",standby.length ? el("head",h("h2",{},"次の試合を待機中"),standby.length+"台") : null,
+        standby.map(dutyRow),
+        el("head",h("h2",{},"試合中の審判"),"未指定 "+freeRefs.length+"台"),
+        lines.map(m=>el("duty",h("b",{},m.table_no+"番台"),
+          h("span",{},m.referee_name || (m.referee_required===0?"不要":"未指定"),h("small",{},m.event+"　"+m.round)),
+          m.referee_source_id ? h("small",{},"終了まで担当") : btn(m.referee_name?"交代":"指定",()=>{modal.remove();handlers.referee(m);}))));
+      const modal=TT.openModal("審判管理",body,null,{trapFocus:true});
+    }
     const panel = el("content"), switcher = el("tabs");
-    const controls = el("controls", TT.matchPaper?.shortcut(id), btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
+    const controls = el("controls", TT.matchPaper?.shortcut(id), handlers.referee ? btn("審判管理",manage) : null, btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
     board.classList.add("od-desk");
     board.replaceChildren(el("top", el("name", h("strong", {}, name),
       h("small", { className: "od-link", role: "status" }, handlers.connection())), controls, switcher), panel);
@@ -56,12 +79,13 @@
       if (!m?.is_blocked || ui.reason !== m.id) return null;
       const overridable = m.blocks.every(b => b.type === "priority");
       return el("reasons", m.blocks.map(b => el("item", b.player_name + "　" + b.label,
-        live.has(b.locked_by_match) ? btn("台を確認", () => handlers.open(live.get(b.locked_by_match))) : null)),
+        live.has(b.locked_by_match) ? btn("台を確認", () => handlers.open(live.get(b.locked_by_match))) :
+          handlers.referee && b.type==="referee" ? btn("審判管理",manage) : null)),
         overridable ? btn("優先順を変更して呼ぶ", () => handlers.call(m,ui.table)) : "試合・審判の終了後に呼び出せます。");
     }
     function callRow(m) {
       const b = m.blocks?.[0];
-      return el("line" + (b ? " od-wait" : ""), el("match",
+      return el("line " + tone(m.event) + (b ? " od-wait" : ""), el("match",
         h("small", {}, eventText(m.event), "　", m.round), h("strong", {}, pair(m)),
         ui.tab === 1 ? h("small", {}, [m.player1_team,m.player2_team].filter(Boolean).join("　／　")) : null),
         b ? el("amber", h("b", {}, b.player_name + (m.blocks.length > 1 ? " ほか" : "")), h("small", {}, short(b.label)))
@@ -72,7 +96,7 @@
       for (const [ev,item] of row.events) {
         const idx = category(ev);
         const stage = (item.table && item.status === "on_table" ? item.table + "番台・" : "") + state[item.status];
-        groups[idx].push(el("stage", eventText(ev,short(ev)), " ", item.round,
+        groups[idx].push(el("stage "+tone(ev), eventText(ev,short(ev)), " ", item.round,
           h("small", { className: item.status === "on_table" ? "od-ok" : "" }, stage)));
       }
       const m = row.next, b = m?.blocks?.[0];
@@ -80,9 +104,9 @@
       return el("person", el("who", h("strong", {}, row.p.name), h("small", {}, row.p.team || "所属未登録"),
           !row.p.linked ? h("small", { className:"od-amber" }, "ID未照合") : null),
         groups.slice(0,3).map(g => el("cell", g.length ? g : "—")),
-        el("now", groups[3], b ? el("amber", eventText(m.event,short(m.event)), " 待ち", h("small", {}, b.player_name + " " + short(b.label)))
+        el("now", groups[3], row.p.referee ? el("amber",row.p.referee.table+"番台　"+(row.p.referee.waiting?"審判待機":"審判中")) : b ? el("amber", eventText(m.event,short(m.event)), " 待ち", h("small", {}, b.player_name + " " + short(b.label)))
           : current ? current.table_no + "番台 試合中" : m ? [eventText(m.event,short(m.event)), " 呼出可"] : null),
-        m ? button(m) : current ? btn("台を確認", () => handlers.open(current)) : null, reasons(m));
+        row.p.referee && handlers.referee ? btn("審判管理",manage) : m ? button(m) : current ? btn("台を確認", () => handlers.open(current)) : null, reasons(m));
     }
     let refreshRows;
     function queue() {
@@ -99,14 +123,14 @@
       const target = el("rows"), count = h("span", { "aria-live":"polite" });
       const input = h("input", { type:"search", value:ui.q[t], placeholder:"選手名・所属・種目", "aria-label":"選手名・所属・種目を検索",
         "data-od":"query", onInput: () => { ui.q[t] = input.value; ui.limit[t] = 36; target.scrollTop = 0; refreshRows(); } });
-      const filters = choices(tracking ? ["全員","掛け持ち","呼出待ち"] : ["全件","呼出可","待ち"], ui.filter[t], i => {
+      const filters = choices(tracking ? ["全員","掛け持ち","呼出待ち","審判"] : ["全件","呼出可","待ち"], ui.filter[t], i => {
         ui.filter[t] = i; ui.limit[t] = 36; draw("f"+i);
       }, "f");
       refreshRows = () => {
         const active = document.activeElement?.dataset.od;
         const q = norm(ui.q[t]), filter = ui.filter[t];
         const filtered = rows.filter(x => x.text.includes(q) && (!filter || (tracking ?
-          filter === 1 ? x.events.length > 1 : x.next?.is_blocked : x.m.is_blocked === (filter === 2))));
+          filter === 1 ? x.events.length > 1 : filter === 3 ? !!x.p.referee : x.next?.is_blocked : x.m.is_blocked === (filter === 2))));
         count.textContent = filtered.length + (tracking ? "人" : "試合");
         const children = filtered.slice(0, ui.limit[t]).map(x => tracking ? playerRow(x) : callRow(x.m));
         if (!children.length) children.push(el("empty", rows.length ? "条件に合う項目がありません" : tracking ? "出場枠はまだありません" : "呼出前の対戦はありません"));
@@ -126,8 +150,8 @@
       return el("b", el("sequence", el("head", h("h2", {}, "呼出先"), capacity()),
         el("free", shortcuts.length ? shortcuts : "空き台なし"), queue()),
         el("live", el("head", h("h2", {}, "試合中"), "呼出から長い順"),
-          playing.map(m => btn([h("b",{},m.table_no+"台"), el("match",h("small",{},eventText(m.event),"　",m.round),pair(m)), TT.courtBoard.elapsed(m,"")],
-            () => handlers.open(m), {className:"od-running"}))));
+          playing.map(m => btn([h("b",{},m.table_no+"台"), el("match",h("small",{},eventText(m.event),"　",m.round),pair(m), h("small",{},"審判　"+(m.referee_name || (m.referee_required===0?"不要":"未指定")))), TT.courtBoard.elapsed(m,"")],
+            () => handlers.open(m), {className:"od-running "+tone(m.event)}))));
     }
     function draw(focus) {
       switcher.replaceChildren(choices(["A 台配置","B 呼出順","C 選手別",...(TT.matchPaper ? ["D 原本照合"] : [])],ui.tab, i => {

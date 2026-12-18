@@ -1675,7 +1675,7 @@ app.get("/api/public/tournaments/:id", requirePublicTournament, (req, res) => {
 // 軽量化が主目的(数百試合で生320KB級→約▲59%)。表示に要る referee_name(「審判: X」を viewer が表示)・
 // note・整形済 sets・tie_results・相方/bracket_number は残す(viewer未使用列のみ除去=描画を壊さない)。
 const PUBLIC_MATCH_OMIT = new Set([
-  "referee_id", "pending_result", "op_token",
+  "referee_id", "referee_partner_id", "referee_partner_name", "referee_source_id", "referee_turn", "next_referee", "pending_result", "op_token",
   "winner_rating_delta", "loser_rating_delta",
   // next_match_id/next_slot は公開する(#10 観戦のSVG罫線化)。マッチUUID間の参照のみで
   // PIIなし。観戦画面が運営・印刷と同じ共有レイアウト(bracket-layout)で実配線
@@ -1691,7 +1691,7 @@ function publicMatch(m) { const o = {}; for (const k in m) if (!PUBLIC_MATCH_OMI
 // 観戦者に表示する意図的機能(コート盤面 tables[].match も表示)。これを落とすと盤面と進行中リストで
 // バッジが不一致になるため、/live では残し、真に内部の列(Elo差分/承認待ち/次戦リンク/原文sets_json等)のみ落とす。
 const LIVE_MATCH_OMIT = new Set([
-  "referee_id", "pending_result",
+  "referee_id", "referee_partner_id", "referee_partner_name", "referee_source_id", "referee_turn", "next_referee", "pending_result",
   "winner_rating_delta", "loser_rating_delta",
   "next_match_id", "next_slot",
   "sets_json", "tournament_id", "created_at", "updated_at",
@@ -5316,6 +5316,13 @@ app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
   // 審判の報告→承認待ちが本部に即座に届くように。公開 /live はキャッシュ維持で負荷を抑える。
   const state = db.getOperationState(req.params.id, true);
   if (!state) return res.status(404).json({ error: "大会が見つかりません" });
+  if (req.query.view === "call") {
+    const candidates = req.query.ready === "1" ? state.callable.filter(m=>!m.is_blocked) : state.callable;
+    const callable = db.matchPapers.callOptions(id, candidates);
+    return res.json({ id, status:state.tournament.status, callable, excluded:state.callable.length-callable.length,
+      tables:state.tables.map(({table_no,display_row,display_col,match})=>({table_no,display_row,display_col,match:!!match})),
+      referee_queue:state.referee_queue, referee_standby:state.referee_standby });
+  }
   // この経路も認証必須ではないため、未認証時は埋め込み大会の秘密フィールドを除去 (#1/#14)。
   if (!isAdminAuthed(req)) state.tournament = sanitizeTournamentPublic(state.tournament);
   res.json(state);
@@ -5678,6 +5685,8 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
     req.body?.referee_id || null,
     {
       force: !!req.body?.force,
+      print_paper: req.body?.print_paper === true,
+      expected_duty: req.body?.expected_duty,
       referee_name: req.body?.referee_name || "",
       auto_assign_referee: req.body?.auto_assign_referee !== false,
       extra_tables: Array.isArray(req.body?.extra_tables)
@@ -5752,22 +5761,24 @@ app.post("/api/push/unsubscribe", requireSession(["player"]), (req, res) => {
   res.json(db.deletePushSubscriptionForPlayer(req.auth.principal_id, ep));
 });
 
-app.post("/api/matches/:id/referee", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/referee", requireAdmin, replayMatchWrite, (req, res) => {
+  if (req.body?.standby_member!==undefined) {
+    const r=db.updateStandby(req.params.id,req.body.standby_member,req.body.expected_duty);
+    return res.status(r.error ? 409 : 200).json(r);
+  }
   // 任意の選手を審判に指定可能 (敗者プール外、DB外名も可)
   const r = db.assignAnyReferee(
     req.params.id,
     req.body?.referee_id || null,
-    {
-      force: !!req.body?.force,
-      referee_name: req.body?.referee_name || "",
-    }
+    { referee_name: req.body?.referee_name || "" }
   );
   if (r?.error) return res.status(400).json(r);
   res.json(r);
 });
 
 app.put("/api/matches/:id/referee-required", requireAdmin, (req, res) => {
-  res.json(db.setRefereeRequired(req.params.id, !!req.body?.required));
+  const r=db.setRefereeRequired(req.params.id, !!req.body?.required);
+  res.status(r?.error ? 400 : 200).json(r);
 });
 
 // 再コール回数 設定 (admin)
@@ -5816,18 +5827,23 @@ app.post("/api/tournaments/:id/papers/:action", requireAdmin, async (req,res) =>
   if (action==="approve") return paperResponse(res,db.matchPapers.approve(id,body));
   if (action==="printer" || (action==="issue" && typeof body.id==="string")) {
     const r=action==="printer" ? db.matchPapers.claim(id,body) : db.matchPapers.issue(body.id,{...body,tid:id});
-    if (r.ticket) {
-      // フラグメントはリクエスト・アクセスログに送信されない。用紙には権限や個人情報を埋め込まない。
-      try {
-        r.qr=await QRCode.toDataURL(appOriginOf(req)+"/admin/#paper="+r.ticket,{margin:4,scale:8,errorCorrectionLevel:"M"});
-      } catch (_) { return paperResponse(res,{error:"QRコードを作成できません。対戦票を再発行してください"}); }
-    }
-    return paperResponse(res,r);
+    return withPaperQR(req,res,r);
   }
   res.status(400).json({error:"操作を指定してください"});
 });
+async function withPaperQR(req,res,r) {
+  if (r.ticket) {
+    // フラグメントはリクエスト・アクセスログに送信されない。用紙には権限や個人情報を埋め込まない。
+    try {
+      r.qr=await QRCode.toDataURL(appOriginOf(req)+"/admin/#paper="+r.ticket,{margin:4,scale:8,errorCorrectionLevel:"M"});
+    } catch (_) { return paperResponse(res,{error:"QRコードを作成できません。対戦票を再発行してください"}); }
+  }
+  return paperResponse(res,r);
+}
 app.post("/api/match-paper/scan", requireAdmin, (req,res) => {
-  paperResponse(res,db.matchPapers.scan(req.body?.code));
+  const r=db.matchPapers.scan(req.body?.code);
+  if (req.body?.print === true) return withPaperQR(req,res,r);
+  paperResponse(res,r);
 });
 
 app.post("/api/matches/:id/finish", requireAdmin, replayMatchWrite, (req, res) => {

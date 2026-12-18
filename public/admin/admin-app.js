@@ -8473,6 +8473,11 @@ const O = {
  const main = document.getElementById("opMain");
  main.replaceChildren(O._opEmpty("大会を読み込んでいます…"));
  const sel = document.getElementById("opTournamentSel");
+ if (!A.spectatorOnly && !A.entryOnly && !document.getElementById("opDemoLink")) {
+   sel.parentNode.append(h("a",{id:"opDemoLink",className:"btn btn-sm btn-ghost",
+     href:"https://ktta-platform-trial.sakusaku-pate.workers.dev/admin/#operations",target:"_blank",rel:"noopener noreferrer",
+     title:"別環境の架空大会を開きます。デモ用のログインが必要です。"},"運営デモ（100人）"));
+ }
  sel.replaceChildren(h("option", { value: "" }, "大会を読み込んでいます…"));
  TT.mountTournamentSelect(sel, { accent: "#0e8fa3", accentBg: "#e6f6f8" });
  try {
@@ -9778,10 +9783,13 @@ const O = {
        ? h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openAssignedActions(m) }, "台から戻す")
        : [
          h("button", { className: "btn btn-sm", onClick: () => enter(m) }, m.pending ? "審判報告を確認" : "結果入力"),
+         m.referee_source_id ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openChangeReferee(m) }, m.referee_name ? "審判を交代" : "審判を指定"),
          m.pending ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openMatchActions(m) }, "コートの操作"),
        ],
    });
    const desk = TT.operationDesk.build(O.state, base, {
+     referee: A.entryOnly ? null : m => O.openChangeReferee(m),
+     standby: A.entryOnly ? null : d => O.updateStandby(d),
      call: (match, table) => O.openCallFlow({ match, table }),
      open: m => A.entryOnly ? O.openAssignedActions(m) : enter(m),
      connect: () => O.shareVenue(),
@@ -9930,17 +9938,31 @@ const O = {
  O.reload();
  },
 
+ async updateStandby(duty) {
+ const names=duty.candidates.map(p=>p.name).join("・");
+ if (!confirm(duty.table+"番台を閉じて、"+names+" の審判待機を解除しますか？\n解除後は別の試合に呼び出せます。")) return;
+ try {
+   const r=await api.post("/api/matches/"+duty.source+"/referee",{standby_member:0,expected_duty:duty.key});
+   if (r.error) toast(r.error,"err");
+   else toast("審判の待機を解除しました","ok");
+   O.reload();
+   return true;
+ } catch (_) { toast("接続を確認し、最新の審判を確認してください","err"); }
+ },
+
  // ── 進行中試合の審判変更/割当 ──
  async openChangeReferee(m) {
- const allPlayers = await api.get("/api/players?sort=furigana");
- let selectedId = m.referee_id || "";
+ if (m.referee_source_id) return toast("敗者審判はこの試合の終了まで担当します","warn");
+ let playerRequest;
+ let selectedId = "";
 
  // 即時割当 (ワンタップ)
- const assignNow = async (pid, force) => {
-   const r = await api.post(`/api/matches/${m.id}/referee`, { referee_id: pid, force: !!force });
+ const assignNow = async pid => {
+   const r = await api.post(`/api/matches/${m.id}/referee`, { referee_id:pid,if_match:m.op_token })
+     .catch(()=>({error:"審判を確認できません。通信状況を確認してください。"}));
    if (r.error) return toast(r.error, "err");
    toast("審判を割当てました", "ok");
-   document.querySelector(".modal-bg")?.remove();
+   modal.remove();
    O.reload();
  };
 
@@ -9960,8 +9982,8 @@ const O = {
        style: { background: r.event === m.event ? "#15803d" : "var(--ink-700)",
          color: "#fff", padding: "6px 12px", fontSize: "12px" },
        title: r.event + " の敗者" + (r.event === m.event ? " (同種目・おすすめ)" : ""),
-       onClick: () => assignNow(r.loser_id, false) },
-       O._surname(r.loser_name) + (r.loser_team ? " (" + r.loser_team + ")" : "")));
+       onClick: () => assignNow(r.loser_id) },
+       r.loser_name + (r.loser_team ? " (" + r.loser_team + ")" : "")));
    });
  }
 
@@ -9969,10 +9991,14 @@ const O = {
  const input = h("input", { className: "input", placeholder: "選手名・ふりがなで検索…", autocomplete: "off" });
  const list = h("div", { className: "autoc-list hidden",
  style: { position: "relative", maxHeight: "200px", overflowY: "auto" } });
- input.addEventListener("input", () => {
+ input.addEventListener("input", async () => {
+ selectedId="";
  const q = input.value.trim().toLowerCase();
  list.innerHTML = "";
  if (!q) { list.classList.add("hidden"); return; }
+ if (!playerRequest) playerRequest=api.get("/api/players?sort=furigana").catch(()=>{playerRequest=null;return [];});
+ const allPlayers=await playerRequest;
+ if (!Array.isArray(allPlayers) || input.value.trim().toLowerCase()!==q) return;
  allPlayers.filter(p =>
  p.name.toLowerCase().includes(q) || (p.furigana || "").includes(q)
  ).slice(0, 10).forEach(p => {
@@ -10006,24 +10032,15 @@ const O = {
  h("label", { className: "field-label" }, "または 任意の選手を検索して割当"),
  h("div", { style: { position: "relative" } }, input, list),
  ),
- h("label", { className: "flex gap-2 mt-2", style: { alignItems: "center" } },
- h("input", { type: "checkbox", id: "refForce" }),
- h("span", { className: "text-sm" }, "担当中でも構わず割当てる"),
- ),
+ h("div", {className:"text-sub text-sm"}, "試合中・審判中の選手は指定できません。交代すると、前の審判を呼び出せます。"),
  );
  const foot = h("div", { className: "flex gap-2" },
- h("button", { className: "btn btn-ghost", onClick: async () => {
- await api.post(`/api/matches/${m.id}/referee`, { referee_id: null });
- toast("審判を解除", "ok");
- document.querySelector(".modal-bg")?.remove();
- O.reload();
- } }, "解除"),
  h("button", { className: "btn", onClick: async () => {
  if (!selectedId) return toast("審判候補から選ぶか、検索で選手を選んでください", "err");
- await assignNow(selectedId, document.getElementById("refForce").checked);
+ await assignNow(selectedId);
  } }, "検索した選手で割当"),
  );
- openModal("審判の割当 / 変更", body, foot);
+ const modal=openModal(m.table_no+"番台　審判の割当・交代",body,foot,{trapFocus:true});
  },
 
  // 姓のみ抽出
@@ -10083,19 +10100,6 @@ const O = {
    const names = r.getAttribute("data-names") || "";
    r.style.display = (!q || names.indexOf(q) >= 0) ? "" : "none";
  });
- },
- // 担当中の審判を解任(#1): 拘束元の試合の審判を未指定に戻し、その選手を別試合に呼べるようにする。
- // どの試合(コート)の審判を外すかを明示し、進行中(コートに入っている)試合の審判を盲目的に外さないよう警告する。
- async releaseReferee(matchId, playerName, lockLabel) {
- const onCourt = lockLabel && /コート/.test(lockLabel);
- const warn = onCourt ? ("\nこの審判は今" + lockLabel.replace(/\s*\(審判担当中\)\s*/, "") + " を担当中です。外すとその試合は審判未指定に戻ります。") : "";
- if (!confirm((playerName || "この選手") + " の審判担当を解任します。" + warn + "\n（この選手は別の試合に呼べるようになります）\nよろしいですか？")) return;
- let r;
- try { r = await api.post(`/api/matches/${matchId}/referee`, { referee_id: null }); }
- catch (e) { return toast("通信できません（オフライン）", "err"); }
- if (r && r.error) return toast(r.error, "err");
- toast("審判を解放しました", "ok");
- O.reload();
  },
  // ── 申込集計モード専用: 台の割り当てだけの画面 ──
  // コート配置の表示 + 「コールOKの対戦を台へ呼ぶ」「台から戻す」だけ。結果入力・審判・組合せ・公開などは出さない。
@@ -10177,13 +10181,7 @@ const O = {
  h("div", { className: "lock-line" },
  h("span", { className: "lock-tag" }, "呼出制限"),
  h("span", { className: "lock-text" }, `${b.player_name}: ${b.label}`),
- // 審判担当中で拘束されている場合は、その審判を解任して呼べるようにする(#1 審判解放)
- (b.type === "referee" && b.locked_by_match && !A.entryOnly) ? h("button", {
-   className: "btn btn-sm btn-ghost",
-   style: { padding: "2px 8px", fontSize: "11px", marginLeft: "6px", color: "#b45309", borderColor: "#fcd34d" },
-   title: "この選手の審判担当を解任し、別の試合に呼べるようにします",
-   onClick: (e) => { e.stopPropagation(); O.releaseReferee(b.locked_by_match, b.player_name, b.label || b.locked_by_label); },
- }, "審判を解放") : null)),
+ b.type==="referee" && !A.entryOnly ? h("small",{}, "審判管理で確認") : null)),
  ),
  A.entryOnly ? null : h("div", { className: "flex gap-1", style: { alignItems: "center" } },
  m.referee_name
@@ -10199,7 +10197,7 @@ const O = {
  h("button", { className: "btn btn-sm" + (blocked ? " btn-danger" : (isNext ? " btn-ok" : "")),
  style: isNext ? { fontWeight: "700" } : {},
  onClick: () => O.openCallFlow({ match: m }) },
- blocked ? "強制呼出" : "呼ぶ"),
+ blocked ? (m.blocks.some(b=>b.type!=="priority") ? "待つ理由" : "優先順を変更") : "呼ぶ"),
  ),
  );
  return row;
@@ -10208,8 +10206,8 @@ const O = {
  async toggleRefereeRule() {
  const cur = O.state.tournament.enforce_referee_rule !== 0;
  if (!confirm(cur
- ? "敗者審判ルールをOFFにします（呼出制限なしで自由に呼出可能）。よろしいですか？"
- : "敗者審判ルールをONにします（審判担当中の選手は呼べなくなります）。よろしいですか？"))
+ ? "次の試合結果から敗者の自動割当と種目の優先順を解除します。現在の審判・待機中・試合中の選手は引き続き呼べません。よろしいですか？"
+ : "次の試合結果から敗者を同じ台の審判にします。ダブルスは2人とも次戦の終了まで呼べません。よろしいですか？"))
  return;
  await api.put(`/api/tournaments/${O.tournamentId}/op-settings`, {
  enforce_referee_rule: !cur
@@ -10220,7 +10218,8 @@ const O = {
 
  async toggleRefereeRequired(m) {
  const newVal = m.referee_required === 0 ? true : false;
- await api.put(`/api/matches/${m.id}/referee-required`, { required: newVal });
+ const r=await api.put(`/api/matches/${m.id}/referee-required`, { required: newVal });
+ if (r?.error) return toast(r.error,"err");
  toast(newVal ? "審判必要に変更" : "審判不要に変更", "ok");
  O.reload();
  },
@@ -10229,17 +10228,37 @@ const O = {
  // opts.table=事前選択するコート(空コートクリック時) / opts.match=事前選択する対戦(呼べる対戦リストから)
  async openCallFlow(opts) {
  opts = opts || {};
- const callable = (O.state && O.state.callable) || [];
- if (!callable.length) return toast("現在、呼べる対戦がありません", "err");
-
- let selMatch = opts.match ? (callable.find(x => x.id === opts.match.id) || opts.match) : null;
+ const tid = O.tournamentId, fromCourt = !!opts.table && !opts.match;
+ const request = O._callRequest = {};
+ let data;
+ if (navigator.onLine) {
+   try {
+     data = await api.get("/api/tournaments/"+encodeURIComponent(tid)+"/operations?view=call"+(fromCourt?"&ready=1":""));
+   } catch (_) { /* 通信できないときだけ取得済みの進行表を使う */ }
+ }
+ if (O._callRequest!==request || O.tournamentId!==tid || !O.state) return;
+ if (data && (data.error || data.id!==tid || data.status!=="ongoing"))
+   return toast(data.error || "進行中の大会を選択してください", "err");
+ const snapshot = data || O.state;
+ const pending = api.pendingTags();
+ const callable = snapshot.callable.filter(m => (!fromCourt || (!m.is_blocked && !m.blocks?.length)) && !pending[m.id]);
+ const excluded = (data?.excluded || 0) + snapshot.callable.length - callable.length;
+ const stale = message => { toast(message,"warn"); O.reload(); };
+ if (opts.table && !snapshot.tables.some(t=>t.table_no===opts.table && !t.match))
+   return stale("この台はすでに使用中です。空き台を選んでください。");
+ if (!callable.length) return stale(excluded ? "今は呼べる対戦がありません。呼出順で待つ理由を確認してください。" : "現在、呼べる対戦がありません");
+ let selMatch = opts.match ? callable.find(x => x.id === opts.match.id) : null;
+ if (opts.match && (!selMatch || opts.match.op_token && opts.match.op_token!==selMatch.op_token))
+   return stale("この対戦は更新されました。最新の進行表から選んでください。");
  let selectedTable = opts.table || 0;
  let extraTables = [];
  let selectedRefereeId = "";
  let manualRefName = "";
  let refSource = A.entryOnly ? "none" : "auto"; // auto | pool | any | manual | none(申込集計モードは審判を扱わない)
 
- const busyTables = new Set(O.state.tables.filter(t => t.match).map(t => t.table_no));
+ const busyTables = new Set(snapshot.tables.filter(t => t.match).map(t => t.table_no));
+ const dutyForTable = () => snapshot.referee_standby?.find(d=>d.table===selectedTable);
+ const dutyLine=h("div",{className:"cb-duty-line",role:"status"});
  const cols = O.state.tournament.court_cols || 11;
  let playerRequest;
 
@@ -10248,6 +10267,22 @@ const O = {
  const evChipsWrap = h("div", { style: { display: "flex", gap: "5px", flexWrap: "wrap", margin: "0 0 6px" } });
  const matchListWrap = h("div", { style: { maxHeight: "240px", overflowY: "auto",
    border: "1px solid var(--border)", borderRadius: "8px", padding: "6px", background: "#f8fafc" } });
+ const search = h("input", { type:"search", className:"input cb-call-search", "aria-label":"呼べる対戦を検索",
+   placeholder:"氏名・所属・原本番号で検索", autocomplete:"off" });
+ const norm = value => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s/g,"");
+ const visible = m => {
+   const term=norm(search.value);
+   return (evFilter==="all" || (m.event||"その他")===evFilter) &&
+     (!term || [m.player1_name,m.player2_name,m.player1_team,m.player2_team,m.event,
+        m.player1_bracket_number || m.entrant1_bracket_number,m.player2_bracket_number || m.entrant2_bracket_number]
+       .some(value=>norm(value).includes(term)));
+ };
+ const filter = () => {
+   if (selMatch && !visible(selMatch)) { selMatch=null; extraTables=[]; refreshChips(); }
+   onMatchChange();
+   matchListWrap.scrollTop=0;
+ };
+ search.addEventListener("input",filter);
  const renderEvChips = () => {
    evChipsWrap.replaceChildren();
    const cnt = {};
@@ -10257,7 +10292,7 @@ const O = {
    const chip = (key, label, n) => h("button", {
      className: "btn btn-sm" + (evFilter === key ? "" : " btn-ghost"),
      style: { fontSize: "12px", padding: "3px 10px" },
-     onClick: () => { evFilter = key; renderEvChips(); renderMatchList(); } },
+     onClick: () => { evFilter = key; renderEvChips(); filter(); } },
      evFilter === key || key === "all" ? label : TT.courtBoard.eventText(label), n != null ? " (" + n + ")" : "");
    evChipsWrap.appendChild(chip("all", "すべて", callable.length));
    evs.forEach(ev => evChipsWrap.appendChild(chip(ev, ev, cnt[ev])));
@@ -10265,7 +10300,7 @@ const O = {
  const renderMatchList = () => {
    matchListWrap.innerHTML = "";
    const byEv = {};
-   callable.filter(m => evFilter === "all" || (m.event || "その他") === evFilter)
+   callable.filter(visible)
      .forEach(m => { (byEv[m.event || "その他"] = byEv[m.event || "その他"] || []).push(m); });
    if (!Object.keys(byEv).length) {
      matchListWrap.appendChild(h("div", { className: "text-sub", style: { padding: "10px" } }, "この種目に呼べる対戦はありません"));
@@ -10281,12 +10316,12 @@ const O = {
        const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
        const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
        matchListWrap.appendChild(h("button", {
-         type: "button", className: "cb-picker", "aria-pressed": String(!!isSel),
+         type: "button", className: "cb-picker "+TT.courtBoard.eventInfo(m.event).tone, "aria-pressed": String(!!isSel),
          style: { display: "flex", alignItems: "center", gap: "8px", padding: "7px 9px",
            marginBottom: "4px", borderRadius: "7px", cursor: "pointer",
-           background: isSel ? "var(--accent-bg)" : "#fff",
-           border: "2px solid " + (isSel ? "var(--accent)" : (blocked ? "#fecaca" : "var(--border)")) },
+           border: "2px solid " + (isSel ? "var(--st-navy)" : (blocked ? "#ba632a" : "var(--event-edge,var(--border))")) },
          onClick: () => {
+           if (selMatch?.id!==m.id) { extraTables=[]; refreshChips(); }
            selMatch = m;
            onMatchChange();
            matchListWrap.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
@@ -10316,7 +10351,7 @@ const O = {
      chip.setAttribute("aria-pressed", String(chip.matches(".selected, .extra")));
    });
  };
- O.state.tables.forEach(t => {
+ snapshot.tables.forEach(t => {
    const busy = busyTables.has(t.table_no);
    const chip = h("button", { type: "button", disabled: busy, className: "table-chip" + (busy ? " busy" : ""),
    "aria-label": "コート" + t.table_no + (busy ? " 使用中" : ""),
@@ -10342,7 +10377,7 @@ const O = {
  // ===== ③ 審判 =====
  const refPool = h("select", { className: "input" },
    h("option", { value: "" }, "（審判候補から選択）"));
- O.state.referee_queue.forEach(r => { if (r.loser_id) {
+ snapshot.referee_queue.forEach(r => { if (r.loser_id) {
    refPool.appendChild(h("option", { value: r.loser_id },
      `${r.loser_name} ${r.loser_team ? "(" + r.loser_team + ")" : ""}`)); } });
  refPool.addEventListener("change", e => { selectedRefereeId = e.target.value; });
@@ -10351,6 +10386,7 @@ const O = {
  const refAnyList = h("div", { className: "autoc-list hidden",
    style: { position: "relative", maxHeight: "180px", overflowY: "auto" } });
  refAny.addEventListener("input", async () => {
+   selectedRefereeId="";
    const q = refAny.value.trim().toLowerCase();
    refAnyList.innerHTML = "";
    if (!q) { refAnyList.classList.add("hidden"); return; }
@@ -10371,7 +10407,7 @@ const O = {
  const refreshRefUI = () => {
    const mkTab = (key, label) => h("button", {
      className: "btn btn-sm" + (refSource === key ? "" : " btn-ghost"),
-     onClick: () => { refSource = key; selectedRefereeId = ""; manualRefName = ""; refreshRefUI(); } }, label);
+     onClick: () => { refSource = key; selectedRefereeId = ""; manualRefName = ""; refPool.value=""; refAny.value=""; refAnyList.replaceChildren(); refreshRefUI(); updateFoot(); } }, label);
    const tabs = h("div", { className: "flex gap-1 mb-2 flex-wrap" },
      mkTab("auto", "自動 (同コート敗者)"), mkTab("pool", "審判候補"),
      mkTab("any", "DB から検索"), mkTab("manual", "手動入力 (DB外可)"), mkTab("none", "審判なし"));
@@ -10382,8 +10418,8 @@ const O = {
      h("input", { className: "input", placeholder: "氏名を直接入力 (例: 山本 満 / 外部審判員)",
        value: manualRefName, onInput: (e) => { manualRefName = e.target.value; } }),
      h("div", { className: "text-xs text-sub mt-1" }, "選手名簿に登録されていない外部の審判員も指定できます。"));
-   else if (refSource === "none") nb = h("div", { className: "text-sub text-sm" }, "審判なしで呼出 (呼出制限も緩めます)");
-   else nb = h("div", { className: "text-sub text-sm" }, "同じコートで直前に敗れた選手を自動的に審判アサインします。 (敗者審判)");
+   else if (refSource === "none") nb = h("div", { className: "text-sub text-sm" }, "審判を割り当てずに呼びます。ほかの台で担当中の選手は呼べません。");
+   else nb = h("div", { className: "text-sub text-sm" }, "同じ台で直前に負けた選手が担当します。ダブルスはペアの2人とも担当します。初戦や棄権後は本部で指定できます。");
    refSection.innerHTML = "";
    refSection.append(h("label", { className: "field-label" }, "③ 審判の指定 (任意)"), tabs, nb);
  };
@@ -10396,11 +10432,35 @@ const O = {
    "団体戦: Shift / Cmd クリックで追加コートを選べます (2コート同時使用)");
 
  // ===== 呼ぶボタン + 状態更新 =====
- const callBtn = h("button", { className: "btn" });
+ let sending = false;
+ const callBtn = h("button", { type:"button",className:"btn" });
+ const printBtn = h("button", { type:"button",className:"btn btn-ghost" },"呼んで印刷");
+ const picked = h("div",{className:"cb-call-choice","aria-live":"polite"});
+ const paperNote = h("small",{className:"cb-call-note"});
+ const showPrint = !!TT.matchPaper && !A.entryOnly;
  const updateFoot = () => {
    const blocked = selMatch && (selMatch.blocks || []).length > 0;
    const hard = selMatch?.blocks?.some(b => b.type !== "priority");
-   const ready = !!(selMatch && selectedTable && !hard);
+   const duty=dutyForTable();
+   refSection.hidden=!!duty;
+   const conflict=duty && (selMatch?.referee_name || selMatch?.referee_required===0);
+   dutyLine.textContent = conflict ? "審判の指定が異なります。別の台を選んでください。" :
+     duty ? "審判　"+duty.candidates.map(p=>p.name).join("・")+"（"+selectedTable+"番台の直前の敗者）" :
+     selMatch?.referee_name ? "割当済み　"+selMatch.referee_name :
+     refSource!=="auto" ? "審判　"+({none:"なし",pool:"候補から指定",any:"選手を検索して指定",manual:"手動入力"}[refSource]) :
+     !selectedTable ? "審判は台を選ぶと表示します" :
+     selMatch?.referee_required===0 ? "審判不要" :
+     "審判　未指定（必要な場合は手動で指定）";
+   const ready = !!(selMatch && selectedTable && !hard && !conflict && !sending);
+   printBtn.disabled = !ready || selMatch.paper_state!=="ready" || !data;
+   picked.textContent = (selectedTable ? selectedTable+"番台　":"台を選択　") +
+     (selMatch ? [selMatch.event,selMatch.round,selMatch.player1_name+" 対 "+selMatch.player2_name].join("　") : "対戦を選んでください");
+   paperNote.textContent = !data ? "最終受信時の台配置です。印刷には再接続が必要です。" : showPrint && selMatch ? ({
+     issued:"対戦票は発行済みです。再発行は原本照合から行えます。",
+     queued:"本部端末で印刷待ちです。",
+     unfixed:"QR付き対戦票を使う場合は、対象種目を「D 原本照合」で固定してください。",
+     ready:"対戦票が必要な場合は「呼んで印刷」を選びます。"
+   }[selMatch.paper_state] || "") : "";
    callBtn.textContent = hard ? "試合・審判中" : blocked ? "優先順を変更して呼ぶ" : "呼ぶ";
    callBtn.disabled = !ready;
    callBtn.style.opacity = ready ? "1" : ".5";
@@ -10421,52 +10481,72 @@ const O = {
    updateFoot();
  };
 
- renderEvChips(); renderMatchList(); refreshChips(); refreshRefUI(); onMatchChange();
+ renderEvChips(); refreshChips(); refreshRefUI(); onMatchChange();
 
- const body = h("div", {},
+ const settings = h(fromCourt ? "details" : "div",{className:"cb-call-settings"},
+   fromCourt ? h("summary",{}, A.entryOnly ? "台を変更" : "台・審判を変更") : null,
+   h("div", { className: "field" }, h("label", { className: "field-label" }, "② コートを選ぶ"),tableChips,teamHint),
+   A.entryOnly ? null : refSection);
+ const body = h("div", {className:"cb-call-body"},
    warnEl,
    h("div", { className: "field" },
-     h("label", { className: "field-label" }, "① 対戦を選ぶ"),
-     evChipsWrap, matchListWrap),
-   h("div", { className: "field" },
-     h("label", { className: "field-label" }, "② コートを選ぶ"),
-     tableChips, teamHint),
-   A.entryOnly ? null : refSection,
+     h("div", { className: "field-label" }, fromCourt ? "呼出可 "+callable.length+"試合"+(excluded?"　待機中など "+excluded+"試合を除外":"") : "① 対戦を選ぶ"),
+     evChipsWrap, search, matchListWrap),
+   A.entryOnly ? null : dutyLine,settings
  );
 
  const buildPayload = () => {
    const p = { table_no: selectedTable, referee_id: null, referee_name: "",
      auto_assign_referee: refSource === "auto", extra_tables: extraTables.slice() };
+   if (dutyForTable()) return {...p,auto_assign_referee:true,expected_duty:dutyForTable().key};
    if (refSource === "pool" || refSource === "any") p.referee_id = selectedRefereeId || null;
    if (refSource === "manual") p.referee_name = manualRefName;
+   if (!A.entryOnly && snapshot.referee_standby) p.expected_duty = dutyForTable()?.key || "";
    if (refSource === "none") p.auto_assign_referee = false;
    return p;
  };
- callBtn.onclick = async () => {
-   if (!selMatch) return toast("対戦を選択してください", "err");
-   if (!selectedTable) return toast("コートを選択してください", "err");
-   if (refSource === "manual" && !manualRefName.trim()) return toast("審判の氏名を入力してください", "err");
-   // まずは force なしで試行し、サーバーが拘束を返したら確認ダイアログ経由で強制呼出する
-   // (#190: 以前は force:blocked を初回送信し確認をスキップしていた不具合を修正)
-   const r = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: false }, { tag: selMatch.id, token:selMatch.op_token, tid:selMatch.tournament_id });
-   if (r.queued) { flowModal.remove(); return toast("オフライン: 呼出を保存しました（未送信" + api.pendingCount() + "件・接続復帰後に自動送信）", "warn"); }
-   if (r.error) {
+ const send = async print => {
+   if (sending || !selMatch || !selectedTable || (print ? printBtn.disabled : callBtn.disabled)) return;
+   if (tid!==O.tournamentId) { flowModal.remove(); return toast("大会が切り替わりました","warn"); }
+   if (!dutyForTable() && (refSource==="pool" || refSource==="any") && !selectedRefereeId) return toast("審判を選んでください","err");
+   if (!dutyForTable() && refSource==="manual" && !manualRefName.trim()) return toast("審判の氏名を入力してください","err");
+   const m=selMatch, payload=buildPayload(), path="/api/matches/"+m.id+"/call";
+   // 印刷が必要な操作は保留キューに残さない。時間差で無人の発券が起きるのを防ぐ。
+   if (print && !navigator.onLine) return toast("再接続してから対戦票を印刷してください","err");
+   const submit = force => print
+     ? api.post(path,{...payload,force,print_paper:true,if_match:m.op_token})
+     : api.opSend("POST",path,{...payload,force},{tag:m.id,token:m.op_token,tid});
+   sending=true;
+   body.inert=true;
+   updateFoot();
+   try {
+     let r=await submit(false);
      if (r.blocked && r.can_force) {
-       const msg = "先に行う種目があります\n" + r.blocked.map(b => `・${b.player_name}: ${b.locked_by_label}`).join("\n") + "\n\n強制呼出しますか？";
-       if (!confirm(msg)) return;
-       const r2 = await api.opSend("POST", `/api/matches/${selMatch.id}/call`, { ...buildPayload(), force: true }, { tag: selMatch.id, token:selMatch.op_token, tid:selMatch.tournament_id });
-       if (r2.queued) { flowModal.remove(); return toast("オフライン: 強制呼出を保存しました（接続復帰後に送信）", "warn"); }
-       if (r2.error) return toast(r2.error, "err");
-       toast(`コート${selectedTable}に強制呼出`, "ok");
-     } else { return toast(r.error, "err"); }
-   } else { toast(`コート${selectedTable}に呼びました`, "ok"); }
-   flowModal.remove();
-   O.reload();
+       const reasons=r.blocked.map(b=>"・"+b.player_name+"　"+b.locked_by_label).join("\n");
+       if (!confirm("先に行う種目があります\n"+reasons+"\n\n優先順を変更して呼びますか？")) return;
+       r=await submit(true);
+     }
+     if (r.queued) { flowModal.remove(); return toast("呼出は送信待ちです。再接続後に台配置を確認してください。","warn"); }
+     if (r.error) { flowModal.remove(); return stale(r.error); }
+     flowModal.remove();
+     O.reload();
+     toast(payload.table_no+"番台に呼びました","ok");
+     if (print) {
+       try { await TT.matchPaper.printCalled(r.paper_ticket,tid,m.id,payload.table_no); }
+       catch (e) { toast("呼出済みです。印刷できなかった場合は台の対戦票から再発行してください。"+e.message,"err"); }
+     }
+   } catch (_) {
+     flowModal.remove();
+     stale("通信を確認できません。台配置と発行状況を確認してください。");
+   } finally { sending=false; body.inert=false; updateFoot(); }
  };
- const foot = h("div", { className: "flex gap-2" }, callBtn);
+ callBtn.onclick=()=>send(false);
+ printBtn.onclick=()=>send(true);
+ const foot = h("div", {className:"cb-call-footer"},picked,paperNote,h("div",{},callBtn,showPrint ? printBtn : null));
  // openModal は背景(.modal-bg)要素を返す。進行管理がオーバーレイ(.modal-bg)で開いている
  // 場合に querySelector だと親オーバーレイを閉じてしまうため、自分のモーダルを直接保持して閉じる。
- const flowModal = openModal(selectedTable ? `コート ${selectedTable} に試合を呼ぶ` : "試合を呼ぶ", body, foot);
+ const flowModal = openModal(selectedTable ? `コート ${selectedTable} に試合を呼ぶ` : "試合を呼ぶ", body, foot, {trapFocus:true,canDismiss:()=>!sending});
+ flowModal.classList.add("cb-call-modal");
  updateFoot();
  },
 
@@ -11758,7 +11838,7 @@ const O = {
      { klass: "btn-ok", style: { textAlign: "center", fontWeight: 800, fontSize: "15px", padding: "14px" } }),
    h("div", { className: "text-xs text-sub", style: { marginTop: "4px" } },
      "審判: " + (m.referee_name || "未指定")),
-   row("審判を変更…", () => { closeSheet(); O.openChangeReferee(m); }),
+   m.referee_source_id ? null : row("審判を変更…", () => { closeSheet(); O.openChangeReferee(m); }),
    h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" } },
      mkRecall(1, m.player1_name), mkRecall(2, m.player2_name)),
    clearRow,

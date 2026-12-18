@@ -15,7 +15,7 @@ function fix(tid) {
     ok(mp.approve(tid,x));
   }
 }
-function call(m) {return ok(db.callMatch(m.id,1,null,{auto_assign_referee:false}));}
+function call(m) {return ok(db.callMatch(m.id,1));}
 function issue(m,replace) {
   return ok(mp.issue(m.id,{tid:m.tournament_id,token:db.operationToken(db.getMatch(m.id)),replace}));
 }
@@ -50,11 +50,10 @@ function create(count=8,overrides=()=>{}) {
   const games=()=>db.getMatchesByTournament(tid).sort((a,b)=>a.bracket_round-b.bracket_round || a.bracket_pos-b.bracket_pos);
   return {tid,games};
 }
-test("実運営デモの5種目83試合を初戦から全決勝まで進め、原本番号と進出者を毎回確認",()=>{
+test("実運営デモの5種目107試合を初戦から全決勝まで進め、原本番号と進出者を毎回確認",()=>{
   const tid=require("../tools/seed-operation-demo")(db);
-  db.migrateBracketSheets(tid);
-  fix(tid);
   const c=mp.list(tid);
+  assert.ok(c.every(x=>x.ready && x.revision===1));
   assert.equal(c.length,5);
   assert.ok(db.updateTournament(tid,{status:"completed"}).error);
   const expected=new Map();
@@ -63,9 +62,18 @@ test("実運営デモの5種目83試合を初戦から全決勝まで進め、�
       expected.set(r.id,[2*r.position-1,2*r.position]);
   }
   const codes=new Set();
-  for(let i=0;i<83;i++) {
-    const state=db.getOperationState(tid,true);
-    const m=state.on_table[0] || call(state.callable.find(g=>!g.is_blocked));
+  for(let i=0;i<107;i++) {
+    let state=db.getOperationState(tid,true);
+    // 終盤は1番台へ集約する。閉じた台の待機と、最終対戦に残った選手の待機は本部で解除する。
+    if (!state.on_table.length) {
+      for (const d of state.referee_standby.filter(x=>x.table!==1)) ok(db.updateStandby(d.source,0,d.key));
+      state=db.getOperationState(tid,true);
+      if (!state.callable.some(g=>!g.is_blocked)) {
+        for (const d of state.referee_standby) ok(db.updateStandby(d.source,0,d.key));
+        state=db.getOperationState(tid,true);
+      }
+    }
+    const m=state.on_table[0] || ok(db.callMatch(state.callable.find(g=>!g.is_blocked).id,1));
     const p=issue(m);
     assert.ok(!codes.has(p.ticket));
     codes.add(p.ticket);
@@ -81,7 +89,7 @@ test("実運営デモの5種目83試合を初戦から全決勝まで進め、�
       assert.equal(db.getMatch(p.nextId)["player"+p.slot+"_entrant_id"],result.winner_entrant_id);
     }
   }
-  assert.equal(codes.size,83);
+  assert.equal(codes.size,107);
   assert.ok(mp.list(tid).every(x=>x.ready && x.rows.length===x.finished));
   assert.equal(db.updateTournament(tid,{status:"completed"}).status,"completed");
 });

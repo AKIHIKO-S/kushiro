@@ -1,14 +1,13 @@
 /* 台の順番・本部の位置は運営と観戦で共通。列は折り返さず、台の幅で表示量を変える。 */
-/* 競技名だけに色を使い、台番号・選手名・注意表示は役割ごとの色に保つ。 */
-.cb-male { --event-ink:var(--st-gx-male-ink); --event-bg:var(--st-gx-male-tint); --event-edge:#adc1dc; --event-on-dark:#bbe0ff; }
-.cb-female { --event-ink:var(--st-gx-female-ink); --event-bg:var(--st-gx-female-tint); --event-edge:#e5b3bb; --event-on-dark:#ffbac6; }
-.cb-mixed { --event-ink:#006252; --event-bg:#e0f4ec; --event-edge:#8bc6b7; --event-on-dark:#84f0d5; }
+/* 台・候補・進行表を同じ種目色で結ぶ。混合複の水色には濃い文字を使う。 */
+.cb-male { --event-ink:#18395b; --event-bg:#e0f0ff; --event-edge:#9fbedf; --event-on-dark:#bbe0ff; }
+.cb-male.cb-double { --event-ink:#243875; --event-bg:#c6d1fa; --event-edge:#95a8df; }
+.cb-female { --event-ink:#8b3221; --event-bg:#ffe3ce; --event-edge:#e6ad86; --event-on-dark:#ffcab6; }
+.cb-female.cb-double { --event-ink:#95132e; --event-bg:#facdd8; --event-edge:#df91a7; --event-on-dark:#ffbac6; }
+.cb-mixed { --event-ink:#0d3338; --event-bg:#85ced1; --event-edge:#519fa3; --event-on-dark:#95ecee; }
 .cb-discipline { color:var(--event-ink,var(--st-navy)); font:700 1em/1.5 var(--st-jp); letter-spacing:.02em; overflow-wrap:anywhere; }
 .cb-discipline.cb-double { font-weight:800; }
-.cb-discipline.cb-female.cb-double,.cb-cell.cb-female.cb-double { --event-ink:#b01734; }
-.cb-discipline.cb-male:not(.cb-double),.cb-cell.cb-male:not(.cb-double) { --event-ink:var(--st-navy); }
 .cb-grid .cb-cell.is-live:not([aria-current]) {background:var(--event-bg,var(--st-sky));border-color:var(--event-edge,#aec3df)}
-.cb-grid .cb-cell.is-live:not(.cb-double):not([aria-current]) {background:color-mix(in srgb,var(--event-bg,var(--st-sky)) 48%,white)}
 .cb-cell.is-live .cb-event {color:var(--event-ink,var(--st-navy));font-weight:800}
 .cb-cell[aria-current] .cb-event {color:var(--event-on-dark,white)}
 .cb-focus-top .cb-discipline {color:var(--event-on-dark,white);font-size:14px}

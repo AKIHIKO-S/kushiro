@@ -178,7 +178,7 @@
             h("span", { className:"cb-long" }, t.is_extra ? "団体追加" : event.short || "進行中"),
             h("span", { className:"cb-medium" }, t.is_extra ? "団体追加" : event.label || "進行中"),
             h("span", { className:"cb-mini" }, t.is_extra ? "追加" : event.code || "試合")
-          ] : "空き")));
+          ] : admin ? "呼出" : "空き")));
       if (m) {
         const short = n => names(m, n).map(name => name.trim().split(/\s/)[0]).join("・");
         inside.append(h("span", { className: "cb-pair" },

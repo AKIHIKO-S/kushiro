@@ -7,26 +7,47 @@ function seed(db) {
     throw new Error("観戦トライアル専用です");
   }
   const existing = db.getTournaments().find(t => t.name === name);
+  const events = ["混合ダブルス","男子ダブルス","女子ダブルス","男子シングルス","女子シングルス"];
+  const doubles = events.slice(0,3);
+  let previous = [];
   if (existing) {
     if (db.kvGet("operation_demo_tid") !== existing.id) throw new Error("同じ名前の大会があります。内容を確認してください。");
-    return existing.id;
+    if (db.kvGet("operation_demo_100") === existing.id) return existing.id;
+    // 初期版の試演専用。試合の進行や用紙の発行があれば、その状態を優先して中止する。
+    const st = db.getOperationState(existing.id,true);
+    const ledger = db.matchPapers.list(existing.id);
+    if (existing.status!=="ongoing" || st.total_matches!==83 || st.player_progress.length!==64 ||
+        st.on_table.length!==18 || ledger.length!==5 || ledger.some(c=>!events.includes(c.event) ||
+          c.finished || c.revision || !c.ready || c.rows.some(m=>m.serial || m.queued)) ||
+        st.on_table.some(m=>m.pending || m.referee_id || m.referee_name || m.extra_tables))
+      throw new Error("試演大会が初期状態から変更されています。上書きしません");
+    previous = st.on_table.filter(m=>doubles.includes(m.event));
+    for (const m of previous) db.uncallMatch(m.id);
   }
-  const t = db.createTournament({ name, date:new Intl.DateTimeFormat("sv-SE",{ timeZone:"Asia/Tokyo" }).format(new Date()),
+  const t = existing || db.createTournament({ name, date:new Intl.DateTimeFormat("sv-SE",{ timeZone:"Asia/Tokyo" }).format(new Date()),
     venue:"練習アリーナ", status:"preparation", court_count:24, court_rows:4, court_cols:6, numbering_origin:"bottom-right",
     public_view_enabled:false, enforce_referee_rule:true });
-  const events = ["混合ダブルス","男子ダブルス","女子ダブルス","男子シングルス","女子シングルス"];
-  db.updateEntrySettings(t.id, { entries_open:false, event_config:events.map((name,i) => ({
+  if (!existing) db.updateEntrySettings(t.id, { entries_open:false, event_config:events.map((name,i) => ({
     name, type:i===0 ? "mixed" : i<3 ? "doubles" : "singles" })) });
   const first = ["青空","若葉","月見","七色","白波","星見","朝霧","緑丘"];
-  const people = Array.from({length:64},(_,i) => db.createPlayer({
-    name:"試演" + first[i%8] + " " + ["甲","乙","丙","丁","戊","己","庚","辛"][Math.floor(i/8)],
-    team:"架空" + first[i%8] + "クラブ", gender:i<32?"male":"female" }));
+  const known = existing ? db.getPlayers() : [];
+  const people = Array.from({length:100},(_,i) => {
+    const name="試演" + first[i%8] + " " + ["甲","乙","丙","丁","戊","己","庚","辛","壬","癸","子","丑","寅"][Math.floor(i/8)];
+    const team="架空" + first[i%8] + "クラブ";
+    const old=known.filter(p=>p.name===name && p.team===team);
+    if (old.length!==(existing && i<64 ? 1 : 0)) throw new Error("試演用名簿が一致しません");
+    return old[0] || db.createPlayer({ name,team,gender:i<32 || (i>=64 && i<82)?"male":"female" });
+  });
   for (const [index,event] of events.entries()) {
-    // 参加者の一部は3種目に出場し、単独種目の対戦は同時進行できる。
-    const count = [8,8,8,32,32][index];
+    if (existing && index>=3) continue;
+    // 旧名簿の先頭8組を維持。追加分は男女各18人で、混合と男女別の掛け持ちも設ける。
+    const count = index<3 ? 16 : 32;
     const seats = Array.from({length:count},(_,n) => {
-      const a = people[index===0?n: (index===2 || index===4 ? 32 : 0) + (index<3 ? n*2+4 : n)];
-      const b = index===0 ? people[n+32] : index<3 ? people[people.indexOf(a)+1] : null;
+      const start=index===2 || index===4 ? 32 : 0;
+      const offset=index===2 ? 82 : 64;
+      const pos=index>=3 ? start+n : index===0 ? (n<8?n:64+n-8)
+        : n<8 ? start+4+2*n : offset+2+2*(n-8);
+      const a=people[pos], b=index>=3 ? null : people[index===0 ? (n<8?32+n:82+n-8) : pos+1];
       return { name:b ? a.name+" / "+b.name : a.name, team:b ? a.team+" / "+b.team : a.team };
     });
     const matches = [];
@@ -45,20 +66,32 @@ function seed(db) {
     const result = db.importBracket(t.id, { format:"tabletennis-bracket-v1", event, matches, bracket_size:count, auto_create_players:false });
     if (result.error) throw new Error(result.error);
   }
-  db.updateTournament(t.id, { status:"ongoing" });
+  if (!existing) db.updateTournament(t.id, { status:"ongoing" });
   const courts = [12,4,8,16,2,9,15,19,5,7,11,13,17,21,23,1,14,20];
   const calls = db.getOperationState(t.id).callable.filter(m=>!m.is_blocked);
-  for (let i=0; i<courts.length; i++) {
-    const m = calls[i];
-    if (!m) throw new Error("呼出できる対戦が足りません");
-    const r = db.callMatch(m.id, courts[i], null, { auto_assign_referee:false });
+  const initial = calls.filter(m=>!doubles.includes(m.event) || m.bracket_pos<4);
+  const plan = existing ? previous.map(old=>({
+    table:old.table_no, match:calls.find(m=>m.event===old.event && m.player1_name===old.player1_name && m.player2_name===old.player2_name)
+  })) : courts.map((table,i)=>({ table,match:initial[i] }));
+  for (const {table,match} of plan) {
+    if (!match) throw new Error("呼出できる対戦が足りません");
+    const r = db.callMatch(match.id, table, null, { auto_assign_referee:false });
+    if (r.error) throw new Error(r.error);
+  }
+  db.migrateBracketSheets(t.id);
+  const originals=db.matchPapers.list(t.id);
+  if (originals.length!==5) throw new Error("種目が不足しています");
+  for (const c of originals) {
+    if (!c.ready || c.entries!==(doubles.includes(c.event)?16:32)) throw new Error("原本の枠数または進出先が一致しません");
+    const r=db.matchPapers.approve(t.id,c);
     if (r.error) throw new Error(r.error);
   }
   const summary = db.getOperationState(t.id,true);
-  if (summary.player_progress.length !== 64 || !summary.callable.some(m=>m.is_blocked) ||
+  if (summary.total_matches!==107 || summary.on_table.length!==18 || summary.player_progress.length !== 100 || !summary.callable.some(m=>m.is_blocked) ||
       !summary.callable.some(m=>!m.is_blocked)) throw new Error("対戦と掛け持ちの照合に失敗しました");
   db.updateTournament(t.id, { public_view_enabled:true });
   db.kvSet("operation_demo_tid",t.id);
+  db.kvSet("operation_demo_100",t.id);
   return t.id;
 }
 module.exports = seed;
@@ -67,5 +100,5 @@ if (require.main === module) {
     throw new Error("観戦トライアル専用です");
   const db = require("../db");
   if (!db.kvGet("spectator_trial_tournament")) throw new Error("専用DBの確認が必要です");
-  process.stdout.write(seed(db)+"\n");
+  process.stdout.write(db.seedOperationDemo()+"\n");
 }

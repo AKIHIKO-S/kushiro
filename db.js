@@ -885,6 +885,12 @@ try {
   addMCol("pending_result", "TEXT DEFAULT ''"); // 審判が報告し本部承認待ちの暫定結果(JSON)。空=承認待ちなし
   addMCol("bracket_pos", "INTEGER DEFAULT 0");
   addMCol("bracket_round", "INTEGER DEFAULT 0");
+  // 同秒の終了・後日の訂正でも、台で行われた順番を取り違えない。
+  addMCol("referee_turn", "INTEGER DEFAULT 0");
+  addMCol("next_referee", "INTEGER DEFAULT 0"); // 1 は敗者全員が待機、0 は待機なし
+  addMCol("referee_source_id", "TEXT"); // 待機元の試合。次戦の担当を確定後は結果訂正でも当日の担当者を残す
+  addMCol("referee_partner_id", "TEXT");
+  addMCol("referee_partner_name", "TEXT DEFAULT ''");
   addMCol("referee_required", "INTEGER DEFAULT 1"); // 0=審判不要としてマーク
   // entrant への参照 (大会参加選手と完全分離した運用に必要)
   addMCol("player1_entrant_id", "TEXT");
@@ -2680,7 +2686,7 @@ function backfillAffiliations() {
 // ※ 選手IDを参照するテーブルを増やしたら、必ず MERGE_REPOINT(単純列) か
 //    mergePlayers/unmergePlayers の複合PK処理に追加すること(回帰: test/player-merge.test.js)。
 const MERGE_REPOINT = [
-  ["matches", "winner_id"], ["matches", "loser_id"], ["matches", "referee_id"],
+  ["matches", "winner_id"], ["matches", "loser_id"], ["matches", "referee_id"], ["matches", "referee_partner_id"],
   ["matches", "historical_winner_partner_id"], ["matches", "historical_loser_partner_id"],
   ["matches", "player1_id"], ["matches", "player2_id"],
   ["achievements", "player_id"],
@@ -4614,7 +4620,7 @@ const opStmts = {
   `),
   // 台から戻す(uncall)。割当審判と追加台もクリアする。残すと getPlayerRefereeLock が
   // pending のこの試合を理由にその選手を「審判担当中」と判定し、本人の対戦呼出を阻む(取り残し)。
-  clearTable: sqlite.prepare(`UPDATE matches SET table_no=0, status='pending', referee_id=NULL, referee_name='', extra_tables='' WHERE id=?`),
+  clearTable: sqlite.prepare(`UPDATE matches SET table_no=0, status='pending', referee_id=NULL, referee_name='', referee_source_id=NULL, referee_partner_id=NULL, referee_partner_name='', extra_tables='' WHERE id=?`),
   setCallCount: sqlite.prepare(`UPDATE matches SET call_count=? WHERE id=?`),
   bumpCallCount: sqlite.prepare(`UPDATE matches SET call_count = COALESCE(call_count,0) + 1 WHERE id=?`),
   resetCallCount: sqlite.prepare(`
@@ -4631,6 +4637,8 @@ const opStmts = {
   `),
   setCallCountP1: sqlite.prepare(`UPDATE matches SET call_count_p1=? WHERE id=?`),
   setCallCountP2: sqlite.prepare(`UPDATE matches SET call_count_p2=? WHERE id=?`),
+  setCourtReferees: sqlite.prepare(`UPDATE matches SET referee_id=?, referee_name=?, referee_partner_id=?,
+    referee_partner_name=?, referee_source_id=? WHERE id=?`),
   setReferee: sqlite.prepare(`UPDATE matches SET referee_id=?, referee_name=? WHERE id=?`),
   setResult: sqlite.prepare(`
     UPDATE matches SET
@@ -4660,7 +4668,6 @@ const opStmts = {
     SELECT * FROM matches WHERE tournament_id=? AND status='completed' AND finished_at != ''
     ORDER BY finished_at DESC LIMIT ?
   `),
-  getRefereeFor: sqlite.prepare(`SELECT * FROM matches WHERE referee_id=? AND status IN ('pending','on_table') LIMIT 1`),
 };
 
 // ── 標準ドローシート順(外/中シード)を生成 ──────────────────────
@@ -7929,7 +7936,7 @@ function advanceWinnerInline(nextMatchId, slot, player) {
 }
 
 // 内部用: 試合終了処理＋勝者を次へ進める＋敗者を審判プールへ
-function finishMatchInternal(matchId, data) {
+function finishMatchInternal(matchId, data, correcting = false) {
   const m = stmts.getMatch.get(matchId);
   if (!m) return null;
   // entrant_id も携えて勝者・敗者を構築
@@ -8018,6 +8025,16 @@ function finishMatchInternal(matchId, data) {
   // 不戦勝(W.O.)/BYE は DB戦績・参加記録に算入しないようフラグ
   const isWO = data.both_absent === true || !!data.walkover || winner.name === "BYE" || loser.name === "BYE";
   sqlite.prepare("UPDATE matches SET is_walkover=? WHERE id=?").run(isWO ? 1 : 0, matchId);
+  if (m.status==="on_table" && m.table_no>0 && (!correcting || m.referee_turn)) {
+    const turn = correcting ? m.referee_turn : sqlite.prepare(
+      "SELECT COALESCE(MAX(referee_turn),0)+1 AS n FROM matches WHERE tournament_id=? AND table_no=?"
+    ).get(m.tournament_id,m.table_no).n;
+    // 過去結果の取込、棄権、団体名そのものからは審判を選ばない。
+    const eligible = !isWO && loser.name && !/団体|チーム/.test(m.event) &&
+      stmts.getTournament.get(m.tournament_id)?.enforce_referee_rule!==0;
+    const standby = !eligible ? 0 : correcting ? m.next_referee : 1;
+    sqlite.prepare("UPDATE matches SET referee_turn=?, next_referee=? WHERE id=?").run(turn,standby,matchId);
+  }
 
   // セットカウント速報は確定値に役目を引き継いで消す(completed後に暫定 2-1 が残らない)
   clearLiveScore(matchId);
@@ -8193,7 +8210,7 @@ function correctResult(matchId, data) {
     opStmts.setStatus.run(m.table_no > 0 ? "on_table" : "pending", matchId);
 
     // 新しい結果を適用
-    return finishMatchInternal(matchId, data);
+    return finishMatchInternal(matchId, data, wasCompleted);
   });
   return apply();
 }
@@ -8267,10 +8284,7 @@ function finishMatchOp(matchId, data) {
   if (!m) return null;
   const mismatch = matchPapers.guard(m) || matchPapers.validateResult(m,data);
   if (mismatch) return mismatch;
-  const result = finishMatchInternal(matchId, data);
-  // 同じ台で次の試合がある場合、敗者を自動審判アサイン (敗者審判ルール)
-  // ※ 実運用では「次の呼出時」に同じ台で待機している敗者を referee に指定するロジックで十分
-  return result;
+  return finishMatchInternal(matchId,data);
 }
 
 // ═══════════════════════════════════════════════════════
@@ -8293,12 +8307,12 @@ function getEventPriority(eventName) {
 // 指定選手の、指定大会内の「全体生存状況」を取得
 // 戻り値: { event_name → { state, has_active_match, has_referee_duty, has_future_match } }
 const _survivalStmt = sqlite.prepare(`
-    SELECT m.status, m.event, m.player1_id, m.player2_id, m.loser_id, m.referee_id,
+    SELECT m.status, m.event, m.player1_id, m.player2_id, m.loser_id, m.referee_id, m.referee_partner_id,
       a.partner_player_id AS partner1, b.partner_player_id AS partner2
     FROM matches m
     LEFT JOIN entrants a ON a.id=m.player1_entrant_id
     LEFT JOIN entrants b ON b.id=m.player2_entrant_id
-    WHERE m.tournament_id = ? AND ? IN (m.player1_id, m.player2_id, m.winner_id, m.loser_id, m.referee_id,
+    WHERE m.tournament_id = ? AND ? IN (m.player1_id, m.player2_id, m.winner_id, m.loser_id, m.referee_id, m.referee_partner_id,
       a.partner_player_id, b.partner_player_id)
 `);
 function getPlayerSurvivalByEvent(playerId, tournamentId, ctx) {
@@ -8328,11 +8342,11 @@ function getPlayerSurvivalByEvent(playerId, tournamentId, ctx) {
       // winner_id === playerId で次がないなら優勝 (eliminated にはしない)
     } else if (m.status === "on_table") {
       if (plays) e.has_active_match = true;
-      if (m.referee_id === playerId) e.has_referee_duty = true;
+      if (m.referee_id === playerId || m.referee_partner_id === playerId) e.has_referee_duty = true;
     } else if (m.status === "pending" || m.status === "waiting") {
       if (plays) e.has_future_match = true;
       // pending で referee assigned もカウント
-      if (m.referee_id === playerId && m.status === "pending") e.has_referee_duty = true;
+      if ((m.referee_id === playerId || m.referee_partner_id === playerId) && m.status === "pending") e.has_referee_duty = true;
     }
   }
   if (ctx && ctx.survival) ctx.survival.set(playerId, byEvent);
@@ -8364,11 +8378,15 @@ function getPriorityLockForPlayer(playerId, tournamentId, currentEventName, ctx)
 const operationIndex = require("./lib/operation-conflicts");
 const courtEntrants = sqlite.prepare(`SELECT id,name,team,surname,player_id,partner_player_id,partner_name,
   partner_surname,partner_team,team_members,note,seed,entry_round FROM entrants WHERE tournament_id=?`);
-function courtIndex(tid, matches, desk = false) {
+function courtIndex(tid, matches, desk = false, tournament = stmts.getTournament.get(tid)) {
   const rows = courtEntrants.all(tid);
   const byId = new Map(rows.map(e => [e.id, e]));
-  const active = matches || sqlite.prepare("SELECT * FROM matches WHERE tournament_id=? AND status IN ('pending','on_table','waiting')").all(tid);
-  return operationIndex(active, byId, getEventPriority, entrantMembers, desk);
+  const active = matches || sqlite.prepare(`SELECT * FROM matches WHERE tournament_id=?
+    AND (status IN ('pending','on_table','waiting') OR (status='completed' AND referee_turn>0))`).all(tid);
+  // 設定の変更は次の敗戦から適用する。待機済みの人は台ごとの明示解除まで維持する。
+  const reserve=tournament?.status==="ongoing" &&
+    active.some(m=>m.status==="pending" || m.status==="waiting" || m.status==="on_table");
+  return operationIndex(active, byId, getEventPriority, entrantMembers, desk, reserve);
 }
 function getMatchPriorityBlocks(match) {
   return courtIndex(match.tournament_id).blocks(match).filter(b => b.type === "priority");
@@ -8377,15 +8395,10 @@ function getMatchPriorityBlocks(match) {
 // 選手が現在「審判」として他の進行中/呼出中試合に拘束されているかチェック
 function getPlayerRefereeLock(playerId, tournamentId, excludeMatchId) {
   if (!playerId) return null;
-  const lock = sqlite.prepare(`
-    SELECT id, table_no, status, event, round, player1_name, player2_name
-    FROM matches
-    WHERE tournament_id = ? AND referee_id = ?
-      AND status IN ('pending', 'on_table')
-      AND id != COALESCE(?, '')
-    LIMIT 1
-  `).get(tournamentId, playerId, excludeMatchId || "");
-  return lock || null;
+  const duty=courtIndex(tournamentId).dutyOf({id:playerId,name:stmts.getPlayer.get(playerId)?.name},excludeMatchId);
+  if (!duty) return null;
+  const {id,table_no,status,event,round,player1_name,player2_name}=duty.m;
+  return {id,table_no,status,event,round,player1_name,player2_name,waiting:!!duty.waiting};
 }
 
 // 選手が現在「選手として」他の進行中試合にいるかチェック
@@ -8428,6 +8441,10 @@ function callMatch(matchId, tableNo, refereeId, opts) {
       AND (table_no=? OR instr(',' || extra_tables || ',', ',' || ? || ',') > 0)
   `);
   const inUse = no => occupied.get(m.tournament_id, matchId, no, String(no));
+  const rows=t.court_rows||4, cols=t.court_cols||11;
+  const available=rows===4 && cols===11 && t.court_count>0 ? t.court_count : rows*cols;
+  if (opts.print_paper && !(Number.isInteger(tableNo) && tableNo>0 && tableNo<=available))
+    return { error:"印刷する対戦の台を選んでください" };
   if (tableNo > 0 && inUse(tableNo)) return { error: `コート${tableNo}は既に使用中です` };
 
   // 強制呼出は種目の優先順だけを変更できる。試合中・審判中の二重配置は許さない。
@@ -8438,18 +8455,9 @@ function callMatch(matchId, tableNo, refereeId, opts) {
     return { error: soft ? "上位種目で勝ち上がり中の選手がいるため呼べません" : "選手が他の試合に拘束されています",
       blocked: blocks, can_force: soft };
   }
-  const participant = id => index.people(m).some(p => p.id === id);
-  if (refereeId) {
-    if (participant(refereeId)) return { error: "出場する選手は同じ試合の審判にできません" };
-    const refLock = getPlayerRefereeLock(refereeId, m.tournament_id, matchId);
-    const playLock = getPlayerPlayingLock(refereeId, m.tournament_id, matchId);
-    if (refLock || playLock) {
-      return {
-        error: "審判候補の選手が他の試合に拘束されています",
-        referee_blocked: refLock || playLock,
-      };
-    }
-  }
+  const standby=index.nextRefs.get(tableNo);
+  if (opts.expected_duty!==undefined && opts.expected_duty!==dutyKey(standby))
+    return {error:"この台の審判が変更されました。台を選び直してください。"};
 
   // 団体戦の追加台 — 状態変更の「前」に競合チェック (#198: ロールバック不要に・原子性確保)
   let extrasStr = "";
@@ -8457,61 +8465,54 @@ function callMatch(matchId, tableNo, refereeId, opts) {
     for (const et of opts.extra_tables) {
       const etNo = parseInt(et);
       if (!etNo || etNo === tableNo) continue;
+      if (index.nextRefs.has(etNo)) return {error:etNo+"番台は審判が待機中です。追加台にするには本部で待機を解除してください"};
       if (inUse(etNo)) return { error: `追加コート${etNo}は既に使用中です` };
     }
     extrasStr = opts.extra_tables
       .map(n => parseInt(n)).filter(n => n > 0 && n !== tableNo).join(",");
   }
 
-  // 審判を決定 (状態変更の前に算出し、書き込みはトランザクション内で実施)
-  let refAssign = null; // { id, name }
-  if (refereeId) {
-    const ref = stmts.getPlayer.get(refereeId);
-    if (ref) refAssign = { id: refereeId, name: ref.name };
-  } else if (opts.referee_name) {
-    refAssign = { id: null, name: String(opts.referee_name).trim() };
-  } else if (opts.auto_assign_referee !== false && tableNo > 0) {
-    const prev = sqlite.prepare(`
-      SELECT loser_id, loser_name FROM matches
-      WHERE tournament_id = ? AND table_no = ? AND status = 'completed'
-        AND loser_name != '' AND loser_name != 'BYE'
-      ORDER BY finished_at DESC LIMIT 1
-    `).get(m.tournament_id, tableNo);
-    if (!prev) {
-      const recent = sqlite.prepare(`
-        SELECT loser_id, loser_name FROM matches
-        WHERE tournament_id = ? AND status = 'completed' AND finished_at != ''
-          AND loser_name != '' AND loser_name != 'BYE'
-          AND NOT EXISTS (
-            SELECT 1 FROM matches m2 WHERE m2.referee_id = matches.loser_id
-              AND m2.status IN ('pending','on_table'))
-        ORDER BY finished_at DESC LIMIT 1
-      `).get(m.tournament_id);
-      if (recent && recent.loser_name) refAssign = { id: recent.loser_id || null, name: recent.loser_name };
-    } else {
-      refAssign = { id: prev.loser_id || null, name: prev.loser_name };
-    }
+  // 待機を解除しない限り、別端末や旧画面の「審判なし」で片方が外れることを防ぐ。
+  const refs=[];
+  if (standby) {
+    if (refereeId || opts.referee_name || m.referee_id || m.referee_name || m.referee_required===0 || opts.auto_assign_referee===false)
+      return {error:"この台には待機中の審判がいます。同じ台の敗者を指定するか、台を閉じる場合は本部で待機を解除してください"};
+    refs.push(...standby.candidates);
+  } else if (refereeId || opts.referee_name) {
+    refs.push(refereePerson(refereeId,opts.referee_name));
+  } else if (m.referee_id || m.referee_name) {
+    refs.push({id:m.referee_id,name:m.referee_name});
   }
-
-  if (!refereeId && refAssign?.id && (participant(refAssign.id) ||
-    getPlayerRefereeLock(refAssign.id, m.tournament_id, matchId) || getPlayerPlayingLock(refAssign.id, m.tournament_id, matchId))) {
-    refAssign = null;
+  for (const person of refs) {
+    if (person.error) return person;
+    const error=index.refereeError(m,person,standby?.source);
+    if (error) return {error};
   }
   // 検証はすべて通過。台割当・追加台・審判を原子的に適用。
-  const applyTx = sqlite.transaction(() => {
+  return _allOrNothing(() => {
     opStmts.setTable.run(tableNo, matchId);
     clearLiveScore(matchId);   // 前回コート投入時の速報が残らないように(再呼出で古い 2-1 が出る事故防止)
     if (extrasStr) sqlite.prepare(`UPDATE matches SET extra_tables = ? WHERE id = ?`).run(extrasStr, matchId);
-    if (refAssign) opStmts.setReferee.run(refAssign.id, refAssign.name, matchId);
+    if (refs.length) opStmts.setCourtReferees.run(refs[0].id || null, refs[0].name,
+      refs[1]?.id || null, refs[1]?.name || "", standby?.source || null, matchId);
+    const assigned = stmts.getMatch.get(matchId);
+    // 印刷を指定したときは台番号の確定と発券を一緒に保存し、自動印刷との二重発行を防ぐ。
+    if (opts.print_paper) {
+      const ticket = matchPapers.issue(matchId, { tid:m.tournament_id, token:operationToken(getMatch(matchId)) });
+      if (ticket.error) return ticket;
+      return { ...assigned, paper_ticket:ticket.ticket };
+    }
     matchPapers.enqueue(matchId);
+    return assigned;
   });
-  applyTx();
-
-  return stmts.getMatch.get(matchId);
 }
 
 // 試合の「審判要否」を切り替え
 function setRefereeRequired(matchId, required) {
+  const m=getMatch(matchId);
+  if (m?.referee_source_id && !required) return {error:"敗者審判の担当は試合終了まで変更できません"};
+  if (!required && m?.status==="on_table" && (m.referee_id || m.referee_name))
+    return {error:"試合中の審判は交代するか、結果を確定してください"};
   sqlite.prepare(`UPDATE matches SET referee_required = ? WHERE id = ?`)
     .run(required ? 1 : 0, matchId);
   // 不要にする場合、現在の審判を解除
@@ -8553,55 +8554,43 @@ function bumpCallCount(matchId, slot) {
   return stmts.getMatch.get(matchId);
 }
 
-// 任意の選手を審判に割り当て (敗者プール外でもOK)
-// opts.referee_name でDB外の氏名指定可能 (refereeId 未指定時)
-function assignAnyReferee(matchId, refereeId, opts) {
-  opts = opts || {};
-  // 名前のみ指定 (DB外の手動氏名)
-  if (!refereeId && opts.referee_name) {
-    opStmts.setReferee.run(null, String(opts.referee_name).trim(), matchId);
-    return stmts.getMatch.get(matchId);
+function dutyKey(duty) {
+  return !duty ? "" : crypto.createHash("sha256").update(JSON.stringify(duty)).digest("base64url");
+}
+function refereePerson(id,name) {
+  if (!id) return {id:null,name:String(name||"").trim()};
+  const person=stmts.getPlayer.get(id);
+  return person ? {id, name:person.name} : {error:"選手が見つかりません"};
+}
+// 台を閉じる本部操作で、同じ台の敗者全員を一緒に解除する。
+function updateStandby(matchId,member,expected) {
+  const m=getMatch(matchId);
+  if (!m || m.status!=="completed") return {error:"待機中の試合が見つかりません"};
+  const index=courtIndex(m.tournament_id);
+  const duty=index.nextRefs.get(m.table_no);
+  if (!duty || duty.source!==matchId || expected!==dutyKey(duty))
+    return {error:"台または審判が更新されました。最新の表示で確認してください。"};
+  if (member!==0) return {error:"待機中の審判はペア単位でのみ解除できます"};
+  sqlite.prepare("UPDATE matches SET next_referee=0 WHERE id=?").run(matchId);
+  return {ok:true};
+}
+// 種目の優先順を変更しても、選手と審判の二重配置は禁止する。
+function assignAnyReferee(matchId, refereeId, opts={}) {
+  const m = getMatch(matchId);
+  if (!m || !["pending","on_table"].includes(m.status)) return {error:"呼出前または進行中の試合を選んでください"};
+  if (m.referee_source_id) return {error:"敗者審判の担当は試合終了まで変更できません"};
+  const p=refereePerson(refereeId,opts.referee_name);
+  if (p.error) return p;
+  if (!p.name && m.status==="on_table" && (m.referee_id || m.referee_name))
+    return {error:"担当中の審判を外すには交代の選手を指定してください"};
+  if (p.name) {
+    const error=courtIndex(m.tournament_id).refereeError(m,p);
+    if (error) return {error};
   }
-  if (!refereeId) {
-    opStmts.setReferee.run(null, "", matchId);
-    return stmts.getMatch.get(matchId);
-  }
-  const m = stmts.getMatch.get(matchId);
-  if (!m) return { error: "試合が見つかりません" };
-  const ref = stmts.getPlayer.get(refereeId);
-  if (!ref) return { error: "選手が見つかりません" };
-  // 対戦者本人を自分の試合の審判に指定できない (拘束チェックは自試合を除外するため別途禁止)
-  if (refereeId === m.player1_id || refereeId === m.player2_id) {
-    return { error: "対戦者本人は審判に指定できません" };
-  }
-
-  // 拘束チェック (force=true で skip)
-  const t = stmts.getTournament.get(m.tournament_id);
-  const enforce = t && t.enforce_referee_rule !== 0;
-  if (enforce && !opts.force) {
-    const refLock = getPlayerRefereeLock(refereeId, m.tournament_id, matchId);
-    const playLock = getPlayerPlayingLock(refereeId, m.tournament_id, matchId);
-    if (refLock || playLock) {
-      return {
-        error: `${ref.name} は他の試合に拘束されています`,
-        locked_by: refLock || playLock,
-      };
-    }
-    // この選手が player1/player2 として callable な試合があれば警告
-    const conflict = sqlite.prepare(`
-      SELECT id, event, round, table_no FROM matches
-      WHERE tournament_id = ? AND status IN ('pending')
-        AND (player1_id = ? OR player2_id = ?)
-        AND id != ?
-      LIMIT 1
-    `).get(m.tournament_id, refereeId, refereeId, matchId);
-    // pending は warning だが許容（審判後に呼ばれる）
-  }
-  opStmts.setReferee.run(refereeId, ref.name, matchId);
+  opStmts.setReferee.run(p.id,p.name,matchId);
   return stmts.getMatch.get(matchId);
 }
 
-// 台から戻す（キャンセル）
 function uncallMatch(matchId) {
   opStmts.clearTable.run(matchId);
   clearLiveScore(matchId);   // 速報の残留防止(コートを離れた試合に 2-1 が残らない)
@@ -8610,17 +8599,7 @@ function uncallMatch(matchId) {
 
 // 審判を割り当て
 function assignReferee(matchId, refereeId) {
-  if (refereeId) {
-    const m = stmts.getMatch.get(matchId);
-    if (m && (refereeId === m.player1_id || refereeId === m.player2_id)) {
-      return { error: "対戦者本人は審判に指定できません" };
-    }
-    const ref = stmts.getPlayer.get(refereeId);
-    if (ref) opStmts.setReferee.run(refereeId, ref.name, matchId);
-  } else {
-    opStmts.setReferee.run(null, "", matchId);
-  }
-  return stmts.getMatch.get(matchId);
+  return assignAnyReferee(matchId,refereeId);
 }
 
 // 呼べる試合一覧
@@ -8643,28 +8622,21 @@ function getRefereeQueue(tournamentId, event) {
   const finished = sqlite.prepare(`
     SELECT m.loser_id, m.loser_name, m.loser_team, m.event, m.finished_at, m.id AS match_id
     FROM matches m
-    WHERE m.tournament_id=? AND m.status='completed' AND m.loser_id IS NOT NULL
+    WHERE m.tournament_id=? AND m.status='completed' AND m.loser_id IS NOT NULL AND COALESCE(m.is_walkover,0)=0
       AND m.loser_name != 'BYE' AND m.finished_at != ''
     ORDER BY m.finished_at DESC
     LIMIT 30
   `).all(tournamentId);
 
   // 同大会内で 過去に審判を担当 (現在 進行中 or 完了 を含む) 選手の id 集合
-  const referedIds = new Set(sqlite.prepare(`
-    SELECT DISTINCT referee_id FROM matches
-    WHERE tournament_id=? AND referee_id IS NOT NULL
-  `).all(tournamentId).map(r => r.referee_id));
-  // 苗字+所属での同一性判定 (player_id が null の場合用)
-  const referedKeys = new Set(sqlite.prepare(`
-    SELECT DISTINCT referee_name FROM matches
-    WHERE tournament_id=? AND referee_name IS NOT NULL AND referee_name != ''
-  `).all(tournamentId).map(r => (r.referee_name || "").trim()));
-
+  const referedIds = new Set(), referedKeys = new Set();
+  for (const m of sqlite.prepare(`SELECT referee_id, referee_name, referee_partner_id, referee_partner_name
+      FROM matches WHERE tournament_id=? AND (referee_id IS NOT NULL OR referee_name!='' OR referee_partner_id IS NOT NULL OR referee_partner_name!='')`).all(tournamentId)) {
+    for (const id of [m.referee_id,m.referee_partner_id]) if (id) referedIds.add(id);
+    for (const name of [m.referee_name,m.referee_partner_name]) if (name) referedKeys.add(name.trim());
+  }
   return finished.filter(f => {
     if (event && f.event !== event) return false;
-    // 現在審判アサイン中?
-    const assigned = opStmts.getRefereeFor.get(f.loser_id);
-    if (assigned) return false;
     // 過去に審判済?
     if (f.loser_id && referedIds.has(f.loser_id)) return false;
     if (f.loser_name && referedKeys.has(f.loser_name.trim())) return false;
@@ -8806,6 +8778,9 @@ function operationToken(m) {
     m.tournament_id, m.id, m.event, m.round, m.match_no, m.status,
     m.player1_id, m.player2_id, m.player1_entrant_id, m.player2_entrant_id, m.player1_name, m.player2_name,
     m.table_no, m.extra_tables, m.called_at, m.started_at, m.referee_id, m.pending_result,
+    ...(m.referee_source_id ? [m.referee_source_id,m.referee_partner_id,m.referee_partner_name] : []),
+    ...(!m.referee_id && m.referee_name ? [m.referee_name] : []),
+    ...(m.referee_required===0 ? ["referee_off"] : []),
     m.winner_id, m.winner_name, m.winner_sets, m.loser_sets, m.is_walkover, m.sets_json, m.tie_results, m.finished_at,
   ])).digest("base64url");
 }
@@ -8867,9 +8842,12 @@ function getOperationState(tournamentId, desk = false) {
 
   if (desk) for (const m of [...onTable, ...recent, ...callableRaw]) m.op_token = operationToken(m);
 
+  // 表示用のコピーに限り両名を併記。照合には元の別々の氏名・IDを使う。
+  for (const m of [...onTable,...recent]) if (m.referee_partner_name) m.referee_name += "・"+m.referee_partner_name;
+
   // callable に拘束情報を付与 (バッチクエリで高速化)
   const enforce = tournament.enforce_referee_rule !== 0;
-  const index = courtIndex(tournamentId, allMatches, desk);
+  const index = courtIndex(tournamentId, allMatches, desk, tournament);
   // シード可視化: entrant→{seed, entry_round} を1クエリで引き、呼出行にシード印を出す
   // (「シード選手が誰か・2回戦から登場するシード/スーパーシードが誰か」を進行管理で明示する)。
   const seedByEntrant = new Map();
@@ -9000,9 +8978,9 @@ function getOperationState(tournamentId, desk = false) {
     recent_finished: recent,
     // 終了タブのバッジ用: BYE/不戦勝を除いた「実際に行われ終了した」試合数 (recent は最大50件に丸めるため別途正確な件数を返す)
     finished_count: finished.filter(m => m.winner_name !== "BYE" && m.loser_name !== "BYE" && !m.is_walkover).length,
-    referee_queue: getRefereeQueue(tournamentId),
+    referee_queue: getRefereeQueue(tournamentId).filter(r=>!index.refereeError(null,{id:r.loser_id,name:r.loser_name})),
     event_stats: eventStats,
-    ...(desk ? { player_progress: index.players } : {}),
+    ...(desk ? { player_progress:index.players, referee_standby:[...index.nextRefs.values()].map(d=>({...d,key:dutyKey(d)})) } : {}),
     total_matches: allMatches.length,
     progress: (() => {
       // 平均試合時間と推定終了時刻 (目安)。不戦勝/BYE は除外。
@@ -9097,9 +9075,9 @@ function getPlayerLiveStatus(playerId, tournamentId) {
   const allMine = sqlite.prepare(`
     SELECT * FROM matches
     WHERE tournament_id = ?
-      AND (player1_id = ? OR player2_id = ? OR referee_id = ?)
+      AND ? IN (player1_id,player2_id,referee_id,referee_partner_id)
     ORDER BY bracket_round ASC, bracket_pos ASC, match_no ASC
-  `).all(activeTournamentId, playerId, playerId, playerId)
+  `).all(activeTournamentId, playerId)
     .map(m => ({ ...m, sets: JSON.parse(m.sets_json || "[]") }));
 
   // 現在 on_table の試合 (自分が選手 or 審判)
@@ -9108,7 +9086,7 @@ function getPlayerLiveStatus(playerId, tournamentId) {
 
   // 自分が審判担当中の試合
   const refereeing = allMine.find(m => m.status === "on_table" &&
-    m.referee_id === playerId) || null;
+    (m.referee_id === playerId || m.referee_partner_id === playerId)) || null;
 
   // 次に呼ばれる試合 (pending 状態で自分が選手)
   const nextCallable = allMine.find(m => m.status === "pending" &&
@@ -16960,6 +16938,30 @@ function editMatch(matchId, data) {
   const newStatus = data.status || m.status;
   const sets = data.sets !== undefined ? (Array.isArray(data.sets) ? data.sets : []) : null;
 
+  const table=data.table_no!==undefined ? parseInt(data.table_no)||0 : m.table_no;
+  if (m.referee_source_id && (table!==m.table_no || newStatus!==m.status ||
+      (data.referee_id!==undefined && (data.referee_id||null)!==m.referee_id) || data.referee_required===false))
+    return {error:"敗者審判の担当中です。結果登録または呼出取消から操作してください"};
+  if (newStatus==="on_table" || newStatus==="pending") {
+    const check={...m,player1_id:p1.id,player2_id:p2.id,player1_name:p1.name,player2_name:p2.name};
+    const index=courtIndex(m.tournament_id);
+    if (newStatus==="on_table" && index.nextRefs.has(table))
+      return {error:"待機中の審判がいます。空台から呼び出してください"};
+    if (newStatus==="on_table" && index.blocks(check,false).length)
+      return {error:"試合または審判を担当中の選手は台に入れられません"};
+    const duty=data.referee_id===undefined ? {id:m.referee_id,name:m.referee_name} : ref;
+    if (data.referee_id && !duty) return {error:"審判の選手が見つかりません"};
+    if (m.status==="on_table" && (m.referee_id || m.referee_name) && !duty?.name)
+      return {error:"担当中の審判を外すには交代の選手を指定してください"};
+    if (m.referee_partner_name) {
+      const error=index.refereeError(check,{id:m.referee_partner_id,name:m.referee_partner_name});
+      if (error) return {error};
+    }
+    if (duty?.name) {
+      const error=index.refereeError(check,duty);
+      if (error) return {error};
+    }
+  }
   // 直接SQL更新 (全フィールド対応)
   sqlite.prepare(`
     UPDATE matches SET
@@ -17132,6 +17134,7 @@ function cleanupInvalidPlayers(opts = {}) {
     "UPDATE matches SET player2_id=NULL WHERE player2_id = ?");
   const unlinkM3 = sqlite.prepare(
     "UPDATE matches SET referee_id=NULL WHERE referee_id = ?");
+  const unlinkRefPartner = sqlite.prepare("UPDATE matches SET referee_partner_id=NULL WHERE referee_partner_id = ?");
   const unlinkM4 = sqlite.prepare(
     "UPDATE matches SET winner_id=NULL WHERE winner_id = ?");
   const unlinkM5 = sqlite.prepare(
@@ -17139,7 +17142,7 @@ function cleanupInvalidPlayers(opts = {}) {
   const txn = sqlite.transaction(() => {
     for (const { id } of ids) {
       unlinkE.run(id); unlinkM1.run(id); unlinkM2.run(id);
-      unlinkM3.run(id); unlinkM4.run(id); unlinkM5.run(id);
+      unlinkM3.run(id); unlinkRefPartner.run(id); unlinkM4.run(id); unlinkM5.run(id);
       delStmt.run(id);
     }
   });
@@ -18201,6 +18204,8 @@ const getRecordHistory = require("./lib/record-history").installRecordHistory(sq
 const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash });
 
 module.exports = {
+  // 試演専用DBの拡張は途中で止まっても台割と名簿が元に戻るよう一括で扱う。
+  seedOperationDemo: () => _allOrNothing(() => require("./tools/seed-operation-demo")(module.exports)),
   matchPapers,
   kushiro: require("./lib/kushiro-league")({ sqlite, entrantMembers, isConfirmedEntry, generateTeamLeague,
     computeLeagueStandings, getLeagueMatchResults, finishMatchOp, correctResult, resolvePlayerId }),
@@ -18259,7 +18264,7 @@ module.exports = {
   checkDrawReadiness, bracketRev, undoDraw, undoLast, getDrawLog, getBracketDrawDiff, importBracketRoundtrip, exportEntryBackup, previewEntryRestore, applyEntryRestore, getReviewMatches, resolveReviewMatch, undoReviewMatch,
   autoAdvanceByes, finishMatchOp, correctResult, callMatch, uncallMatch, assignReferee,
   generateTeamLeague, generateLeaguePlayoff, setLeagueTiebreak, computeLeagueStandings, getLeagueMatchResults, listLeagueEvents, summarizeTie, computePromotionSuggestion,
-  assignAnyReferee, setRefereeRequired, setOperationSettings, editMatch,
+  updateStandby, assignAnyReferee, setRefereeRequired, setOperationSettings, editMatch,
   setCallCount, bumpCallCount,
   getPlayerRefereeLock, getPlayerPlayingLock,
   getEventPriority, getPlayerSurvivalByEvent,
