@@ -151,3 +151,64 @@ test("ダブルス相方の審判待機と担当中は強制呼出でも停止�
   const finished=index([{...referee,referee_turn:2,status:"completed"}]);
   assert.equal(finished.blocks(next,false).length,0);
 });
+
+test("空台は審判が待つ対戦数の多い順。同じペアの二重計上と指定審判の上書きを防ぐ", () => {
+  const plan = require("../lib/operation-plan");
+  const tables = [1,2,3].map(table_no => ({table_no}));
+  const standby = [2,3].map(table => ({table,source:"終了"+table}));
+  const ref = n => ({type:"referee",locked_by_table:n,locked_by_match:"終了"+n});
+  const pending = {id:"次",blocks:[],is_blocked:false};
+  const held = (id,...blocks) => ({id,blocks,is_blocked:true});
+  const matches = [pending,held("単",ref(2),ref(2)),held("複",ref(3)),held("混合",ref(3))];
+  assert.deepEqual(plan(tables,matches,standby),{table:3,match:"次",held:2,empty:1});
+  assert.equal(plan(tables,[{...pending,referee_required:0}],standby).table,1);
+  assert.equal(plan(tables,[{...pending,referee_name:"担当済み"}],standby).table,1);
+  const blocked = [held("両方",ref(2),ref(3)),held("片方",ref(2),ref(2))];
+  assert.deepEqual(plan(tables,blocked,standby),{match:"片方",release:[2]});
+  assert.equal(plan(tables,[held("優先",ref(3),{type:"priority"})],standby),null);
+  assert.equal(plan(tables,[held("別の試合",{...ref(3),locked_by_match:"別"})],standby),null);
+  assert.equal(plan(tables,[{...pending,pending_result:"報告済み"}],standby),null);
+  tables[0].match = {};
+  assert.equal(plan(tables,blocked,standby),null);
+});
+
+test("2台で審判待機の選手同士が残った場合、最新の本部確認だけを一括適用する", () => {
+  const tid = db.createTournament({name:"合成・待機試験",court_count:2,enforce_referee_rule:true}).id;
+  db.updateTournament(tid,{status:"ongoing"});
+  const players = Array.from({length:4},(_,i) => db.createPlayer({name:"試演 担当"+i,team:"架空"}));
+  const game = (a,b) => {
+    const event="男子シングルス", round="1回戦";
+    const m=db.createMatch({tournament_id:tid,event,round});
+    db.editMatch(m.id,{event,round,status:"pending",player1_id:a.id,player1_name:a.name,
+      player2_id:b.id,player2_name:b.name});
+    return m.id;
+  };
+  const desk = () => db.getOperationState(tid,true);
+  const a=game(players[0],players[1]), b=game(players[2],players[3]), c=game(players[1],players[3]);
+  const score={winner_slot:1,winner_sets:3,loser_sets:1};
+  for (const no of [0,3,-1,1.5]) assert.ok(db.callMatch(a,no).error);
+  for (const extras of [[3],[2,2],[1]]) assert.ok(db.callMatch(a,1,null,{extra_tables:extras}).error);
+  assert.equal(db.getMatch(a).status,"pending");
+  assert.equal(db.callMatch(a,1).id,a);
+  assert.equal(db.callMatch(b,2).id,b);
+  assert.equal(db.finishMatchOp(a,score).status,"completed");
+  assert.ok(db.uncallMatch(a).error);
+  assert.equal(db.getMatch(a).status,"completed");
+  assert.equal(desk().call_plan,null);
+  assert.equal(db.finishMatchOp(b,score).status,"completed");
+  const plan=desk().call_plan;
+  assert.deepEqual(plan.release,[1,2]);
+  assert.equal(plan.match,c);
+  assert.ok(db.callMatch(c,1,null,{force:true}).error);
+  assert.ok(db.releaseForCall(c,"古い表示").error);
+  assert.ok(db.releaseForCall(a,plan.key).error);
+  assert.equal(desk().referee_standby.length,2);
+  assert.equal(db.releaseForCall(c,plan.key).ok,true);
+  assert.ok(db.releaseForCall(c,plan.key).error);
+  assert.equal(desk().referee_standby.length,0);
+  assert.equal(desk().on_table.length,0);
+  assert.equal(db.callMatch(c,1).id,c);
+  assert.equal(db.finishMatchOp(c,score).status,"completed");
+  assert.equal(desk().call_plan,null);
+  assert.equal(db.getOperationState(tid).call_plan,undefined);
+});

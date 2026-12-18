@@ -217,17 +217,24 @@
     render();
   }
   async function afterResult(p,r) {
-    const rows=await api.get(endpoint(p.tid)).catch(()=>null);
-    const next=rows?.find?.(x=>x.event===p.event)?.rows.find(x=>x.id===p.nextId);
+    const data=p.nextId && await api.get(endpoint(p.tid)+"?match="+encodeURIComponent(p.nextId)).catch(()=>null);
+    const next=data && data.id===p.nextId ? data : null;
+    const desk=O.state?.tournament?.id===p.tid ? O.state : null;
+    const pending=next && desk?.callable.find(m=>m.id===next.id && m.op_token===next.token);
+    const wait=pending?.blocks.find(b=>b.type!=="priority");
+    const full=desk && !desk.tables.some(t=>!t.match);
     const actions=box("stack",title(r.winner_name ? "勝者　"+r.winner_name : "両者棄権"),
       !p.nextId?"決勝の結果を記録しました。":!next?"登録済みです。D 原本照合で次戦を確認してください。":
        [note("次戦　"+link(p)),title(next.players.map(name).join(" 対 ")),next.issues.length?box("alert",next.issues.join("　")):
         next.status==="completed"?"対戦なしで進出しました。":next.waiting?"もう一方の結果を待っています。":
+        next.status==="on_table" ? note(next.table+"番台に呼出済みです。") :
+        wait ? box("alert","呼出待ち　"+wait.player_name+"　"+wait.label) :
+        full ? note("現在は満台です。空き台ができたら呼び出してください。") :
         next.status==="pending" ? action("次の対戦を呼ぶ",()=>{
           modal.remove();
           O.openCallFlow({match:{id:next.id,event:p.event,op_token:next.token}});
         }) : null,
-        next.waiting || next.issues.length || next.status==="completed" ? null :
+        next.waiting || next.issues.length || next.status==="completed" || wait ? null :
         next.serial?"対戦票を発行済みです。":next.queued?"本部端末の印刷設定に従って発行します。":action("次の対戦票を印刷",()=>issue(p.tid,next,modal))]);
     const modal=openModal("結果を登録しました",actions,btn("閉じる",()=>modal.remove()));
   }

@@ -5321,7 +5321,7 @@ app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
     const callable = db.matchPapers.callOptions(id, candidates);
     return res.json({ id, status:state.tournament.status, callable, excluded:state.callable.length-callable.length,
       tables:state.tables.map(({table_no,display_row,display_col,match})=>({table_no,display_row,display_col,match:!!match})),
-      referee_queue:state.referee_queue, referee_standby:state.referee_standby });
+      referee_queue:state.referee_queue, referee_standby:state.referee_standby, call_plan:state.call_plan });
   }
   // この経路も認証必須ではないため、未認証時は埋め込み大会の秘密フィールドを除去 (#1/#14)。
   if (!isAdminAuthed(req)) state.tournament = sanitizeTournamentPublic(state.tournament);
@@ -5681,7 +5681,7 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
   const before = db.snapshotMatchRows(pre ? [pre.id] : [req.params.id]);
   const r = db.callMatch(
     req.params.id,
-    parseInt(req.body?.table_no) || 0,
+    Number(req.body?.table_no),
     req.body?.referee_id || null,
     {
       force: !!req.body?.force,
@@ -5692,7 +5692,7 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
       extra_tables: Array.isArray(req.body?.extra_tables)
         ? req.body.extra_tables
         : (req.body?.extra_tables
-            ? String(req.body.extra_tables).split(",").map(s => parseInt(s.trim())).filter(n => n > 0)
+            ? String(req.body.extra_tables).split(",").map(s => Number(s.trim()))
             : []),
     }
   );
@@ -5728,9 +5728,9 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
 app.post("/api/matches/:id/uncall", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   const before = db.snapshotMatchRows(pre ? [pre.id] : [req.params.id]);
-  if (pre && pre.status!=="on_table" && db.matchPapers.isFixed(pre)) return res.status(409).json({error:"進行中の試合だけを台から戻せます"});
   const r = db.uncallMatch(req.params.id);
-  if (pre && !(r && r.error)) db.recordOp(pre.tournament_id, "uncall",
+  if (r.error) return res.status(409).json(r);
+  db.recordOp(pre.tournament_id, "uncall",
     `台から戻す: 台${pre.table_no || "?"}（${pre.player1_name || ""} vs ${pre.player2_name || ""}）`,
     [pre.id], before);
   res.json(r);
@@ -5762,6 +5762,10 @@ app.post("/api/push/unsubscribe", requireSession(["player"]), (req, res) => {
 });
 
 app.post("/api/matches/:id/referee", requireAdmin, replayMatchWrite, (req, res) => {
+  if (req.body?.release_for_call !== undefined) {
+    const r = db.releaseForCall(req.params.id, req.body.release_for_call);
+    return res.status(r.error ? 409 : 200).json(r);
+  }
   if (req.body?.standby_member!==undefined) {
     const r=db.updateStandby(req.params.id,req.body.standby_member,req.body.expected_duty);
     return res.status(r.error ? 409 : 200).json(r);
@@ -5818,6 +5822,7 @@ function paperResponse(res, result) {
   return res.status(result.error ? 409 : 200).json(result);
 }
 app.get("/api/tournaments/:id/papers", requireAdmin, (req,res) => {
+  if (req.query.match !== undefined) return paperResponse(res,db.matchPapers.nextRow(req.params.id,req.query.match));
   paperResponse(res,db.matchPapers.list(req.params.id));
 });
 app.post("/api/tournaments/:id/papers/:action", requireAdmin, async (req,res) => {

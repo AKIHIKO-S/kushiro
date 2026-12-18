@@ -99,8 +99,12 @@
 .od-desk .od-event .od-amber {color:#633900}
 .od-desk .od-line:not(.od-wait) .od-ok {color:#084832;font-weight:700}
 .od-desk .od-live .od-running:hover,.cb-call-modal .cb-picker:hover {outline:2px solid #152b4c;outline-offset:-2px}
-.cb-call-modal .modal-box {width:min(650px,100%);max-height:94dvh}
-.cb-call-modal .modal-body {min-height:0;overscroll-behavior:contain}
+.cb-call-modal .modal-box {width:min(650px,100%);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden}
+.cb-call-modal :is(.modal-head,.modal-foot) {flex:none}
+.cb-call-modal .modal-body {min-height:0;overflow:auto;overscroll-behavior:contain}
+@media(max-height:520px) {
+  .cb-call-modal .modal-box {display:block;overflow-y:auto}
+}
 .cb-call-body .btn,.cb-call-settings summary {min-height:44px}
 .cb-call-settings summary {display:flex;align-items:center;text-decoration:underline;cursor:pointer;font-weight:700}
 .cb-call-search {margin-bottom:6px;font-size:16px}
@@ -120,6 +124,8 @@
   .cb-call-modal .cb-picker .round-badge {max-width:6em;white-space:normal}
 }
 
+.od-desk .od-duties {max-height:min(32dvh,350px);overflow:auto}
+.od-desk .od-duties .od-head {position:sticky;top:0;background:var(--st-paper,#fff)}
 .od-duties {font-size:15px;color:#152b4c}
 .od-duty {display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #c9d5e3;padding:9px 0}
 .od-duty span {flex:1 1 112px;overflow-wrap:anywhere;font-weight:700}
@@ -136,3 +142,13 @@
   .od-duty button,.od-duty > small {grid-column:2;justify-self:start}
   .od-duty > small {color:#17634e;font-weight:700}
 }
+
+.od-desk .cb-cell.is-empty.od-recommended {background:#e4f4ec;color:#10583d;box-shadow:inset 0 0 0 2px #207558}
+.od-recommended .cb-event {color:#10583d}
+.od-guide {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;margin-bottom:10px;background:#e4f4ec;color:#10583d;font-size:14px}
+.od-guide .od-match {flex:1 1 175px;min-width:0;overflow-wrap:anywhere}
+.od-guide.od-hold {background:#fff3d7;color:#704600}
+@media(max-width:540px) {
+  .od-guide .od-match,.od-guide button {flex-basis:100%}
+}
+.od-desk .od-queue .od-guide button {color:inherit;border-color:currentColor}

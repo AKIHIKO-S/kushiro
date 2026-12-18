@@ -887,6 +887,8 @@ try {
   addMCol("bracket_round", "INTEGER DEFAULT 0");
   // 同秒の終了・後日の訂正でも、台で行われた順番を取り違えない。
   addMCol("referee_turn", "INTEGER DEFAULT 0");
+  // 同秒に同じ台へ呼び直しても、取消前の画面を区別する。手動で直せる再コール回数とは分ける。
+  addMCol("court_revision", "INTEGER NOT NULL DEFAULT 0");
   addMCol("next_referee", "INTEGER DEFAULT 0"); // 1 は敗者全員が待機、0 は待機なし
   addMCol("referee_source_id", "TEXT"); // 待機元の試合。次戦の担当を確定後は結果訂正でも当日の担当者を残す
   addMCol("referee_partner_id", "TEXT");
@@ -4615,7 +4617,7 @@ const opStmts = {
   setStatus: sqlite.prepare(`UPDATE matches SET status=? WHERE id=?`),
   setTable: sqlite.prepare(`
     UPDATE matches SET table_no=?, status='on_table', called_at=datetime('now','localtime'),
-      started_at=datetime('now','localtime'),
+      court_revision = court_revision + 1, started_at=datetime('now','localtime'),
       call_count = COALESCE(call_count,0) + 1 WHERE id=?
   `),
   // 台から戻す(uncall)。割当審判と追加台もクリアする。残すと getPlayerRefereeLock が
@@ -8376,6 +8378,7 @@ function getPriorityLockForPlayer(playerId, tournamentId, currentEventName, ctx)
 }
 
 const operationIndex = require("./lib/operation-conflicts");
+const planCall = require("./lib/operation-plan");
 const courtEntrants = sqlite.prepare(`SELECT id,name,team,surname,player_id,partner_player_id,partner_name,
   partner_surname,partner_team,team_members,note,seed,entry_round FROM entrants WHERE tournament_id=?`);
 function courtIndex(tid, matches, desk = false, tournament = stmts.getTournament.get(tid)) {
@@ -8443,8 +8446,10 @@ function callMatch(matchId, tableNo, refereeId, opts) {
   const inUse = no => occupied.get(m.tournament_id, matchId, no, String(no));
   const rows=t.court_rows||4, cols=t.court_cols||11;
   const available=rows===4 && cols===11 && t.court_count>0 ? t.court_count : rows*cols;
-  if (opts.print_paper && !(Number.isInteger(tableNo) && tableNo>0 && tableNo<=available))
-    return { error:"印刷する対戦の台を選んでください" };
+  // 古い端末で保存した呼出でも、現在の台配置にない台へは割り当てない。
+  const validTable = n => Number.isInteger(n) && n > 0 && n <= available;
+  if (!validTable(tableNo)) return { error:"現在の台配置から呼出先を選び直してください" };
+  if (m.pending_result) return {error:"結果の確認が終わるまで呼び出せません"};
   if (tableNo > 0 && inUse(tableNo)) return { error: `コート${tableNo}は既に使用中です` };
 
   // 強制呼出は種目の優先順だけを変更できる。試合中・審判中の二重配置は許さない。
@@ -8462,14 +8467,16 @@ function callMatch(matchId, tableNo, refereeId, opts) {
   // 団体戦の追加台 — 状態変更の「前」に競合チェック (#198: ロールバック不要に・原子性確保)
   let extrasStr = "";
   if (opts.extra_tables && Array.isArray(opts.extra_tables) && opts.extra_tables.length) {
+    const extra = new Set();
     for (const et of opts.extra_tables) {
-      const etNo = parseInt(et);
-      if (!etNo || etNo === tableNo) continue;
+      const etNo = Number(et);
+      if (!validTable(etNo) || etNo === tableNo || extra.has(etNo))
+        return {error:"追加する台の番号と重複を確認してください"};
+      extra.add(etNo);
       if (index.nextRefs.has(etNo)) return {error:etNo+"番台は審判が待機中です。追加台にするには本部で待機を解除してください"};
       if (inUse(etNo)) return { error: `追加コート${etNo}は既に使用中です` };
     }
-    extrasStr = opts.extra_tables
-      .map(n => parseInt(n)).filter(n => n > 0 && n !== tableNo).join(",");
+    extrasStr = [...extra].join(",");
   }
 
   // 待機を解除しない限り、別端末や旧画面の「審判なし」で片方が外れることを防ぐ。
@@ -8574,6 +8581,24 @@ function updateStandby(matchId,member,expected) {
   sqlite.prepare("UPDATE matches SET next_referee=0 WHERE id=?").run(matchId);
   return {ok:true};
 }
+// 本部で確認した試合と審判が現在も同じときだけ、一緒に待機を解除する。
+function releaseForCall(matchId, key) {
+  return _allOrNothing(() => {
+    const m = getMatch(matchId);
+    const state = m && getOperationState(m.tournament_id, true);
+    const plan = state?.call_plan;
+    if (!plan?.release || plan.match !== matchId || !key || plan.key !== key || state.on_table.length)
+      return {error:"進行状況が変わりました。最新の台配置を確認してください。"};
+    const mismatch = matchPapers.guard(m);
+    if (mismatch) return mismatch;
+    for (const no of plan.release) {
+      const d = state.referee_standby.find(x => x.table === no);
+      const result = updateStandby(d.source, 0, d.key);
+      if (result.error) return result;
+    }
+    return {ok:true};
+  });
+}
 // 種目の優先順を変更しても、選手と審判の二重配置は禁止する。
 function assignAnyReferee(matchId, refereeId, opts={}) {
   const m = getMatch(matchId);
@@ -8592,6 +8617,8 @@ function assignAnyReferee(matchId, refereeId, opts={}) {
 }
 
 function uncallMatch(matchId) {
+  if (stmts.getMatch.get(matchId)?.status !== "on_table")
+    return {error:"進行中の試合だけを台から戻せます"};
   opStmts.clearTable.run(matchId);
   clearLiveScore(matchId);   // 速報の残留防止(コートを離れた試合に 2-1 が残らない)
   return stmts.getMatch.get(matchId);
@@ -8778,6 +8805,7 @@ function operationToken(m) {
     m.tournament_id, m.id, m.event, m.round, m.match_no, m.status,
     m.player1_id, m.player2_id, m.player1_entrant_id, m.player2_entrant_id, m.player1_name, m.player2_name,
     m.table_no, m.extra_tables, m.called_at, m.started_at, m.referee_id, m.pending_result,
+    ...(m.court_revision ? [m.court_revision] : []),
     ...(m.referee_source_id ? [m.referee_source_id,m.referee_partner_id,m.referee_partner_name] : []),
     ...(!m.referee_id && m.referee_name ? [m.referee_name] : []),
     ...(m.referee_required===0 ? ["referee_off"] : []),
@@ -8953,6 +8981,12 @@ function getOperationState(tournamentId, desk = false) {
   const _vsDoneNow = finished.filter(m => m.winner_name !== "BYE" && m.loser_name !== "BYE" && !m.is_walkover).length;
   const vs_prev = _computeVsPrev(tournament, allMatches, _vsDoneNow);
 
+  const standby = desk ? [...index.nextRefs.values()].map(d => ({...d, key:dutyKey(d)})) : [];
+  const plan = desk && tournament.status === "ongoing" ? planCall(tables, callable, standby) : null;
+  if (plan?.release) {
+    const target = callable.find(m => m.id === plan.match);
+    plan.key = dutyKey([revision, target.op_token, ...plan.release.map(no => standby.find(d => d.table === no).key)]);
+  }
   return {
     tournament: {
       id: tournament.id, name: tournament.name, date: tournament.date,
@@ -8980,7 +9014,7 @@ function getOperationState(tournamentId, desk = false) {
     finished_count: finished.filter(m => m.winner_name !== "BYE" && m.loser_name !== "BYE" && !m.is_walkover).length,
     referee_queue: getRefereeQueue(tournamentId).filter(r=>!index.refereeError(null,{id:r.loser_id,name:r.loser_name})),
     event_stats: eventStats,
-    ...(desk ? { player_progress:index.players, referee_standby:[...index.nextRefs.values()].map(d=>({...d,key:dutyKey(d)})) } : {}),
+    ...(desk ? { player_progress:index.players, referee_standby:standby, call_plan:plan } : {}),
     total_matches: allMatches.length,
     progress: (() => {
       // 平均試合時間と推定終了時刻 (目安)。不戦勝/BYE は除外。
@@ -18264,7 +18298,7 @@ module.exports = {
   checkDrawReadiness, bracketRev, undoDraw, undoLast, getDrawLog, getBracketDrawDiff, importBracketRoundtrip, exportEntryBackup, previewEntryRestore, applyEntryRestore, getReviewMatches, resolveReviewMatch, undoReviewMatch,
   autoAdvanceByes, finishMatchOp, correctResult, callMatch, uncallMatch, assignReferee,
   generateTeamLeague, generateLeaguePlayoff, setLeagueTiebreak, computeLeagueStandings, getLeagueMatchResults, listLeagueEvents, summarizeTie, computePromotionSuggestion,
-  updateStandby, assignAnyReferee, setRefereeRequired, setOperationSettings, editMatch,
+  updateStandby, releaseForCall, assignAnyReferee, setRefereeRequired, setOperationSettings, editMatch,
   setCallCount, bumpCallCount,
   getPlayerRefereeLock, getPlayerPlayingLock,
   getEventPriority, getPlayerSurvivalByEvent,

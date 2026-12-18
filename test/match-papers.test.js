@@ -19,12 +19,12 @@ function call(m) {return ok(db.callMatch(m.id,1));}
 function issue(m,replace) {
   return ok(mp.issue(m.id,{tid:m.tournament_id,token:db.operationToken(db.getMatch(m.id)),replace}));
 }
-function finish(p,slot) {
+function finish(p,slot,loser=1) {
   const ticket=ok(mp.scan(p.ticket));
-  const r=ok(db.finishMatchOp(p.id,{paper:p.ticket,if_match:ticket.token,required:3,...score(slot)}));
+  const r=ok(db.finishMatchOp(p.id,{paper:p.ticket,if_match:ticket.token,required:3,...score(slot),loser_sets:loser}));
   assert.equal(r.winner_entrant_id,r["player"+slot+"_entrant_id"]);
   assert.equal(r.winner_sets,3);
-  assert.equal(r.loser_sets,1);
+  assert.equal(r.loser_sets,loser);
   assert.ok(mp.scan(p.ticket).error);
   return r;
 }
@@ -61,35 +61,70 @@ test("実運営デモの5種目107試合を初戦から全決勝まで進め、�
     for (const r of event.rows) if (r.players.every(p=>!p.from))
       expected.set(r.id,[2*r.position-1,2*r.position]);
   }
-  const codes=new Set();
-  for(let i=0;i<107;i++) {
-    let state=db.getOperationState(tid,true);
-    // 終盤は1番台へ集約する。閉じた台の待機と、最終対戦に残った選手の待機は本部で解除する。
-    if (!state.on_table.length) {
-      for (const d of state.referee_standby.filter(x=>x.table!==1)) ok(db.updateStandby(d.source,0,d.key));
-      state=db.getOperationState(tid,true);
-      if (!state.callable.some(g=>!g.is_blocked)) {
-        for (const d of state.referee_standby) ok(db.updateStandby(d.source,0,d.key));
-        state=db.getOperationState(tid,true);
+  // 24台に並行配置する。試合時間と勝敗は再現可能な順に変え、担当者が全台を解除する抜け道は使わない。
+  const codes=new Set(), live=new Map();
+  let clock=0, seed=1, peak=0, pairs=0;
+  const random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+  function schedule(m,p) {
+    assert.ok(!live.has(m.table_no));
+    live.set(m.table_no,{m,p,end:clock+7+Math.floor(17*random())});
+    peak=Math.max(peak,live.size);
+  }
+  for (const m of db.getOperationState(tid,true).on_table) schedule(m,issue(m));
+  while (codes.size<107) {
+    const state=db.getOperationState(tid,true);
+    const ids=new Set();
+    const check=id=>{assert.ok(id && !ids.has(id),"選手と審判の重複"); ids.add(id);};
+    for (const m of state.on_table) {
+      assert.equal(live.get(m.table_no).m.id,m.id);
+      check(m.player1_id);
+      check(m.player2_id);
+      if (/ダブルス/.test(m.event)) {
+        check(m.player1_partner_id);
+        check(m.player2_partner_id);
       }
+      if (m.referee_id) check(m.referee_id);
+      if (m.referee_partner_id) check(m.referee_partner_id);
     }
-    const m=state.on_table[0] || ok(db.callMatch(state.callable.find(g=>!g.is_blocked).id,1));
-    const p=issue(m);
+    for (const d of state.referee_standby) d.candidates.forEach(x=>check(x.id));
+    const plan=state.call_plan;
+    if (plan?.table) {
+      const duty=state.referee_standby.find(d=>d.table===plan.table);
+      const m=ok(db.callMatch(plan.match,plan.table,null,{expected_duty:duty?.key||"",print_paper:true}));
+      if (duty) {
+        assert.deepEqual([m.referee_id,m.referee_partner_id].filter(Boolean),duty.candidates.map(x=>x.id));
+        if (m.referee_partner_id) pairs++;
+      }
+      schedule(m,ok(mp.scan(m.paper_ticket)));
+      continue;
+    }
+    assert.ok(live.size,"全台が停止しました");
+    const {m,p,end}=[...live.values()].sort((a,b)=>a.end-b.end)[0];
+    clock=end;
+    live.delete(m.table_no);
+    assert.equal(p.court,m.table_no);
     assert.ok(!codes.has(p.ticket));
     codes.add(p.ticket);
     const pair=expected.get(m.id);
     assert.deepEqual(p.players.map(x=>x.no),pair);
     assert.equal(p.players[0].people.length,/ダブルス/.test(p.event)?2:1);
-    const slot=i%2+1;
-    const result=finish(p,slot);
+    const slot=random()<0.5?1:2;
+    const result=finish(p,slot,Math.floor(random()*3));
     if (p.nextId) {
       const next=expected.get(p.nextId)||[null,null];
       next[p.slot-1]=pair[slot-1];
       expected.set(p.nextId,next);
+      const row=ok(mp.nextRow(tid,p.nextId));
+      assert.equal(row.players[p.slot-1].no,pair[slot-1]);
+      assert.ok(mp.nextRow("別大会",p.nextId).error);
       assert.equal(db.getMatch(p.nextId)["player"+p.slot+"_entrant_id"],result.winner_entrant_id);
     }
   }
   assert.equal(codes.size,107);
+  assert.equal(peak,24);
+  assert.ok(pairs>0);
+  const last=db.getOperationState(tid,true);
+  assert.equal(last.referee_standby.length+last.on_table.length+last.waiting+last.callable.length,0);
   assert.ok(mp.list(tid).every(x=>x.ready && x.rows.length===x.finished));
   assert.equal(db.updateTournament(tid,{status:"completed"}).status,"completed");
 });
@@ -224,7 +259,9 @@ test("左右の山で番号が重なる場合は左右を残し、呼出取消�
   const p2=get();
   assert.ok(mp.scan(p.ticket).error);
   assert.equal(p2.serial,2);
-  assert.ok(db.finishMatchOp(a.id,{...score(1),paper:p2.ticket,if_match:"旧版",required:3}).error);
+  assert.equal(db.getMatch(a.id).court_revision,2);
+  assert.notEqual(p2.token,p.token);
+  assert.ok(db.finishMatchOp(a.id,{...score(1),paper:p2.ticket,if_match:p.token,required:3}).error);
   assert.ok(db.finishMatchOp(a.id,{...score(1),sets:[[0,11],[5,11],[9,11]]}).error);
   finish(p2,1);
   call(b);finish(get(),1);

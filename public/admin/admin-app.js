@@ -9790,6 +9790,7 @@ const O = {
    const desk = TT.operationDesk.build(O.state, base, {
      referee: A.entryOnly ? null : m => O.openChangeReferee(m),
      standby: A.entryOnly ? null : d => O.updateStandby(d),
+     resume: (m, duties, key) => O.resumeCall(m, duties, key),
      call: (match, table) => O.openCallFlow({ match, table }),
      open: m => A.entryOnly ? O.openAssignedActions(m) : enter(m),
      connect: () => O.shareVenue(),
@@ -9938,6 +9939,21 @@ const O = {
  O.reload();
  },
 
+ async resumeCall(match, duties, key) {
+ const tid = O.tournamentId;
+ if (tid !== match.tournament_id) return;
+ const names = duties.map(d => d.table+"番台　"+d.candidates.map(p=>p.name).join("・")).join("\n");
+ if (!confirm("本部操作　以下の台を閉じ、審判待機を解除しますか？\n"+names+"\n\n"+
+     match.event+"　"+match.round+"\n"+match.player1_name+" 対 "+match.player2_name+
+     "\n解除後に呼出先を確認します。")) return;
+ try {
+   const r = await api.post("/api/matches/"+match.id+"/referee",{release_for_call:key});
+   if (tid !== O.tournamentId) return;
+   if (r.error) toast(r.error,"err");
+   await O.reload();
+   if (r.ok && tid === O.tournamentId) O.openCallFlow({match});
+ } catch (_) { toast("接続と最新の審判待機状況を確認してください","err"); O.reload(); }
+ },
  async updateStandby(duty) {
  const names=duty.candidates.map(p=>p.name).join("・");
  if (!confirm(duty.table+"番台を閉じて、"+names+" の審判待機を解除しますか？\n解除後は別の試合に呼び出せます。")) return;
@@ -10241,16 +10257,29 @@ const O = {
    return toast(data.error || "進行中の大会を選択してください", "err");
  const snapshot = data || O.state;
  const pending = api.pendingTags();
- const callable = snapshot.callable.filter(m => (!fromCourt || (!m.is_blocked && !m.blocks?.length)) && !pending[m.id]);
- const excluded = (data?.excluded || 0) + snapshot.callable.length - callable.length;
+ const candidates = snapshot.callable.filter(m => (!fromCourt || (!m.is_blocked && !m.blocks?.length)) && !pending[m.id]);
+ const standby = new Set((snapshot.referee_standby || []).map(d=>d.table));
+ const assigned = m => m.referee_required===0 || m.referee_name;
+ const optionsFor = no => fromCourt && standby.has(no) ? candidates.filter(m=>!assigned(m)) : candidates;
+ let callable = optionsFor(opts.table);
+ const total = (data?.excluded || 0) + snapshot.callable.length;
+ const countLabel = h("div", { className:"field-label" });
+ const updateCount = () => {
+   const hidden = total - callable.length;
+   countLabel.textContent = "呼出可 "+callable.length+"試合"+(hidden?"　待機中など "+hidden+"試合を除外":"");
+ };
+ updateCount();
  const stale = message => { toast(message,"warn"); O.reload(); };
  if (opts.table && !snapshot.tables.some(t=>t.table_no===opts.table && !t.match))
    return stale("この台はすでに使用中です。空き台を選んでください。");
- if (!callable.length) return stale(excluded ? "今は呼べる対戦がありません。呼出順で待つ理由を確認してください。" : "現在、呼べる対戦がありません");
+ if (!callable.length && snapshot.call_plan?.release) return stale("審判待ちで停止中です。呼出一覧の「本部で解除を確認」をご覧ください。");
+ if (!callable.length && candidates.length) return stale("この台には待機中の審判がいます。審判指定のない空き台を選んでください。");
+ if (!callable.length) return stale(total ? "今は呼べる対戦がありません。呼出順で待つ理由を確認してください。" : "現在、呼べる対戦がありません");
  let selMatch = opts.match ? callable.find(x => x.id === opts.match.id) : null;
  if (opts.match && (!selMatch || opts.match.op_token && opts.match.op_token!==selMatch.op_token))
    return stale("この対戦は更新されました。最新の進行表から選んでください。");
- let selectedTable = opts.table || 0;
+ const plan = snapshot.call_plan;
+ let selectedTable = opts.table || (selMatch && (assigned(selMatch) ? plan?.empty : plan?.table)) || 0;
  let extraTables = [];
  let selectedRefereeId = "";
  let manualRefName = "";
@@ -10365,6 +10394,15 @@ const O = {
          else if (t.table_no !== selectedTable) extraTables.push(t.table_no);
        } else {
          selectedTable = t.table_no;
+         flowModal.querySelector(".modal-title").textContent = "コート "+selectedTable+" に試合を呼ぶ";
+         if (fromCourt) {
+           callable = optionsFor(selectedTable);
+           if (!callable.includes(selMatch)) selMatch = null;
+           if (!callable.some(m => (m.event||"その他") === evFilter)) evFilter = "all";
+           renderEvChips();
+           onMatchChange();
+           updateCount();
+         }
          const idx = extraTables.indexOf(t.table_no);
          if (idx >= 0) extraTables.splice(idx, 1);
        }
@@ -10483,14 +10521,15 @@ const O = {
 
  renderEvChips(); refreshChips(); refreshRefUI(); onMatchChange();
 
- const settings = h(fromCourt ? "details" : "div",{className:"cb-call-settings"},
-   fromCourt ? h("summary",{}, A.entryOnly ? "台を変更" : "台・審判を変更") : null,
+ const useSummary = fromCourt || !!(selectedTable && selMatch && !selMatch.is_blocked);
+ const settings = h(useSummary ? "details" : "div",{className:"cb-call-settings"},
+   useSummary ? h("summary",{}, A.entryOnly ? "台を変更" : "台・審判を変更") : null,
    h("div", { className: "field" }, h("label", { className: "field-label" }, "② コートを選ぶ"),tableChips,teamHint),
    A.entryOnly ? null : refSection);
  const body = h("div", {className:"cb-call-body"},
    warnEl,
    h("div", { className: "field" },
-     h("div", { className: "field-label" }, fromCourt ? "呼出可 "+callable.length+"試合"+(excluded?"　待機中など "+excluded+"試合を除外":"") : "① 対戦を選ぶ"),
+     fromCourt ? countLabel : h("div", { className: "field-label" }, "① 対戦を選ぶ"),
      evChipsWrap, search, matchListWrap),
    A.entryOnly ? null : dutyLine,settings
  );

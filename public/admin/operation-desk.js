@@ -24,7 +24,6 @@
     const busy = s.tables.filter(t => t.match).length;
     const free = s.tables.filter(t => !t.match).map(t => t.table_no).sort((a,b) => a-b);
     if (!free.includes(ui.table)) ui.table = 0;
-    const ready = matches.filter(m => !m.is_blocked).length;
     const byId = new Map(matches.map(m => [m.id,m]));
     const live = new Map(s.on_table.map(m => [m.id,m]));
     const stats = el("events");
@@ -36,6 +35,44 @@
         h("span", {}, active.length + "台", held ? h("strong", { className: "od-amber" }, " 待" + held) : null)));
     }
     const standby = s.referee_standby || [];
+    const plan = s.call_plan;
+    const suggested = plan?.table || free[0];
+    const hasRef = new Set(standby.map(d => d.table));
+    const needsEmpty = m => m.referee_required === 0 || m.referee_id || m.referee_name;
+    const targetFor = m => {
+      const no = ui.tab === 1 && ui.table || suggested;
+      return needsEmpty(m) && hasRef.has(no) ? free.find(n => !hasRef.has(n)) : no;
+    };
+    const waitingForCall = m => m.is_blocked || !!(free.length && !targetFor(m));
+    const ready = matches.filter(m => !waitingForCall(m)).length;
+    if (plan?.table && hasRef.has(plan.table)) {
+      const cell = map.querySelector('[data-court="'+plan.table+'"].is-empty');
+      if (cell) {
+        cell.classList.add("od-recommended");
+        cell.querySelector(".cb-event").textContent = "推奨";
+        cell.setAttribute("aria-label",cell.title+"　審判待機中の推奨台");
+      }
+    }
+    function guidance() {
+      if (!handlers.standby || !free.length || !matches.length) return null;
+      const match = byId.get(plan?.match);
+      if (plan?.release && match && handlers.resume) {
+        const duties = plan.release.map(no => standby.find(d => d.table === no));
+        return el("guide od-hold", el("match", h("strong", {}, "全台が空き、審判待ちで停止中"),
+          h("small", {}, match.event + "　" + match.round + "　" + pair(match)),
+          h("small", {}, duties.map(d => d.table+"番台　"+d.candidates.map(p=>p.name).join("・")).join(" ／ "))),
+          btn("本部で解除を確認", () => handlers.resume(match, duties, plan.key)));
+      }
+      if (plan?.table && hasRef.has(plan.table) && match) {
+        const n = plan.table;
+        return el("guide", el("match", h("strong", {}, n+"番台を優先　"+short(match.event)+" "+match.round),
+          h("small", {}, pair(match)),
+          h("small", {}, plan.held ? "この台の審判が終わるのを待つ対戦が"+plan.held+"試合あります。" :
+            "この台の審判が待機中です。")), btn(n+"番台に呼ぶ", () => handlers.call(match,n)));
+      }
+      if (!ready && busy) return el("guide", "今は呼べる対戦がありません。進行中の試合が終わると再判定します。");
+      return null;
+    }
     const dutyRow = d => el("duty", h("b",{},d.table+"番台"),
       h("span",{},d.candidates.map(p=>p.name).join("・"),
         h("small",{},d.candidates.length===2 ? "2人とも次戦終了まで呼出不可" : "次戦終了まで呼出不可")),
@@ -46,7 +83,12 @@
     const waiting = standby.length && handlers.standby ? el("duties",
       el("head",h("h2",{},"審判待機"),standby.length+"台"),standby.map(dutyRow)) : null;
     map.append(stats, board.querySelector(".cb-detail"));
-    if (waiting) map.append(waiting);
+    if (waiting) {
+      waiting.setAttribute("role","region");
+      waiting.setAttribute("aria-label","審判待機の一覧");
+      if (standby.length > 2) waiting.tabIndex=0;
+      map.append(waiting);
+    }
     function manage() {
       const lines=[...s.on_table].sort((a,b)=>a.table_no-b.table_no);
       const freeRefs=lines.filter(m=>!m.referee_name && m.referee_required!==0);
@@ -72,7 +114,9 @@
         ui.reason = ui.reason === m.id ? "" : m.id;
         refreshRows();
       }, { className: "od-why", "aria-expanded": String(ui.reason === m.id), "aria-label": pair(m) + "の待ち理由", "data-od": "m"+m.id });
-      return btn(free.length ? "呼出" : "満台", () => handlers.call(m, ui.tab === 1 ? (ui.table || free[0]) : 0),
+      const no = targetFor(m);
+      if (free.length && !no) return handlers.referee ? btn("審判管理",manage) : btn("待ち",null,{disabled:true});
+      return btn(free.length ? "呼出" : "満台", () => handlers.call(m, no),
         { className: "od-go", disabled: !free.length, "aria-label": pair(m) + "を呼出", "data-od": "m"+m.id });
     }
     function reasons(m) {
@@ -89,7 +133,7 @@
         h("small", {}, eventText(m.event), "　", m.round), h("strong", {}, pair(m)),
         ui.tab === 1 ? h("small", {}, [m.player1_team,m.player2_team].filter(Boolean).join("　／　")) : null),
         b ? el("amber", h("b", {}, b.player_name + (m.blocks.length > 1 ? " ほか" : "")), h("small", {}, short(b.label)))
-          : el("ok","呼出可"), button(m), reasons(m));
+          : free.length && !targetFor(m) ? el("amber","審判の指定あり") : el("ok","呼出可"), button(m), reasons(m));
     }
     function playerRow(row) {
       const groups = [[],[],[],[]];
@@ -130,7 +174,7 @@
         const active = document.activeElement?.dataset.od;
         const q = norm(ui.q[t]), filter = ui.filter[t];
         const filtered = rows.filter(x => x.text.includes(q) && (!filter || (tracking ?
-          filter === 1 ? x.events.length > 1 : filter === 3 ? !!x.p.referee : x.next?.is_blocked : x.m.is_blocked === (filter === 2))));
+          filter === 1 ? x.events.length > 1 : filter === 3 ? !!x.p.referee : x.next?.is_blocked : waitingForCall(x.m) === (filter === 2))));
         count.textContent = filtered.length + (tracking ? "人" : "試合");
         const children = filtered.slice(0, ui.limit[t]).map(x => tracking ? playerRow(x) : callRow(x.m));
         if (!children.length) children.push(el("empty", rows.length ? "条件に合う項目がありません" : tracking ? "出場枠はまだありません" : "呼出前の対戦はありません"));
@@ -141,11 +185,11 @@
       refreshRows();
       return el("queue", el("head", h("h2", {}, tracking ? "選手の進行状況" : t ? "対戦の呼び出し" : "次の呼び出し"), count,
         tracking ? capacity() : h("span", {}, "呼出可 " + ready + "　待ち " + (matches.length-ready))),
-        el("filter", input, filters), tracking ? el("columns", ["選手・所属","混合ダブルス","男女ダブルス","シングルス","現在の状況","操作"].map(x => h("b",{},x))) : null, target);
+        guidance(), el("filter", input, filters), tracking ? el("columns", ["選手・所属","混合ダブルス","男女ダブルス","シングルス","現在の状況","操作"].map(x => h("b",{},x))) : null, target);
     }
     function sequence() {
       const shortcuts = free.map(n => btn(n + "台", () => { ui.table = n; draw("t"+n); },
-        { "aria-pressed": String(n === (ui.table || free[0])), "data-od":"t"+n }));
+        { "aria-pressed": String(n === (ui.table || suggested)), "data-od":"t"+n }));
       const playing = [...s.on_table].sort((a,b) => (a.called_at || a.started_at).localeCompare(b.called_at || b.started_at));
       return el("b", el("sequence", el("head", h("h2", {}, "呼出先"), capacity()),
         el("free", shortcuts.length ? shortcuts : "空き台なし"), queue()),
