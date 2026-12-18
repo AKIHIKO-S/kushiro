@@ -270,6 +270,11 @@ Object.assign(A, {
 
  // URLハッシュから画面を復元 (ブラウザ戻る/進む対応)
  async handleHash() {
+ if (!A.entryOnly && TT.matchPaper && /^#paper=[\w-]{16}$/.test(location.hash)) {
+   const code = location.hash.slice(7);
+   history.replaceState(null,"",location.pathname+location.search+"#operations");
+   return TT.matchPaper.read(code, true);
+ }
  if (A.spectatorOnly) return A.showTab("operations", true);
  const target = location.hash;
  const request = A.pageRequest = (A.pageRequest || 0) + 1;

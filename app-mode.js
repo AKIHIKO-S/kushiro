@@ -120,6 +120,9 @@ function isApiAllowedInEntryMode(method, apiPath) {
 }
 
 const SPECTATOR_MODE_API = [
+  [new RegExp(`^${T}/papers$`), ["GET", "HEAD"]],
+  [new RegExp(`^${T}/papers/(approve|issue|printer)$`), ["POST"]],
+  [/^\/api\/match-paper\/scan$/, ["POST"]],
   [/^\/api\/qr\.svg$/, ["GET", "HEAD"]],
   [/^\/api\/(app-mode|health)$/, ["GET", "HEAD"]],
   [/^\/api\/auth\/session$/, ["GET", "HEAD", "DELETE"]],

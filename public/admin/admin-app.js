@@ -8461,6 +8461,7 @@ const O = {
  stop() {
    if (O.poller) clearInterval(O.poller);
    O.poller = null;
+   TT.matchPaper?.stop();
    O._closeOpsStream();
    O._selection = null;
    O._request = null;
@@ -11633,7 +11634,7 @@ const O = {
  );
  }
 
- return h("div", {}, header, matchInfo, O._playerDbLinks(m), inputs);
+ return h("div", {}, header, matchInfo, TT.matchPaper?.button(m), O._playerDbLinks(m), inputs);
  };
 
  let bodyContainer = h("div", {});

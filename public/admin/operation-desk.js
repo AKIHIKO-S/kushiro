@@ -1,4 +1,4 @@
-// 同じサーバーの進行表を、台・呼出順・選手の3通りで見る。端末で持つのは表示条件だけ。
+// 同じサーバーの進行表を、台・呼出順・選手・原本照合の4通りで見る。端末で持つのは表示条件だけ。
 (() => {
   "use strict";
   const { h } = TT;
@@ -36,7 +36,7 @@
     }
     map.append(stats, board.querySelector(".cb-detail"));
     const panel = el("content"), switcher = el("tabs");
-    const controls = el("controls", btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
+    const controls = el("controls", TT.matchPaper?.shortcut(id), btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
     board.classList.add("od-desk");
     board.replaceChildren(el("top", el("name", h("strong", {}, name),
       h("small", { className: "od-link", role: "status" }, handlers.connection())), controls, switcher), panel);
@@ -130,10 +130,10 @@
             () => handlers.open(m), {className:"od-running"}))));
     }
     function draw(focus) {
-      switcher.replaceChildren(choices(["A 台配置","B 呼出順","C 選手別"],ui.tab, i => {
+      switcher.replaceChildren(choices(["A 台配置","B 呼出順","C 選手別",...(TT.matchPaper ? ["D 原本照合"] : [])],ui.tab, i => {
         ui.tab = i; ui.reason = ""; draw("v"+i);
       }, "v"));
-      panel.replaceChildren(ui.tab === 0 ? el("a",map,queue()) : ui.tab === 1 ? sequence() : queue());
+      panel.replaceChildren(ui.tab === 0 ? el("a",map,queue()) : ui.tab === 1 ? sequence() : ui.tab===3 ? TT.matchPaper.ledger(s,handlers) : queue());
       if (focus) board.querySelector('[data-od="'+focus+'"]')?.focus({ preventScroll:true });
     }
     draw();

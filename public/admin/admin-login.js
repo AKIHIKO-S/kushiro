@@ -53,7 +53,7 @@ const A = {
  if (session?.key_login_first) A.keyEntry = true;
  if (!api.adminKey) {
    // 未ログイン: 画面の中身は組み立てず、ログインの案内だけを出す。#players 等の直接指定も通さない
-   A.showAuthGate();
+   A.showAuthGate(!A.entryOnly && /^#paper=[\w-]{16}$/.test(location.hash));
    if (initialOperatorInvite) A.openLogin(initialOperatorInvite);
    else if (session?.enrollment_required) A.openPasskeyEnrollment();
    else A.openLogin();
@@ -87,6 +87,7 @@ const A = {
  function resources(hash) {
    const page = hash.slice(1).split("/")[0];
    if (!A.entryOnly || A.spectatorOnly) return appScripts;
+   appScripts = appScripts.filter(src => key(src)!=="match-paper");
    if (["", "list", "tournaments"].includes(page)) {
      return appScripts.filter(src => ["admin-core", "entry-desk"].includes(key(src)));
    }

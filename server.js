@@ -357,6 +357,10 @@ function _idempSweep(now) {
 // 試合操作だけが、現在の権限と操作対象を確認した後にこの処理を呼ぶ。
 function replayMatchWrite(req, res, next) {
   const opId = (req.body && req.body.op_id) || req.get("X-Op-Id");
+  if (req.body?.if_match == null && /\/(call|uncall|finish|correct)$/.test(req.path) &&
+      db.matchPapers.isFixed(db.getMatch(req.params.id))) {
+    return res.status(409).json({ conflict:true,error:"最新の対戦票または原本照合を開いてください。" });
+  }
   if (!opId && req.body?.if_match == null) return next();
   if (opId && (typeof opId !== "string" || opId.length > 256)) return res.status(400).json({ error: "操作番号が不正です" });
   const cacheKey = JSON.stringify([req.auth?.principal_type, req.auth?.principal_id,
@@ -3011,6 +3015,7 @@ app.post("/api/players/:id/match-records", requireAdmin, (req, res) => {
 });
 // 試合戦績を削除 (手動・通常どちらも。通常はブラケット整合に注意)
 app.delete("/api/match-records/:id", requireLedgerOwner, (req, res) => {
+  if (db.matchPapers.isFixed(db.getMatch(req.params.id))) return res.status(409).json({error:"原本照合で固定中の試合は削除できません"});
   db.deleteMatch(req.params.id); res.json({ ok: true });
 });
 
@@ -3259,6 +3264,7 @@ app.put("/api/tournaments/:id", requireAdmin, (req, res) => {
   if (!cur) return res.status(404).json({ error: "大会が見つかりません" });
   if (occStale(cur, req.body)) return sendConflict(res, cur);
   const t = db.updateTournament(req.params.id, stripOcc(req.body));
+  if (t?.error) return res.status(409).json(t);
   if (!t) return res.status(404).json({ error: "大会が見つかりません" });
   res.json(t);
 });
@@ -3288,11 +3294,13 @@ app.get("/api/matches/:id", requireAdmin, (req, res) => {
   res.json(m);
 });
 app.put("/api/matches/:id", requireAdmin, (req, res) => {
+  if (db.matchPapers.isFixed(db.getMatch(req.params.id))) return res.status(409).json({error:"固定中の試合は原本照合から訂正してください"});
   const match = db.updateMatch(req.params.id, req.body);
   if (!match) return res.status(404).json({ error: "試合が見つかりません" });
   res.json(match);
 });
 app.delete("/api/matches/:id", requireLedgerOwner, (req, res) => {
+  if (db.matchPapers.isFixed(db.getMatch(req.params.id))) return res.status(409).json({error:"原本照合で固定中の試合は削除できません"});
   db.deleteMatch(req.params.id); res.json({ ok: true });
 });
 
@@ -5702,6 +5710,7 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
 app.post("/api/matches/:id/uncall", requireAdmin, replayMatchWrite, (req, res) => {
   const pre = db.getMatch(req.params.id);
   const before = db.snapshotMatchRows(pre ? [pre.id] : [req.params.id]);
+  if (pre && pre.status!=="on_table" && db.matchPapers.isFixed(pre)) return res.status(409).json({error:"進行中の試合だけを台から戻せます"});
   const r = db.uncallMatch(req.params.id);
   if (pre && !(r && r.error)) db.recordOp(pre.tournament_id, "uncall",
     `台から戻す: 台${pre.table_no || "?"}（${pre.player1_name || ""} vs ${pre.player2_name || ""}）`,
@@ -5770,6 +5779,7 @@ app.post("/api/matches/:id/recall", requireAdmin, replayMatchWrite, (req, res) =
 
 // 試合の手動編集 (任意のフィールド)
 app.put("/api/matches/:id/edit", requireAdmin, (req, res) => {
+  if (db.matchPapers.isFixed(db.getMatch(req.params.id))) return res.status(409).json({error:"固定中の試合は原本照合から訂正してください"});
   const r = db.editMatch(req.params.id, req.body || {});
   if (!r) return res.status(404).json({ error: "試合が見つかりません" });
   res.json(r);
@@ -5780,6 +5790,35 @@ app.put("/api/tournaments/:id/op-settings", requireAdmin, (req, res) => {
   const r = db.setOperationSettings(req.params.id, req.body || {});
   if (!r) return res.status(404).json({ error: "大会が見つかりません" });
   res.json(r);
+});
+
+// 対戦票のQRは試合を探すためだけに使う。発行・照会・確定には通常の管理権限が必要。
+function paperResponse(res, result) {
+  res.set("Cache-Control","private, no-store");
+  return res.status(result.error ? 409 : 200).json(result);
+}
+app.get("/api/tournaments/:id/papers", requireAdmin, (req,res) => {
+  paperResponse(res,db.matchPapers.list(req.params.id));
+});
+app.post("/api/tournaments/:id/papers/:action", requireAdmin, async (req,res) => {
+  const {id,action}=req.params;
+  if (!db.getTournament(id)) return res.status(404).json({error:"大会が見つかりません"});
+  const body=req.body || {};
+  if (action==="approve") return paperResponse(res,db.matchPapers.approve(id,body));
+  if (action==="printer" || (action==="issue" && typeof body.id==="string")) {
+    const r=action==="printer" ? db.matchPapers.claim(id,body) : db.matchPapers.issue(body.id,{...body,tid:id});
+    if (r.ticket) {
+      // フラグメントはリクエスト・アクセスログに送信されない。用紙には権限や個人情報を埋め込まない。
+      try {
+        r.qr=await QRCode.toDataURL(appOriginOf(req)+"/admin/#paper="+r.ticket,{margin:4,scale:8,errorCorrectionLevel:"M"});
+      } catch (_) { return paperResponse(res,{error:"QRコードを作成できません。対戦票を再発行してください"}); }
+    }
+    return paperResponse(res,r);
+  }
+  res.status(400).json({error:"操作を指定してください"});
+});
+app.post("/api/match-paper/scan", requireAdmin, (req,res) => {
+  paperResponse(res,db.matchPapers.scan(req.body?.code));
 });
 
 app.post("/api/matches/:id/finish", requireAdmin, replayMatchWrite, (req, res) => {
@@ -6625,7 +6664,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
-        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|match-paper|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       res.setHeader("Cache-Control", cacheControl);

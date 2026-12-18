@@ -3605,6 +3605,10 @@ function createTournament(data) {
 function updateTournament(id, data) {
   const existing = stmts.getTournament.get(id);
   if (!existing) return null;
+  if (data.status === "completed" && existing.status !== "completed") {
+    const error = matchPapers.closeError(id);
+    if (error) return { error };
+  }
   stmts.updateTournament.run({
     id,
     name: data.name ?? existing.name,
@@ -7915,7 +7919,9 @@ function advanceWinnerInline(nextMatchId, slot, player) {
     opStmts.setStatus.run("pending", nextMatchId);
   }
   // 片方BYEの場合は自動進行
-  if (updated.player1_name === "BYE" && updated.player2_name && updated.player2_name !== "BYE") {
+  if (updated.player1_name === "BYE" && updated.player2_name === "BYE") {
+    finishMatchInternal(nextMatchId, { both_absent: true, sets: [], auto: true });
+  } else if (updated.player1_name === "BYE" && updated.player2_name && updated.player2_name !== "BYE") {
     finishMatchInternal(nextMatchId, { winner_slot: 2, sets: [], auto: true });
   } else if (updated.player2_name === "BYE" && updated.player1_name && updated.player1_name !== "BYE") {
     finishMatchInternal(nextMatchId, { winner_slot: 1, sets: [], auto: true });
@@ -7930,7 +7936,8 @@ function finishMatchInternal(matchId, data) {
   const p1 = { id: m.player1_id, entrant_id: m.player1_entrant_id, name: m.player1_name, team: m.player1_team };
   const p2 = { id: m.player2_id, entrant_id: m.player2_entrant_id, name: m.player2_name, team: m.player2_team };
   let winner, loser;
-  if (data.winner_slot === 1) { winner = p1; loser = p2; }
+  if (data.both_absent === true) { winner = {}; loser = {}; }
+  else if (data.winner_slot === 1) { winner = p1; loser = p2; }
   else if (data.winner_slot === 2) { winner = p2; loser = p1; }
   // winner_id は実プレイヤーに一致する場合のみ採用。どちらにも一致しなければ
   // 黙って player2 を勝者にせず null を返す(誤った勝者記録/ブラケット破壊を防ぐ)。
@@ -8009,7 +8016,7 @@ function finishMatchInternal(matchId, data) {
     loser_sets: data.loser_sets ?? ls,
   });
   // 不戦勝(W.O.)/BYE は DB戦績・参加記録に算入しないようフラグ
-  const isWO = !!data.walkover || winner.name === "BYE" || loser.name === "BYE";
+  const isWO = data.both_absent === true || !!data.walkover || winner.name === "BYE" || loser.name === "BYE";
   sqlite.prepare("UPDATE matches SET is_walkover=? WHERE id=?").run(isWO ? 1 : 0, matchId);
 
   // セットカウント速報は確定値に役目を引き継いで消す(completed後に暫定 2-1 が残らない)
@@ -8058,7 +8065,8 @@ function finishMatchInternal(matchId, data) {
 
   // 勝者を次の試合へ
   if (m.next_match_id) {
-    advanceWinnerInline(m.next_match_id, m.next_slot, winner);
+    advanceWinnerInline(m.next_match_id, m.next_slot, data.both_absent === true ? {name:"BYE"} : winner);
+    matchPapers.enqueue(m.next_match_id);
   }
   });
   applyFinish();
@@ -8106,7 +8114,9 @@ function correctResult(matchId, data) {
 
   // 新しい結果で勝者を特定できることを先に検証 (途中で失敗してブラケットを壊さないため)
   data = data || {};
-  if (!(data.winner_slot === 1 || data.winner_slot === 2 || data.winner_id)) {
+  const mismatch = matchPapers.guard(m) || matchPapers.validateResult(m,data,true);
+  if (mismatch) return mismatch;
+  if (!(data.both_absent === true || data.winner_slot === 1 || data.winner_slot === 2 || data.winner_id)) {
     return { error: "勝者を特定できません (winner_slot か winner_id が必要です)" };
   }
 
@@ -8253,6 +8263,10 @@ function undoReviewMatch(tournamentId, matchId, by) {
 }
 
 function finishMatchOp(matchId, data) {
+  const m = stmts.getMatch.get(matchId);
+  if (!m) return null;
+  const mismatch = matchPapers.guard(m) || matchPapers.validateResult(m,data);
+  if (mismatch) return mismatch;
   const result = finishMatchInternal(matchId, data);
   // 同じ台で次の試合がある場合、敗者を自動審判アサイン (敗者審判ルール)
   // ※ 実運用では「次の呼出時」に同じ台で待機している敗者を referee に指定するロジックで十分
@@ -8397,6 +8411,8 @@ function callMatch(matchId, tableNo, refereeId, opts) {
   opts = opts || {};
   const m = stmts.getMatch.get(matchId);
   if (!m) return { error: "試合が見つかりません" };
+  const mismatch = matchPapers.guard(m);
+  if (mismatch) return mismatch;
   if (m.status !== "pending") return { error: "呼べる状態ではありません (status=" + m.status + ")" };
 
   const t = stmts.getTournament.get(m.tournament_id);
@@ -8487,6 +8503,7 @@ function callMatch(matchId, tableNo, refereeId, opts) {
     clearLiveScore(matchId);   // 前回コート投入時の速報が残らないように(再呼出で古い 2-1 が出る事故防止)
     if (extrasStr) sqlite.prepare(`UPDATE matches SET extra_tables = ? WHERE id = ?`).run(extrasStr, matchId);
     if (refAssign) opStmts.setReferee.run(refAssign.id, refAssign.name, matchId);
+    matchPapers.enqueue(matchId);
   });
   applyTx();
 
@@ -9207,6 +9224,10 @@ function setBracketLock(tournamentId, event, locked) {
   try { cfg = typeof t.event_config === "string" ? JSON.parse(t.event_config || "[]") : (t.event_config || []); } catch (e) { cfg = []; }
   let c = cfg.find(x => x && x.name === event);
   if (!c) { c = { name: event, type: /ダブルス|団体/.test(event) ? "doubles" : "singles", fee: 0, note: "ロック設定" }; cfg.push(c); }
+  if (!locked) {
+    const blocked = matchPapers.unlock(tournamentId,event);
+    if (blocked) return blocked;
+  }
   c.bracket_locked = !!locked;
   sqlite.prepare("UPDATE tournaments SET event_config=?, updated_at=datetime('now','localtime') WHERE id=?")
     .run(JSON.stringify(cfg), tournamentId);
@@ -18180,7 +18201,10 @@ try {
 
 const getRecordHistory = require("./lib/record-history").installRecordHistory(sqlite);
 
+const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash });
+
 module.exports = {
+  matchPapers,
   kushiro: require("./lib/kushiro-league")({ sqlite, entrantMembers, isConfirmedEntry, generateTeamLeague,
     computeLeagueStandings, getLeagueMatchResults, finishMatchOp, correctResult, resolvePlayerId }),
   getRecordHistory,
