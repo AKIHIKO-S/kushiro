@@ -8255,7 +8255,7 @@ Object.assign(A, {
        h("button", { className: "btn btn-sm btn-danger", onClick: () => A.ownerPurgePII() }, "連絡先を消す")]),
      card("選手マージ履歴 / 取り消し", "選手の重複統合の履歴。統合元IDは「統合済み」として残るため、誤統合をここから分離(取り消し)できます。", [
        h("button", { className: "btn btn-sm", onClick: () => A.ownerMergeHistory() }, "履歴を見る")]),
-     card("監査ログ", "オーナー操作の履歴（いつ・何を・実施者・IP）。", [
+     card("監査ログ", "運営アカウントのログイン履歴と管理操作の記録。", [
        h("button", { className: "btn btn-sm btn-ghost", onClick: () => A.ownerAudit() }, "監査ログを見る")]),
      h("div", { className: "text-xs text-sub", style: { marginTop: "8px", display: "flex", gap: "8px", alignItems: "center" } },
        "実施者: ", h("b", {}, A.ownerOperator() || "(未設定)"),
@@ -8378,6 +8378,18 @@ Object.assign(A, {
    const body = h("div", {});
    const security = r.json?.security;
    const stamp = value => new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+   const loginLog = r.json?.login_log;
+   const loginLabels = { email_code: "メール認証", passkey: "パスキー", passkey_reauth: "パスキーで再確認",
+     backup_code: "予備コード", trusted_device: "登録済み端末" };
+   const logins = h("details", { open: true, style: { marginBottom: "16px", overflowWrap: "anywhere" } },
+     h("summary", { className: "font-bold" }, "ログイン履歴（日本時間・最新200件）"));
+   if (!r.ok || loginLog === null) logins.append("ログイン履歴を取得できませんでした。");
+   else if (!Array.isArray(loginLog)) logins.append("ログイン履歴は、個人アカウントでログインしたオーナーのみ確認できます。");
+   else if (!loginLog.length) logins.append("ログイン履歴はまだありません。");
+   else for (const e of loginLog) logins.append(h("div", { style: { borderBottom: "1px solid var(--border)", padding: "6px 0" } },
+     h("time", { dateTime: new Date(e.occurred_at).toISOString(), className: "text-sub" }, stamp(e.occurred_at)), "　",
+     h("b", {}, e.name || "氏名未登録"), "　", e.operator, "　", loginLabels[e.method] || "認証"));
+   body.append(logins);
    const section = h("details", { style: { marginBottom: "16px", overflowWrap: "anywhere" } },
      h("summary", { className: "font-bold" }, "セキュリティ記録・通知状況（日本時間）"));
    if (!security) section.append("記録を取得できませんでした。");

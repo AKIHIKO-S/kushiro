@@ -205,6 +205,13 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
     assert.equal(guarded.headers.get("x-ktta-confirm"), "owner", path);
   }
   const audit = await (await request("/api/owner/audit", { cookie: ownerCookie })).json();
+  const operator = account => "acct-" + account.id.slice(0, 8);
+  assert.ok(audit.login_log.some(e => e.operator === operator(general) && e.method === "email_code" && e.name === "合成 担当"));
+  assert.ok(audit.login_log.some(e => e.operator === operator(owner) && e.method === "passkey_reauth"));
+  assert.ok(audit.login_log.some(e => e.operator === operator(owner) && e.method === "passkey"));
+  const loginAudit = cookie => request("/api/owner/audit", { cookie });
+  assert.equal((await loginAudit()).status, 403);
+  assert.equal((await loginAudit(generalCookie)).status, 403);
   for (const kind of ["approved", "critical"]) {
     for (const path of ["/api/players/:id/merge", "/api/player-merges/:id/undo"])
       assert.ok(audit.security.events.some(e => e.kind === kind && e.route === path), path);
@@ -254,6 +261,13 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   assert.equal((await post(auth + "/backup-code", { challenge: again.challenge, code: backup })).status, 401);
   const renewed = await enroll(header(recovery), authenticator(origin));
   assert.equal((await who(renewed)).principal_type, "owner");
+  const logResponse = await loginAudit(renewed);
+  assert.equal(logResponse.headers.get("cache-control"), "no-store");
+  const { login_log: logins } = await logResponse.json();
+  assert.equal(logins.filter(e => e.method === "backup_code").length, 1, "使用済みの予備コードは履歴を増やさない");
+  assert.ok(logins.every(e => Number.isSafeInteger(e.occurred_at) &&
+    Object.keys(e).sort().join(",") === "method,name,occurred_at,operator"));
+  assert.doesNotMatch(JSON.stringify(logins), /@example\.invalid|Fixture-pass1/);
   const approved = await confirm("/api/owner/operators/" + general.id + "/passkey-recovery", {}, renewed);
   assert.equal(approved.status, 200);
   assert.equal((await who(generalCookie)).authenticated, false);
@@ -316,6 +330,9 @@ test("本番向け: 共通キーは指定した時間・回線だけ。閉じた
   const admitted = await attempt("owner", "fixture-owner");
   assert.equal(admitted.status, 200);
   assert.equal((await request("/api/owner/operators", { ip, cookie: header(admitted) })).status, 200);
+  const emergencyAudit = await request("/api/owner/audit", { ip, cookie: header(admitted) });
+  assert.equal(emergencyAudit.status, 200);
+  assert.equal((await emergencyAudit.json()).login_log, undefined);
   const admin = await attempt("admin", "fixture-admin");
   assert.equal(admin.status, 200);
   assert.equal((await request("/api/tournaments", { ip, cookie: header(admin) })).status, 200);

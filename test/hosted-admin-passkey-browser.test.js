@@ -173,6 +173,21 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
 
   now += 16 * 60_000;
   await page.evaluate(() => { A.openOwnerPanel(); });
+  await page.getByRole("button", { name: "監査ログを見る" }).click();
+  const audit = page.getByRole("dialog", { name: "オーナー監査ログ" });
+  const logins = audit.locator("details").filter({ hasText: "ログイン履歴" });
+  await logins.locator("time").first().waitFor();
+  const auditText = await logins.innerText();
+  assert.match(auditText, /合成 運営担当.*メール認証/);
+  assert.match(auditText, /acct-[0-9a-f]{8}/);
+  assert.match(auditText, /パスキー/);
+  assert.doesNotMatch(auditText, /@example\.invalid/);
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    const size = await dialogSize();
+    assert.ok(size.scroll <= size.width + 1, JSON.stringify(size));
+  }
+  await audit.getByRole("button", { name: "閉じる", exact: true }).last().click();
   await page.getByRole("button", { name: "権限付与設定を開く" }).click();
   page.once("dialog", d => d.accept());
   await page.getByRole("button", { name: staffEmail + " にオーナー権限を付ける" }).click();

@@ -41,8 +41,21 @@ test("大会DBの復元ではログイン状態と端末の通知購読を戻さ
       const env = { DB_PATH: path.join(dir, "fixture.db"), SNAPSHOT_DIR: snapshots, FIXTURE_SNAPSHOT: snapshot.name,
         KTTA_RECOVERY_SNAPSHOT: mode === "recovery" ? snapshot.name : "" };
       fs.copyFileSync(source, path.join(snapshots, snapshot.name));
-      // 正規の空の運営DBだけ用意する。スタッフの鍵・パスワード・メールは作らない。
-      boot(env, 'require("./lib/operator-accounts").createOperatorAccounts(process.env.DB_PATH).list()');
+      // 架空アカウントのログイン履歴が大会DBの復元で巻き戻らないことも確かめる。
+      boot(env, `
+        const assert = require("node:assert/strict");
+        const a = require("./lib/operator-accounts").createOperatorAccounts(process.env.DB_PATH);
+        (async () => {
+          const invite = a.issue("restore-login@example.invalid");
+          const { id } = await a.accept(invite.token, "Fixture-pass1", "合成 運営担当");
+          assert.ok(a.createSession(id, null, "email_otp", "email_code"));
+          const d = require("better-sqlite3")(process.env.DB_PATH + ".operators.db", { readonly: true });
+          const [record] = d.prepare("SELECT * FROM operator_login_audit").all();
+          assert.deepEqual(Object.keys(record).sort(), ["account_id", "id", "method", "occurred_at"]);
+          assert.equal(record.account_id, id);
+          d.close();
+        })().catch(() => { process.exitCode = 1; });
+      `);
       const staffPath = env.DB_PATH + ".operators.db", staffBefore = fs.readFileSync(staffPath);
       if (mode === "recovery") {
         new Database(env.DB_PATH).close();
@@ -80,7 +93,7 @@ test("大会DBの復元ではログイン状態と端末の通知購読を戻さ
         assert.equal(original.prepare("SELECT count(*) AS n FROM coach_members WHERE login_code LIKE 'locked:%'").get().n, 0);
       }
       finally { original.close(); }
-      assert.ok(fs.readFileSync(staffPath).equals(staffBefore), "別管理の運営DBは書き換えない");
+      assert.ok(fs.readFileSync(staffPath).equals(staffBefore), "別管理の運営DBとログイン履歴は書き換えない");
     });
   }
 });

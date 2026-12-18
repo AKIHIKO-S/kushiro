@@ -1144,8 +1144,8 @@ function passkeyDeviceName(ua) {
   return /iPhone/.test(s) ? "iPhone" : /iPad/.test(s) ? "iPad" : /Android/.test(s) ? "Android"
     : /Macintosh/.test(s) ? "Mac" : /Windows/.test(s) ? "Windows" : "端末";
 }
-function finishOperatorLogin(req, res, accountId, passwordHash, method = "") {
-  const login = db.operatorAccounts.createSession(accountId, passwordHash, method);
+function finishOperatorLogin(req, res, accountId, passwordHash, method, loginMethod) {
+  const login = db.operatorAccounts.createSession(accountId, passwordHash, method, loginMethod);
   if (!login) return null;
   const previous = cookieValue(req, SESSION_COOKIE);
   if (previous) {
@@ -1180,7 +1180,7 @@ app.post("/api/auth/admin/password", requireSameOrigin, operatorLoginLimit, oper
     if (!checked.id) return denied();
     const security = db.operatorAccounts.security;
     if (!PASSKEY_REQUIRED && security.isTrusted(checked.id, cookieValue(req, TRUSTED_COOKIE))) {
-      const done = finishOperatorLogin(req, res, checked.id, checked.passwordHash);
+      const done = finishOperatorLogin(req, res, checked.id, checked.passwordHash, "", "trusted_device");
       return done ? res.json(done) : denied();
     }
     const started = security.begin(checked.id, checked.passwordHash);
@@ -1215,7 +1215,7 @@ function codeLogin(backup) {
       // 登録済みでもメール確認で通常業務に入れる。認証設定とオーナー権限は追加で付与しない。
       const method = !PASSKEY_REQUIRED ? "" : backup ? "enroll"
         : security.hasPasskey(result.accountId) ? "email_operator" : "email_otp";
-      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, method);
+      const done = finishOperatorLogin(req, res, result.accountId, result.passwordHash, method, backup ? "backup_code" : "email_code");
       if (!done) return res.status(401).json({ error: CODE_ERRORS.expired[1], restart: true });
       if (backup) db.logOwnerAction({ action: "運営アカウント:予備コードでログイン " + accountAuditCode(result.accountId) });
       else if (!PASSKEY_REQUIRED && remember === true) {
@@ -1269,7 +1269,8 @@ app.post("/api/auth/admin/passkey/verify", requireSameOrigin, passkeyLimit, asyn
     const account = req.body?.reauth === true ? currentPasskeyAccount(req) : null;
     if (req.body?.reauth === true && !account) return res.status(401).json({ error: "パスキーでログインし直してください" });
     const result = await db.operatorAccounts.security.authenticate(req.body?.flow, req.body?.response, site, account);
-    const done = result.accountId && finishOperatorLogin(req, res, result.accountId, null, "passkey");
+    const done = result.accountId && finishOperatorLogin(req, res, result.accountId, null, "passkey",
+      req.body?.reauth === true ? "passkey_reauth" : "passkey");
     if (!done) return res.status(401).json({ error: PASSKEY_REQUIRED ? "このパスキーでは認証できません。登録済みのパスキーを選んでください"
       : "このパスキーではログインできません。メールアドレスとパスワードでログインしてください" });
     db.logOwnerAction({ action: "運営アカウント:パスキーでログイン " + accountAuditCode(result.accountId) });
@@ -5495,7 +5496,17 @@ app.get("/api/owner/configured", (req, res) => res.json({ configured: PASSKEY_RE
 app.get("/api/owner/audit", requireArchiveOwner, (req, res) => {
   let security = null;
   try { security = securityMonitor.report(); } catch { console.error("[security] 監査記録を取得できませんでした"); }
-  res.set("Cache-Control", "no-store").json({ log: db.getOwnerAudit(req.query.limit), security });
+  // 個人を表示する記録は、緊急共通キーではなく本人確認済みの個人オーナーだけに返す。
+  const s = sessionOf(req);
+  let loginLog;
+  if (s?.kind === "account" && s.principal_type === "owner") {
+    try {
+      loginLog = db.operatorAccounts.listLoginAudit().map(({ account_id, ...row }) => ({
+        ...row, operator: accountAuditCode(account_id),
+      }));
+    } catch { loginLog = null; console.error("[security] ログイン履歴を取得できませんでした"); }
+  }
+  res.set("Cache-Control", "no-store").json({ log: db.getOwnerAudit(req.query.limit), security, login_log: loginLog });
 });
 app.get("/api/owner/access-audit", requireArchiveOwner, (req, res) => res.json({ log: db.listAccessAudit(req.query.limit) }));
 // DB全体の保存(.dbダウンロード)。一貫スナップショットを生成してそのまま返す=全PIIを含む最重要操作。

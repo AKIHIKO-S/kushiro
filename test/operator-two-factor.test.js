@@ -184,6 +184,7 @@ test("④ コードを聞かない端末は本人だけに効き、解除と再�
   const sent = codes.length;
   const again = await post("/api/auth/admin/password", { email, password: PW }, trusted);
   assert.ok(session(again), "覚えた端末はコードなし");
+  assert.deepEqual(accounts.listLoginAudit().filter(x => x.account_id === id).map(x => x.method), ["trusted_device", "email_code"]);
   assert.equal(codes.length, sent);
   assert.equal((await post("/api/auth/admin/password", { email, password: "Wrong-pass9" }, trusted)).status, 401, "パスワードは省けない");
   const other = await (await post("/api/auth/admin/password", { email: "trust-other@example.invalid", password: PW }, trusted)).json();
