@@ -208,13 +208,19 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
     await full.waitFor();
     now += 16 * 60_000;
     page.once("dialog", d => d.accept());
+    const changes = [];
+    page.on("response", res => {
+      if (res.url() === origin + "/api/app-mode" && res.request().method() === "PUT") {
+        changes.push([res.status(), res.headers()["x-ktta-confirm"]]);
+      }
+    });
     await full.click();
-    await page.getByRole("dialog", { name: "オーナーの本人確認" }).getByRole("button", { name: "パスキーで本人確認" }).click();
     await modes.locator('button[aria-pressed="true"]').filter({ hasText: "大会運営" }).waitFor();
     page.once("dialog", d => d.accept());
     await entry.click();
     await page.waitForFunction(() => document.documentElement.dataset.appMode === "entry" && document.documentElement.dataset.operatorRole === "owner");
     assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);
+    assert.deepEqual(changes, [[200, undefined], [200, undefined]], "本人確認から15分以上経過後もモード切替は追加認証不要");
   } finally { process.env.KTTA_APP_MODE = "entry"; }
   assert.deepEqual(exceptions, []);
 });

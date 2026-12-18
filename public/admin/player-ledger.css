@@ -722,6 +722,8 @@
 @media(max-width:790px){
  #tab-players .card:has(#playerLedger:not([hidden]) [data-pane=list])>:is(.card-head,.player-mode),
  #playerLedger .pl-toolbar{display:none}
+ /* モード切替が1段増えても、検索結果の先頭をすぐ選べるようにする。 */
+ html.desk-head-only #tab-players .card:has(#playerLedger:not([hidden]) [data-pane=list]){padding-top:2px;border-top:0}
  #playerLedger .pl-main[data-pane=list], #playerLedger .pl-list{margin:0}
  #playerLedger .rail-head{align-items:center;gap:8px;padding-bottom:8px}
  #playerLedger .pl-hits{margin-right:auto}

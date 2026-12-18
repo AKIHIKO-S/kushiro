@@ -5398,11 +5398,17 @@ app.post("/api/admin/snapshots/restore", requireSnapshotOwner, requireCriticalOw
   if (r.restart_required) _restartAfterResponse(res, "snapshot:" + name);
 });
 
-// ─── オーナー (上級管理者) 専用ルート ───────────────────────────
-// 鍵検証だけを行う(UIのロック解除に使用)。成功で操作可能を示す。
-app.get("/api/owner/verify", requireArchiveOwner, (req, res) => res.json({ ok: true }));
-// モード切替はオーナー限定。本番はパスキーで認証し、既存のデータには触れない。
-app.put("/api/app-mode", requireOwner, requireRecentOwnerPasskey, (req, res) => {
+// モードの切替は日常の進行業務。運営のログインと同一サイトからの操作を確認する。
+function requireModeOperator(req, res, next) {
+  // 旧ヘッダーが有効な会場端末では、従来の上級キーだけでも引き続き切り替えられる。
+  const session = sessionOf(req);
+  if (!session && ALLOW_LEGACY_KEY_HEADERS && OWNER_KEY && req.get("X-Owner-Key")) {
+    return requireOwner(req, res, next);
+  }
+  if (!ADMIN_KEY && !["admin", "owner"].includes(session?.principal_type)) return res.status(401).json({ error: "運営担当者のログインが必要です" });
+  return requireAdmin(req, res, next);
+}
+app.put("/api/app-mode", requireModeOperator, (req, res) => {
   const mode = String((req.body && req.body.mode) || "");
   if (!appMode.MODES.includes(mode)) return res.status(400).json({ error: "mode は full / entry のどちらかです" });
   if (appMode.MODES.includes(process.env.KTTA_APP_MODE)) {
@@ -5412,6 +5418,9 @@ app.put("/api/app-mode", requireOwner, requireRecentOwnerPasskey, (req, res) => 
   auditOwner(req, "app_mode:" + mode, mode);
   res.json({ mode });
 });
+// ─── オーナー (上級管理者) 専用ルート ───────────────────────────
+// 鍵検証だけを行う(UIのロック解除に使用)。成功で操作可能を示す。
+app.get("/api/owner/verify", requireArchiveOwner, (req, res) => res.json({ ok: true }));
 // オーナー機能が構成されているか(鍵不要・真偽のみ)。UIが入口を出すかの判定用。鍵自体は漏らさない。
 app.get("/api/owner/configured", (req, res) => res.json({ configured: PASSKEY_REQUIRED || !!OWNER_KEY }));
 // オーナー監査ログ。
@@ -6159,7 +6168,13 @@ app.get("/api/public/tournaments/:id/bracket/export", requirePublicTournament, (
   }
 });
 
-app.post("/api/tournaments/:id/bracket/import", requireAdmin, requireCriticalOwner, blockOngoingBracketEdit, (req, res) => {
+// 申込との照合・通常取込は進行担当が行う。複数種目の中にある強制上書きも、書き込む前に一括して保護する。
+function requireBracketOverwrite(req, res, next) {
+  const forced = part => !!part?.force || (Array.isArray(part?.brackets) && part.brackets.some(forced));
+  if (req.body?.dry_run || !forced(req.body)) return next();
+  return requireCriticalOwner(req, res, next);
+}
+app.post("/api/tournaments/:id/bracket/import", requireAdmin, blockOngoingBracketEdit, requireBracketOverwrite, (req, res) => {
   const _ev = req.body && req.body.event;
   if (_ev && bracketRevStale(req.params.id, _ev, req.body)) return sendBracketConflict(res, req.params.id, _ev);
   // dry_run: 何も書き込まず、申込との結びつき(表にいない申込者・申込のない人・1人に決められない人)を返す。

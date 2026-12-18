@@ -419,7 +419,10 @@
   let promptedSession;
   async function prompt(session, { afterReauth = false } = {}) {
     if (session?.kind !== "account" || !session.expires_at || !supported()) return;
-    if (session.passkey_required && !session.passkey_prompt) return;
+    // 当日の台割・結果入力やQRの読み取りを、任意の登録案内で遮らない。
+    const onDuty = () => ["full", "spectator"].includes(document.documentElement?.dataset.appMode) ||
+      /^#(?:operations(?:\/|$)|paper=)/.test(root.location?.hash || "");
+    if (onDuty() || (session.passkey_required && !session.passkey_prompt)) return;
     const key = "ktta_passkey_reminder";
     const mark = (session.principal_id || "") + ":" + session.expires_at;
     const alreadyShown = () => {
@@ -430,7 +433,7 @@
     let status;
     try { status = await api.get("/api/auth/admin/security"); } catch { return; }
     if (!status?.passkey_available || status.error || !Array.isArray(status.passkeys) || status.passkeys.length) return;
-    if (alreadyShown() || (!afterReauth && document.querySelector(".modal-bg"))) return;
+    if (onDuty() || alreadyShown() || (!afterReauth && document.querySelector(".modal-bg"))) return;
     promptedSession = mark;
     try { root.localStorage.setItem(key, mark); } catch { /* ページ内の記録だけ使う */ }
     const feedback = feedbackLine("lsReminderFeedback");

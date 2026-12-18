@@ -1,8 +1,4 @@
-// モード切替(申込集計 / 大会運営)の権限の回帰テスト。
-// 守らせる不変条件:
-//   ① 切替APIは、オーナー権限(オーナーキー)だけが通る。一般の運営(管理キー)は拒否される
-//   ② 管理画面は、オーナー権限でないアカウントには切替ボタンを出さない
-// 実行: node --test test/mode-switch-auth.test.js(①は待ち受けできる環境=CIで動く)
+// モードの切替は運営担当者の通常業務。未ログインや観戦専用の端末には開放しない。
 process.env.DB_PATH = ":memory:";
 delete process.env.KTTA_APP_MODE;
 process.env.ADMIN_KEY = "fixture-admin-key";
@@ -13,13 +9,26 @@ const { once } = require("node:events");
 const fs = require("fs");
 const path = require("path");
 
-test("② 切替ボタンはオーナー権限のときだけ作る", () => {
+const vm = require("node:vm");
+
+test("運営担当者とオーナーに切替ボタンを表示し、観戦専用・未ログインでは隠す", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "public", "admin", "admin-core.js"), "utf8");
-  assert.ok(/if \(!\(A\.session && A\.session\.owner\)\) \{ box\.hidden = true; return box; \}/.test(source));
-  assert.ok(source.includes("A.renderModeSwitch();   // 権限が分かったので"), "権限が分かった時点で表示を作り直す");
+  const method = source.slice(source.indexOf(" buildModeSwitch() {"), source.indexOf(" renderModeSwitch() {"));
+  const A = { entryOnly: true };
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children, append(...nodes) { this.children.push(...nodes); } });
+  const build = vm.runInNewContext("({" + method + "}).buildModeSwitch", { A, h });
+  assert.equal(build().hidden, true);
+  for (const owner of [false, true]) {
+    A.session = { kind: "account", owner };
+    assert.deepEqual(build().children.map(b => b.children[0]), ["申込集計", "大会運営"]);
+  }
+  A.appModeLocked = true;
+  assert.equal(build().children[1].attrs.disabled, "");
+  A.spectatorOnly = true;
+  assert.equal(build().hidden, true);
 });
 
-test("① 切替APIはオーナーだけ(一般の運営は拒否)", async t => {
+test("運営とオーナーどちらでも切替でき、未ログインや無効なキーでは拒否する", async t => {
   const { app } = require("../server");
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -27,7 +36,9 @@ test("① 切替APIはオーナーだけ(一般の運営は拒否)", async t => 
   const base = "http://127.0.0.1:" + server.address().port;
   const put = (headers) => fetch(base + "/api/app-mode", { method: "PUT", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ mode: "full" }), signal: AbortSignal.timeout(5000) });
   const asAdmin = await put({ "X-Admin-Key": process.env.ADMIN_KEY });
-  assert.ok([401, 403].includes(asAdmin.status), "管理キーでは切り替えられない: " + asAdmin.status);
+  assert.equal(asAdmin.status, 200);
+  assert.equal(asAdmin.headers.get("x-ktta-confirm"), null);
+  assert.equal((await put({ "X-Admin-Key": "invalid" })).status, 401);
   const none = await put({});
   assert.ok([401, 403].includes(none.status), "未ログインも不可: " + none.status);
   const asOwner = await put({ "X-Owner-Key": process.env.OWNER_KEY });

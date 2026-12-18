@@ -307,7 +307,7 @@
         h("p", { class: "ed-sub", style: "margin:4px 0 10px" }, "組合せは、作ったJSONをここから取り込みます。取り込むと、その種目のトーナメント表が入れ替わります。申込は消えません。申込のある大会では、取り込む前に、組合せの人がどの申込かを一覧で確かめます。"),
         area,
         h("div", { class: "ed-btns", style: "margin-top:10px;align-items:center" }, file,
-          h("label", { class: "ed-check" }, force, " 結果入力済みの種目でも取り込む")),
+          app().session?.owner ? h("label", { class: "ed-check" }, force, " 結果入力済みの種目でも取り込む") : null),
         h("div", { class: "ed-btns", style: "margin-top:10px" }, go),
         note),
       branchCard(t),

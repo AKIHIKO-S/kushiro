@@ -7,9 +7,10 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../public/admin/login-security.js"), "utf8");
 const account = { kind: "account", expires_at: "2026-12-13T14:00:00.000Z" };
 
-function setup(status, storage = new Map(), { supported = true, editing = false } = {}) {
+function setup(status, storage = new Map(), { supported = true, editing = false, mode = "entry", hash = "" } = {}) {
   const dialogs = [];
   const window = {
+    location: { hash },
     PublicKeyCredential: supported ? function () {} : undefined,
     navigator: { credentials: { create() {}, get() {} } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -22,7 +23,7 @@ function setup(status, storage = new Map(), { supported = true, editing = false 
       openModal: (title, body) => { dialogs.push({ title, body }); },
     },
   };
-  vm.runInNewContext(source, { window, document: { querySelector: () => editing ? {} : null } });
+  vm.runInNewContext(source, { window, document: { documentElement: { dataset: { appMode: mode } }, querySelector: () => editing ? {} : null } });
   return { prompt: window.LoginSecurity.prompt, openSettings: window.LoginSecurity.openSettings, dialogs };
 }
 
@@ -92,4 +93,14 @@ test("本番では未登録で案内対象の本人だけに任意の登録と�
   const unsupported = setup(status, new Map(), { supported: false });
   await unsupported.prompt({ ...session, passkey_prompt: true });
   assert.equal(unsupported.dialogs.length, 0);
+});
+
+test("大会運営、進行、対戦票のQRではパスキー未登録でも案内で作業を遮らない", async () => {
+  const status = { passkey_available: true, passkeys: [] };
+  for (const options of [{ mode: "full" }, { mode: "spectator" }, { hash: "#operations" },
+    { hash: "#operations/demo" }, { hash: "#paper=demo" }]) {
+    const app = setup(status, new Map(), options);
+    await app.prompt({ ...account, passkey_required: true, passkey_prompt: true });
+    assert.equal(app.dialogs.length, 0);
+  }
 });

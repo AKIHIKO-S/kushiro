@@ -4794,12 +4794,12 @@ function roundNameForBracket(roundNumber, totalRounds) {
   return `${roundNumber}回戦`;
 }
 
-// 結果入力済み(完了=非walkover、または進行中=on_table)の試合が種目に1件でもあるか。
-// 再生成/取込/削除がこれらを op_log もElo逆算も無く巻き込んで消すのを防ぐガードに使う
-// (BYE自動完了=walkover は結果入力ではないので除外)。
+// 進行中と記録済みの試合を再生成・取込・削除から守る。空き枠の自動進出だけを除き、
+// 同じ不戦扱いでも両者がいる試合の棄権は審判の記録として残す。
 const _eventResultsStmt = sqlite.prepare(
   `SELECT COUNT(*) AS n FROM matches WHERE tournament_id=? AND event=?
-     AND (status='on_table' OR (status='completed' AND COALESCE(is_walkover,0)=0))`);
+     AND (status='on_table' OR (status='completed' AND (COALESCE(is_walkover,0)=0
+       OR (TRIM(COALESCE(player1_name,'')) <> 'BYE' AND TRIM(COALESCE(player2_name,'')) <> 'BYE'))))`);
 function eventResultCount(tournamentId, event) {
   if (!event) return 0;
   return (_eventResultsStmt.get(tournamentId, event) || {}).n || 0;
@@ -16449,12 +16449,9 @@ function importFromSeedList(tournamentId, data, opts) {
   if (!Array.isArray(data.players) || data.players.length < 2) {
     return { error: "players が2人以上必要です" };
   }
-  // 破壊的取込ガード: 既存 entrants を消し再生成する。結果入力済みの試合があると孤児化/消失するため
-  // force 無しでは止める(取込は通常プレー前=結果0件なので平時は素通り)。
-  if (data.regenerate !== false) {
-    const g = _destructiveGuard(tournamentId, data.event, data.force, "この種目に取り込み");
-    if (g) return g;
-  }
+  // 追加取込でも登場回戦の指定があれば表を再構築するため、既存結果は常に保護する。
+  const g = _destructiveGuard(tournamentId, data.event, data.force, "この種目に取り込み");
+  if (g) return g;
 
   const rows = _seedListRows(tournamentId, data);
   // 氏名の読めない行しかないまま進めると、表にいない申込者も含めた種目の全員で表が作られてしまう

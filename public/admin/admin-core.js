@@ -123,8 +123,6 @@ Object.assign(A, {
    openModal("本番公開URL 設定", body, foot);
  },
 
- // 右上に「誰で入っているか」と役割を出す
- // ヘッダーのモード切替。運営アカウントの通常権限で切り替えられる(オーナー確認は要らない)。データは消えない
  // ── 通知の鈴 ──
  // 前に見た時刻より後の申込・申込者による変更の数と、直るまで出す要対応・承認待ちの役員登録を数字で出す。
  // 一覧は既読を含む最新5件を常に出し(未読が多ければ全部)、未読には「新着」を付ける。
@@ -208,9 +206,8 @@ Object.assign(A, {
  // モード切替の2つのボタン。ヘッダーと、申込の受付画面(受付台帳)の上部の両方に置く(受付画面ではヘッダーが隠れるため)
  buildModeSwitch() {
    const box = h("span", { className: "admin-mode", role: "group", "aria-label": "運営アプリのモード" });
-   // モードの切替はオーナー権限のアカウントだけ。一般の運営アカウントには出さない(サーバー側でも拒否する)
-   if (A.spectatorOnly) { box.hidden = true; return box; }
-   if (!(A.session && A.session.owner)) { box.hidden = true; return box; }
+   // 観戦専用サーバーには切替先がない。通常の運営担当者は申込集計にも戻れる。
+   if (A.spectatorOnly || !A.session) { box.hidden = true; return box; }
    const mk = (mode, label, beta) => {
      const on = (A.entryOnly ? "entry" : "full") === mode;
      const b = h("button", { type: "button", "aria-pressed": on ? "true" : "false",

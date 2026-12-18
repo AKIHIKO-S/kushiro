@@ -171,13 +171,15 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   const mode = "/api/app-mode";
   const switchMode = (value, who, extra = {}) => request(mode, { method: "PUT", body: { mode: value }, cookie: who, ...extra });
   assert.equal((await confirm(undo, {}, generalCookie)).status, 403);
-  assert.equal((await switchMode("full", generalCookie)).status, 403);
-  assert.equal((await switchMode("full", null, { headers: { "X-KTTA-Owner-Confirm": "fixture-owner" } })).status, 403);
+  assert.equal((await switchMode("full", generalCookie)).status, 409, "運営担当者もサーバーの固定設定に従う");
+  assert.equal((await switchMode("full", null, { headers: { "X-KTTA-Owner-Confirm": "fixture-owner" } })).status, 401);
   clock += 16 * 60_000;
-  for (const denied of [await confirm(undo, {}, ownerCookie), await switchMode("full", ownerCookie)]) {
-    assert.equal(denied.status, 403);
-    assert.equal(denied.headers.get("x-ktta-confirm"), "passkey");
-  }
+  const deniedUndo = await confirm(undo, {}, ownerCookie);
+  assert.equal(deniedUndo.status, 403);
+  assert.equal(deniedUndo.headers.get("x-ktta-confirm"), "passkey");
+  const locked = await switchMode("full", ownerCookie);
+  assert.equal(locked.status, 409);
+  assert.equal(locked.headers.get("x-ktta-confirm"), null);
   assert.equal(db.getPlayer(newPlayer.id).id, oldPlayer.id, "本人確認の前は統合状態を維持する");
   ownerCookie = await deviceLogin(ownerDevice, ownerCookie, true);
   assert.equal((await post(undo, {}, ownerCookie)).status, 200);
@@ -188,7 +190,8 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   try {
     assert.equal((await switchMode("full", ownerCookie, { source: "https://untrusted.example.invalid" })).status, 403);
     for (const nextMode of ["full", "entry"]) {
-      const changed = await switchMode(nextMode, ownerCookie);
+      const changed = await switchMode(nextMode, generalCookie);
+      assert.equal(changed.headers.get("x-ktta-confirm"), null);
       assert.equal(changed.status, 200, await changed.clone().text());
       assert.deepEqual(await (await request(mode)).json(), { mode: nextMode, locked: false });
     }
@@ -201,7 +204,7 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   }
   const audit = await (await request("/api/owner/audit", { cookie: ownerCookie })).json();
   for (const kind of ["approved", "critical"]) {
-    for (const path of ["/api/players/:id/merge", "/api/player-merges/:id/undo", mode])
+    for (const path of ["/api/players/:id/merge", "/api/player-merges/:id/undo"])
       assert.ok(audit.security.events.some(e => e.kind === kind && e.route === path), path);
   }
 
@@ -294,4 +297,55 @@ test("本番向け: 共通キーは指定した時間・回線だけ。閉じた
   open(now - 1);
   assert.equal((await flags()).emergency_admin, false);
   assert.ok(db.getOwnerAudit(10).some(row => row.action === "緊急共通キーでログイン (owner)"));
+});
+
+test("本番向け: メール認証の運営担当者はモードを切り替えて組合せを取り込める。強制上書きは保護する", async t => {
+  const request = await serve(t);
+  const operator = await makeAccount("duty@example.invalid");
+  const who = cookie(accounts.createSession(operator.id, null, "email_otp").token);
+  const change = (mode, source) => request("/api/app-mode", { method: "PUT", cookie: who, body: { mode }, source });
+  delete process.env.KTTA_APP_MODE;
+  t.after(() => { process.env.KTTA_APP_MODE = "entry"; });
+  assert.equal((await change("full", "https://other.example.invalid")).status, 403);
+  const switched = await change("full");
+  assert.equal(switched.status, 200);
+  assert.equal(switched.headers.get("x-ktta-confirm"), null);
+  assert.ok(db.getOwnerAudit().some(row => row.action === "app_mode:full" && row.operator));
+  const { id } = db.createTournament({ name: "合成大会", date: "2099-01-01" });
+  const route = "/api/tournaments/" + id + "/bracket/import";
+  const send = body => request(route, { method: "POST", cookie: who, body });
+  const data = { format: "tabletennis-seed-list-v1", event: "男子シングルス", placement: "as_drawn",
+    players: [{ seed: 1, name: "合成 甲", team: "青組" }, { seed: 2, name: "合成 乙", team: "白組" }] };
+  assert.equal((await request(route, { method: "POST", body: data })).status, 401);
+  for (const dry_run of [true, false]) {
+    const result = await send({ ...data, dry_run });
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.equal(result.headers.get("x-ktta-confirm"), null);
+    assert.equal(db.getEntrants(id, data.event).length, dry_run ? 0 : 2);
+  }
+  const first = db.exportBracket(id, data.event).matches[0];
+  assert.ok(!db.finishMatchOp(first.id, { winner_slot: 1, sets: [[11, 5], [11, 6], [11, 7]] }).error);
+  const added = { ...data, regenerate: false, players: data.players.map(p => ({ ...p, entry_round: 2 })) };
+  for (const item of [data, added]) {
+    const blocked = await send(item);
+    assert.equal(blocked.status, 400);
+    assert.equal((await blocked.json()).needs_force, true);
+    assert.equal(db.getMatch(first.id).winner_entrant_id, first.player1_entrant_id);
+  }
+  const forced = { ...data, force: true };
+  assert.equal((await send(forced)).status, 403);
+  assert.equal((await send({ brackets: [{ brackets: [forced] }] })).status, 403);
+  const other = { ...data, event: "女子シングルス" };
+  assert.equal((await send(other)).status, 200);
+  const match = db.exportBracket(id, other.event).matches[0];
+  assert.ok(!db.finishMatchOp(match.id, { winner_slot: 2, walkover: true }).error);
+  assert.equal((await send(other)).status, 400, "審判が記録した不戦勝も上書きしない");
+  assert.equal(db.getMatch(match.id).winner_entrant_id, match.player2_entrant_id);
+  const bye = { ...data, event: "シングルス", players: [...data.players, { seed: 3, name: "合成 丙", team: "白組" }] };
+  assert.equal((await send(bye)).status, 200);
+  db.autoAdvanceByes(id, bye.event);
+  assert.ok(db.exportBracket(id, bye.event).matches.some(m => m.status_raw === "completed"));
+  assert.equal((await send(bye)).status, 200, "空き枠による進出だけなら通常取込が可能");
+  assert.equal((await request("/api/owner/audit", { cookie: who })).status, 403);
+  assert.equal((await change("entry")).status, 200);
 });

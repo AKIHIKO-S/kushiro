@@ -225,7 +225,7 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   const list = await fetch(BASE + `/api/tournaments/${c.id}/submissions`, { headers: adm }).then(r => r.json());
   assert.strictEqual(list.rows.length, 1);
 
-  // 元に戻す: オーナー権限だけが切り替えられ(一般の運営は不可)、データはそのまま
+  // ログインしている運営担当者はデータを維持したままモードを切り替えられる
   assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"mode":"full"}' })).status), "ログインなしでは切り替えられない");
   const own = { ...adm, "X-Owner-Key": OWNER };
   const teamCandidates = BASE + "/api/players/rename-team/candidates";
@@ -498,7 +498,7 @@ test("実サーバ: 既定は申込集計モード。閉じた入口は案内さ
   const bulkCommit={...bulkPayload,token:bulkPlan.token,attested:true};
   assert.equal((await sendBulk(historyHeaders,{...bulkCommit,attested:false})).status,400);
   assert.equal((await sendBulk(historyHeaders,bulkCommit)).status,200);
-  assert.ok([401, 403].includes((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status), "一般の運営(管理キーだけ)は切り替えられない");
+  assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: adm, body: '{"mode":"full"}' })).status, 200, "運営担当者が大会運営に切り替えられる");
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"bad"}' })).status, 400);
   assert.strictEqual((await fetch(BASE + "/api/app-mode", { method: "PUT", headers: own, body: '{"mode":"full"}' })).status, 200);
   assert.strictEqual((await noFollow("/viewer")).status, 200, "大会運営モードでは閲覧画面に戻る");
