@@ -8226,6 +8226,8 @@ Object.assign(A, {
    const body = h("div", {},
      h("div", { className: "text-xs", style: { background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px", padding: "8px 10px", color: "#7f1d1d", lineHeight: 1.6, marginBottom: "12px" } },
        "上級管理者専用。全データのPIIを動かす/取り返しのつかない操作を含みます。操作は監査ログに記録されます。"),
+     A.session?.owner && A.session.kind === "account" ? card("ログイン履歴", "運営アカウントのログイン日時・氏名・認証方法。", [
+       h("button", { type: "button", className: "btn btn-sm", onClick: () => A.ownerAudit({ loginsOnly: true }) }, "ログイン履歴を見る")]) : null,
      card("運営アカウント", "個別アカウントの招待・パスワード再設定・利用停止", [
        h("button", { className: "btn btn-sm", onClick: () => {
          document.querySelector(".modal-bg")?.remove(); A.openOperatorAccounts();
@@ -8367,22 +8369,21 @@ Object.assign(A, {
    if (r.ok) toast("連絡先を消しました", "ok");
    else toast("失敗: " + ((r.json && r.json.error) || r.status), "err");
  },
- async ownerAudit() {
+ async ownerAudit({ loginsOnly = false } = {}) {
    if (!(await A.ensureOwner())) return;
    const [r, access] = await Promise.all([
      A.ownerFetch("/api/owner/audit?limit=200"),
-     A.ownerFetch("/api/owner/access-audit?limit=200"),
+     loginsOnly ? null : A.ownerFetch("/api/owner/access-audit?limit=200"),
    ]);
-   const log = (r.json && r.json.log) || [];
-   const accessLog = (access.json && access.json.log) || [];
    const body = h("div", {});
-   const security = r.json?.security;
    const stamp = value => new Date(value).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
    const loginLog = r.json?.login_log;
    const loginLabels = { email_code: "メール認証", passkey: "パスキー", passkey_reauth: "パスキーで再確認",
      backup_code: "予備コード", trusted_device: "登録済み端末" };
-   const logins = h("details", { open: true, style: { marginBottom: "16px", overflowWrap: "anywhere" } },
-     h("summary", { className: "font-bold" }, "ログイン履歴（日本時間・最新200件）"));
+   const logins = h(loginsOnly ? "section" : "details", {
+     open: !loginsOnly, style: { marginBottom: "16px", overflowWrap: "anywhere" },
+   }, loginsOnly ? h("p", { className: "text-sm text-sub" }, "日本時間・最新200件")
+     : h("summary", { className: "font-bold" }, "ログイン履歴（日本時間・最新200件）"));
    if (!r.ok || loginLog === null) logins.append("ログイン履歴を取得できませんでした。");
    else if (!Array.isArray(loginLog)) logins.append("ログイン履歴は、個人アカウントでログインしたオーナーのみ確認できます。");
    else if (!loginLog.length) logins.append("ログイン履歴はまだありません。");
@@ -8390,6 +8391,13 @@ Object.assign(A, {
      h("time", { dateTime: new Date(e.occurred_at).toISOString(), className: "text-sub" }, stamp(e.occurred_at)), "　",
      h("b", {}, e.name || "氏名未登録"), "　", e.operator, "　", loginLabels[e.method] || "認証"));
    body.append(logins);
+   if (loginsOnly) {
+     openModal("ログイン履歴", body, null, { trapFocus: true });
+     return;
+   }
+   const log = r.json?.log || [];
+   const accessLog = access?.json?.log || [];
+   const security = r.json?.security;
    const section = h("details", { style: { marginBottom: "16px", overflowWrap: "anywhere" } },
      h("summary", { className: "font-bold" }, "セキュリティ記録・通知状況（日本時間）"));
    if (!security) section.append("記録を取得できませんでした。");

@@ -97,6 +97,13 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
   assert.equal((await deferred).status(), 200);
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.equal((await page.request.get(origin + "/api/tournaments")).status(), 200);
+  await page.goto(origin + "/admin/#list");
+  await page.getByRole("button", { name: "アカウント", exact: true }).click();
+  const generalMenu = page.getByRole("dialog", { name: "アカウント", exact: true });
+  await generalMenu.waitFor();
+  assert.equal(await generalMenu.getByRole("button", { name: "ログイン履歴", exact: true }).count(), 0);
+  assert.equal((await page.request.get(origin + "/api/owner/audit")).status(), 403);
+  await generalMenu.getByRole("button", { name: "閉じる", exact: true }).click();
   await page.context().clearCookies();
   now += 6 * 86_400_000;
   await page.goto(origin + "/admin/");
@@ -120,6 +127,22 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
   await page.getByRole("button", { name: "パスキーでログイン" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.operatorRole === "owner");
   assert.equal(await skip.count(), 0);
+  await page.goto(origin + "/admin/#list");
+  const account = page.getByRole("button", { name: "アカウント", exact: true });
+  const loginHistory = page.getByRole("dialog", { name: "ログイン履歴", exact: true });
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    await account.click();
+    const menu = page.getByRole("dialog", { name: "アカウント", exact: true });
+    await menu.getByRole("button", { name: "ログイン履歴", exact: true }).press("Enter");
+    await loginHistory.locator("time").first().waitFor();
+    assert.match(await loginHistory.innerText(), /合成 運営担当.*メール認証/);
+    const size = await dialogSize();
+    assert.ok(size.scroll <= size.width + 1, JSON.stringify(size));
+    await page.keyboard.press("Escape");
+    await loginHistory.waitFor({ state: "hidden" });
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
   await page.evaluate(() => A.loadPage("#players"));
 
   const entryA = db.createPlayer({ name: "合成 結合選手", team: "架空所属甲" });
@@ -173,6 +196,9 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
 
   now += 16 * 60_000;
   await page.evaluate(() => { A.openOwnerPanel(); });
+  await page.getByRole("button", { name: "ログイン履歴を見る", exact: true }).click();
+  await loginHistory.locator("time").first().waitFor();
+  await loginHistory.getByRole("button", { name: "閉じる", exact: true }).click();
   await page.getByRole("button", { name: "監査ログを見る" }).click();
   const audit = page.getByRole("dialog", { name: "オーナー監査ログ" });
   const logins = audit.locator("details").filter({ hasText: "ログイン履歴" });
@@ -230,6 +256,11 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
     });
     await full.click();
     await modes.locator('button[aria-pressed="true"]').filter({ hasText: "大会運営" }).waitFor();
+    await account.click();
+    await page.getByRole("dialog", { name: "アカウント", exact: true })
+      .getByRole("button", { name: "ログイン履歴", exact: true }).click();
+    await loginHistory.locator("time").first().waitFor();
+    await loginHistory.getByRole("button", { name: "閉じる", exact: true }).click();
     page.once("dialog", d => d.accept());
     await entry.click();
     await page.waitForFunction(() => document.documentElement.dataset.appMode === "entry" && document.documentElement.dataset.operatorRole === "owner");

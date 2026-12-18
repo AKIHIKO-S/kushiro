@@ -151,6 +151,8 @@
     sheet("アカウント", [
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
+        s?.owner && s.kind === "account" ? h("button", { class: "ed-btn", type: "button",
+          onclick: () => { closeSheet(); app().fromList("ownerAudit", { loginsOnly: true }); } }, "ログイン履歴") : null,
         loginSettings(closeSheet),
         h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("exportReportCSV", true); } }, "全選手 CSV"),
         !app().entryOnly && !app().spectatorOnly ? h("button", { class: "ed-btn", type: "button", onclick: () => { closeSheet(); app().fromList("exportReportCSV", false); } }, "全試合 CSV") : null,
