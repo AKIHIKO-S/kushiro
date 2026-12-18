@@ -12,7 +12,7 @@ const { unzipSync } = require("fflate");
 function exercise() {
   const say = step => fetch("/__test/"+step,{method:"POST",keepalive:true});
   async function click(label,index) {
-    for (let i=0;i<130;i++) {
+    for (let i=0;i<300;i++) {
       const b=[...document.querySelectorAll("button")].find(b=>
         b.textContent.trim()===label && b.offsetWidth && !b.disabled && !b.hidden);
       if (b) {
@@ -26,6 +26,8 @@ function exercise() {
   }
   (async()=>{
     if (location.search) {
+      // 初回の描画が終わる前にテストを始めるとChromeが仮想出力を保留する。
+      await new Promise(r=>setTimeout(r,4500));
       await click("テスト票を1枚印刷",1);
       await click("用紙を確認して大会運営へ",2);
     } else {
@@ -61,13 +63,17 @@ async function check() {
     .replace("</body>","<script>("+exercise.toString()+")()</script></body>");
   let failed;
   const stages=[];
+  const files=()=>fs.readdirSync(out).filter(n=>n.endsWith(".pdf")).map(n=>path.join(out,n));
   const server=http.createServer((req,res)=>{
     if(req.url.startsWith("/__test/")) {
       const step=req.url.slice(8);
       if(step.startsWith("error")) failed="テスト画面の操作 "+step;
       else stages.push(Number(step));
       process.stdout.write("画面の操作 "+step+"\n");
-      res.end();
+      // 実際の係員と同様に、練習票が出てから運営画面へ移る。
+      if (step==="2" && !files().length) {
+        const timer=setInterval(()=>{if(files().length){clearInterval(timer);res.end();}},150);
+      } else res.end();
     } else if (req.url.split("?")[0]==="/admin/") {
       res.setHeader("Content-Type","text/html; charset=utf-8");
       res.setHeader("Set-Cookie","ktta_session="+session.token+"; HttpOnly; Path=/; SameSite=Strict");
@@ -89,16 +95,15 @@ async function check() {
     child=spawn(binary,[...flags,"--use-mock-keychain","--user-data-dir="+profile,"--app="+url],{
       stdio:"ignore",env:{...process.env,HOME:root,CUPS_SERVER:"127.0.0.1:1",LPDEST:"VIRTUAL_ONLY",PRINTER:"VIRTUAL_ONLY"}});
     child.on("error",e=>{failed=e.message;});
-    const files=()=>fs.readdirSync(out).filter(n=>n.endsWith(".pdf")).map(n=>path.join(out,n));
-    async function until(test) {
-      for(let i=0;i<300;i++) {
+    async function until(test,limit) {
+      for(let i=0;i<limit;i++) {
         if(failed) throw Error(failed);
         if(test()) return;
         await wait(100);
       }
       throw Error("仮想印刷が時間切れ　PDF "+files().length+" 件");
     }
-    await until(()=>db.matchPapers.hasPrinter(tid));
+    await until(()=>db.matchPapers.hasPrinter(tid),2100);
     assert.deepEqual(stages,[1,2,3,4,5]);
     const calls=[];
     for(let i=0;i<3;i++) {
@@ -107,7 +112,7 @@ async function check() {
       assert.ok(!result.error,result.error);
       calls.push(match);
     }
-    await until(()=>files().length>=4);
+    await until(()=>files().length>=4,800);
     await wait(1600);
     assert.equal(files().length,4);
     const unique=new Set(), scanned=new Set();
