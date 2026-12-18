@@ -8515,7 +8515,8 @@ const O = {
  const ongoing = sorted.filter(t => t.status === "ongoing");
  const id = requestedId || sorted.find(t => t.id === previousId)?.id ||
    (A.spectatorOnly && ongoing.find(t => t.name.startsWith("大会運営デモ"))?.id) || (ongoing.length === 1 ? ongoing[0].id : "");
- await O.selectTournament(id);
+ // QRの照合完了までは、別の用紙に切り替わっていないか判定するため元のURLを保つ。
+ await O.selectTournament(id,{keepHash:!!A.paperCode?.()});
  } catch (e) {
    if (selection !== O._selection) return;
    console.error("[Operations init error]", e);
@@ -8807,7 +8808,7 @@ const O = {
    return "/api/tournaments/" + encodeURIComponent(O.tournamentId) + "/operations" + query;
  },
 
- async reload(silent) {
+ async reload(silent,deskRequest) {
  if (!O.tournamentId || !O._selection) return;
  const request = O._request = Symbol();
  const id = O.tournamentId;
@@ -8818,7 +8819,7 @@ const O = {
  // 旧: 3本を逐次awaitしていたため操作のたびに往復が積み上がっていた → Promise.allで1往復に短縮。
  const needRosters = !A.entryOnly && O.teamRosterTid !== id;
  const [state, tr, b] = await Promise.all([
-   api.get(O._operationsUrl()),
+   deskRequest || (!A.entryOnly && TT.matchPaper?.loadDesk ? TT.matchPaper.loadDesk(id) : api.get(O._operationsUrl())),
    needRosters ? api.get("/api/tournaments/" + encodeURIComponent(id) + "/team-rosters").catch(() => null) : Promise.resolve(null),
    A.entryOnly ? null : api.get("/api/tournaments/" + encodeURIComponent(id) + "/best8").catch(() => null),
  ]);
@@ -9774,7 +9775,7 @@ const O = {
 
  // 配置図と一覧で承認待ち・団体戦・台割専用の分岐を揃える。
  renderCourtGrid() {
-   const enter = m => m.pending ? O.openApproveResult(m) : O.openResultInput(m);
+   const enter = m => m.pending ? O.openApproveResult(m) : TT.matchPaper?.quickResult ? TT.matchPaper.quickResult(m) : O.openResultInput(m);
    const base = TT.courtBoard.render(O.state, {
      assign: t => O.openCallFlow({ table: t.table_no }),
      open: t => A.entryOnly ? O.openAssignedActions(t.match) : enter(t.match),
@@ -10489,14 +10490,15 @@ const O = {
      selMatch?.referee_required===0 ? "審判不要" :
      "審判　未指定（必要な場合は手動で指定）";
    const ready = !!(selMatch && selectedTable && !hard && !conflict && !sending);
-   printBtn.disabled = !ready || selMatch.paper_state!=="ready" || !data;
+   printBtn.disabled = !ready || !data || !(selMatch.paper_state==="ready" || (data.printer && selMatch.paper_state==="queued"));
+   printBtn.textContent = data?.printer ? "呼んで本部で印刷" : "呼んで印刷";
    picked.textContent = (selectedTable ? selectedTable+"番台　":"台を選択　") +
      (selMatch ? [selMatch.event,selMatch.round,selMatch.player1_name+" 対 "+selMatch.player2_name].join("　") : "対戦を選んでください");
    paperNote.textContent = !data ? "最終受信時の台配置です。印刷には再接続が必要です。" : showPrint && selMatch ? ({
      issued:"対戦票は発行済みです。再発行は原本照合から行えます。",
      queued:"本部端末で印刷待ちです。",
      unfixed:"QR付き対戦票を使う場合は、対象種目を「D 原本照合」で固定してください。",
-     ready:"対戦票が必要な場合は「呼んで印刷」を選びます。"
+     ready:data.printer?"自動印刷中です。呼出時に本部端末で発行します。":"対戦票が必要な場合は「呼んで印刷」を選びます。"
    }[selMatch.paper_state] || "") : "";
    callBtn.textContent = hard ? "試合・審判中" : blocked ? "優先順を変更して呼ぶ" : "呼ぶ";
    callBtn.disabled = !ready;
@@ -10552,7 +10554,7 @@ const O = {
    // 印刷が必要な操作は保留キューに残さない。時間差で無人の発券が起きるのを防ぐ。
    if (print && !navigator.onLine) return toast("再接続してから対戦票を印刷してください","err");
    const submit = force => print
-     ? api.post(path,{...payload,force,print_paper:true,if_match:m.op_token})
+     ? api.post(path,{...payload,force,...(data?.printer?{desk_print:true}:{print_paper:true}),op_id:crypto.randomUUID?.(),if_match:m.op_token})
      : api.opSend("POST",path,{...payload,force},{tag:m.id,token:m.op_token,tid});
    sending=true;
    body.inert=true;
@@ -10569,7 +10571,7 @@ const O = {
      flowModal.remove();
      O.reload();
      toast(payload.table_no+"番台に呼びました","ok");
-     if (print) {
+     if (print && !data?.printer) {
        try { await TT.matchPaper.printCalled(r.paper_ticket,tid,m.id,payload.table_no); }
        catch (e) { toast("呼出済みです。印刷できなかった場合は台の対戦票から再発行してください。"+e.message,"err"); }
      }
@@ -12139,7 +12141,7 @@ const O = {
      p.conflict?h("div",{className:"mp-alert"},"異なる報告があります。現地で確認してください。"):null,
      h("small",{},"用紙の左右、勝者、ゲーム数を確認してください。誤りがあれば却下して、正しい結果を入力し直してください。"),
      error);
-   let saving=false;
+   let saving=false,refreshed=false;
    const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
    const save=async approve=>{
      if (saving || (!approve && !confirm("この報告を却下して、結果を未確定に戻しますか？"))) return;
@@ -12151,9 +12153,10 @@ const O = {
        if (!r?.ok) {error.textContent=r?.error||"最新の台配置を確認してください。";return;}
        toast(approve?"結果を確定しました":"却下しました。正しい結果を入力してください。","ok");
        bg.remove();
+       if (approve && !A.entryOnly) refreshed=TT.matchPaper?.afterResult?.(m,r);
      } catch {
        error.textContent="応答を確認できません。通信復帰後に同じ操作を再試行してください。";
-     } finally {saving=false;foot.inert=false;O.reload();}
+     } finally {saving=false;foot.inert=false;if (!refreshed) O.reload();}
    };
    const foot=h("div",{className:"mp-buttons"},
      h("button",{className:"mp-btn",type:"button",onClick:()=>save(false)},"却下"),

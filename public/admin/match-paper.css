@@ -79,3 +79,19 @@ html.auth-gate:has(.mp-report) {max-width:none;margin:0;padding:0}
 .mp-report .mp-action {min-height:50px;font-size:17px}
 .mp-report button:disabled {opacity:.55;cursor:default}
 .mp-report .mp-btn:focus-visible {outline:3px solid #a66a00;outline-offset:2px}
+.mp-stack {grid-template-columns:minmax(0,1fr)}
+.mp-stack :is(input,select) {width:100%;min-width:0;max-width:100%;min-height:44px;font-size:16px}
+.mp-scores {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;text-align:center}
+.mp-scores .mp-player {padding:8px 4px;border-top:2px solid #152b4c;background:#eff4f9}
+.mp-scores .mp-winner {color:#0c6148;background:#e4f5ed;border-color:#0c6148}
+.mp-scores [data-score] {font-size:22px;line-height:1.25;min-height:50px}
+.mp-scores [data-score]:active {background:#152b4c;color:white}
+.mp-scores + .mp-buttons {justify-content:space-between}
+.mp-summary strong {display:block}
+.mp-stack select {background:#fff;color:#152b4c;border:1px solid #a0b3c9;border-radius:3px;padding:6px}
+.mp-next .mp-pending {color:#895104}
+@media(max-width:480px) {
+  .mp-scores .mp-player strong {font-size:16px}
+  .mp-scores {gap:6px}
+  .mp-stack .mp-buttons .mp-action {flex:auto}
+}

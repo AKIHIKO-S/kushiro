@@ -8014,6 +8014,7 @@ function finishMatchInternal(matchId, data, correcting = false) {
   // 「完了済みなのに勝者が未進出」という半端なブラケット状態が残るため(correctResult と同じ原子性)。
   // better-sqlite3 のネストは SAVEPOINT なので、再帰(BYE自動進行)や外側 txn からの呼出も安全。
   const applyFinish = sqlite.transaction(() => {
+    matchPapers.freezeFormat(m);
   opStmts.setResult.run({
     id: matchId,
     winner_id: winner.id || null,
@@ -8507,6 +8508,8 @@ function callMatch(matchId, tableNo, refereeId, opts) {
       refs[1]?.id || null, refs[1]?.name || "", standby?.source || null, matchId);
     const assigned = stmts.getMatch.get(matchId);
     // 印刷を指定したときは台番号の確定と発券を一緒に保存し、自動印刷との二重発行を防ぐ。
+    if (opts.desk_print && (opts.print_paper || !matchPapers.hasPrinter(m.tournament_id) || !matchPapers.isFixed(m) || matchPapers.hasTicket(matchId)))
+      return {error:"本部の印刷設定または発行状況が変わりました。最新の台配置を確認してください。"};
     if (opts.print_paper) {
       const ticket = matchPapers.issue(matchId, { tid:m.tournament_id, token:operationToken(getMatch(matchId)) });
       if (ticket.error) return ticket;
@@ -18040,6 +18043,7 @@ function getRefereeView(tournamentId, courtNo) {
     const match = getMatch(row.id);
     row.op_token = operationToken(match);
     row.fixed = matchPapers.isFixed(match);
+    if (row.fixed) row.required = matchPapers.requiredFor(match);
   }
   return {
     tournament: { id: t.id, name: t.name, date: t.date, venue: t.venue, status: t.status },

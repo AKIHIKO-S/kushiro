@@ -5344,6 +5344,7 @@ function getCachedLiveJSON(tid) {
   return entry;
 }
 
+const operationChanges=require("./lib/operation-changes");
 app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
   res.set("X-KTTA-Time", String(Date.now()));
   res.set("Cache-Control", "private, no-store");
@@ -5360,10 +5361,26 @@ app.get("/api/tournaments/:id/operations", requireAdmin, (req, res) => {
   // 審判の報告→承認待ちが本部に即座に届くように。公開 /live はキャッシュ維持で負荷を抑える。
   const state = db.getOperationState(req.params.id, true);
   if (!state) return res.status(404).json({ error: "大会が見つかりません" });
+  if (req.query.view==="desk") {
+    const delta=operationChanges(state,req.query.since);
+    if (!req.query.after) return res.json(delta);
+    // 呼出候補と台配置は同じ時点のデータから作り、試合直後の全件再集計を1回にする。
+    const last=typeof req.query.after==="string" && db.getMatch(req.query.after);
+    if (!last || last.tournament_id!==id || last.status!=="completed")
+      return res.json({...delta,handoff:{error:"直前の試合を確認してください"}});
+    const next=last.next_match_id ? db.matchPapers.nextRow(id,last.next_match_id) : null;
+    const plan=state.call_plan;
+    const picked=plan?.table && state.callable.find(m=>m.id===plan.match && !m.is_blocked);
+    const candidate=picked && db.matchPapers.callOptions(id,[picked])[0];
+    const duty=state.referee_standby.find(d=>d.table===plan?.table);
+    const call=candidate ? {match:candidate,table:plan.table,duty:duty?.key||"",
+      referees:duty?.candidates.map(x=>x.name) || [],printer:db.matchPapers.hasPrinter(id)} : null;
+    return res.json({...delta,handoff:{next,call,release:!!plan?.release}});
+  }
   if (req.query.view === "call") {
     const candidates = req.query.ready === "1" ? state.callable.filter(m=>!m.is_blocked) : state.callable;
     const callable = db.matchPapers.callOptions(id, candidates);
-    return res.json({ id, status:state.tournament.status, callable, excluded:state.callable.length-callable.length,
+    return res.json({ id, status:state.tournament.status, printer:db.matchPapers.hasPrinter(id), callable, excluded:state.callable.length-callable.length,
       tables:state.tables.map(({table_no,display_row,display_col,match})=>({table_no,display_row,display_col,match:!!match})),
       referee_queue:state.referee_queue, referee_standby:state.referee_standby, call_plan:state.call_plan });
   }
@@ -5730,6 +5747,7 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
     {
       force: !!req.body?.force,
       print_paper: req.body?.print_paper === true,
+      desk_print: req.body?.desk_print === true,
       expected_duty: req.body?.expected_duty,
       referee_name: req.body?.referee_name || "",
       auto_assign_referee: req.body?.auto_assign_referee !== false,
@@ -5866,6 +5884,7 @@ function paperResponse(res, result) {
   return res.status(result.error ? 409 : 200).json(result);
 }
 app.get("/api/tournaments/:id/papers", requireAdmin, (req,res) => {
+  if (req.query.rules==="1") return paperResponse(res,db.matchPapers.rules(req.params.id));
   if (req.query.match !== undefined) return paperResponse(res,db.matchPapers.nextRow(req.params.id,req.query.match));
   paperResponse(res,db.matchPapers.list(req.params.id));
 });
@@ -5875,6 +5894,19 @@ app.post("/api/tournaments/:id/papers/:action", requireAdmin, async (req,res) =>
   const body=req.body || {};
   if (action==="approve") return paperResponse(res,db.matchPapers.approve(id,body));
   if (action==="reporting") return paperResponse(res,db.matchPapers.setReporting(id,body.revision,body.enabled));
+  if (action==="format") return paperResponse(res,db.matchPapers.setRule(id,body));
+  if (action==="checked") return paperResponse(res,db.matchPapers.checkOutput(id,body));
+  if (action==="pdf") {
+    const row=db.matchPapers.issued(id,body);
+    if (row.error) return paperResponse(res,row);
+    try {
+      const qr=await paperQR(req,row.ticket);
+      const pdf=await require("./lib/match-paper-pdf")(row,qr);
+      if (db.matchPapers.issued(id,body).error) return paperResponse(res,{error:"対戦票を再度照合してください"});
+      res.set("Cache-Control","private, no-store");
+      return res.attachment("KTTA-"+row.code+"-"+row.serial+".pdf").send(pdf);
+    } catch { return paperResponse(res,{error:"PDFを作成できません。原本と用紙の内容を確認してください。"}); }
+  }
   if (action==="printer" || (action==="issue" && typeof body.id==="string")) {
     const r=action==="printer" ? db.matchPapers.claim(id,body) : db.matchPapers.issue(body.id,{...body,tid:id});
     return withPaperQR(req,res,r);

@@ -204,10 +204,10 @@
     try { if (crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
     return "op-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
   }
-  // セット数ドロップダウンの選択肢 (0〜9)。空欄=未入力(勝者のみ) (#239)
-  function setSelOpts() {
+  // ゲーム制が指定された場合、敗者に選べるのは先取数未満まで。
+  function setSelOpts(max) {
     var o = '<option value="">-</option>';
-    for (var i = 0; i <= 5; i++) o += '<option value="' + i + '">' + i + '</option>';
+    for (var i = 0; i <= max; i++) o += '<option value="' + i + '">' + i + '</option>';
     return o;
   }
   // ゲーム別点数の選択肢 0〜15 (#262: デュース 12-10 等も入力可)
@@ -474,7 +474,7 @@
     var d = loadDraft(m) || {};
     var hasGames = d.games && d.games.some(function (g) { return g && (g[0] !== "" || g[1] !== ""); });
     var gameRows = "";
-    for (var gi = 1; gi <= 5; gi++) {
+    for (var gi = 1; gi <= (m.required ? m.required * 2 - 1 : 5); gi++) {
       gameRows += '<div class="score-row"><span class="lbl">G' + gi + '</span>'
         + '<select class="gsel gw" id="g' + gi + 'w-' + esc(m.id) + '">' + ptSelOpts() + '</select>'
         + '<span class="lbl">-</span>'
@@ -487,16 +487,16 @@
       + '</div>';
     box.innerHTML = ''
       + '<div class="confirm-q"><b>' + esc(winnerName || "選手") + '</b> の勝ちで報告しますか？</div>'
-      + '<details class="score-opt"' + ((m.fixed || d.ws || d.ls) ? ' open' : '') + '><summary>' + (m.fixed ? 'ゲーム数を記録' : 'セット数だけ記録（任意）') + '</summary>'
+      + '<details class="score-opt"' + ((m.fixed || d.ws || d.ls) ? ' open' : '') + '><summary>' + (m.required ? ((m.required*2-1)+'ゲーム制・'+m.required+'ゲーム先取') : m.fixed ? 'ゲーム数を記録' : 'セット数だけ記録（任意）') + '</summary>'
       +   '<div class="score-row">'
       +     '<span class="lbl">' + esc(winnerName || "勝者") + '<small>（勝）</small></span>'
-      +     '<select class="gsel gw" id="ws-' + esc(m.id) + '">' + setSelOpts() + '</select>'
+      +     '<select class="gsel gw" id="ws-' + esc(m.id) + '">' + (m.required ? '<option>' + m.required + '</option>' : setSelOpts(5)) + '</select>'
       +     '<span class="lbl">-</span>'
-      +     '<select class="gsel gl" id="ls-' + esc(m.id) + '">' + setSelOpts() + '</select>'
+      +     '<select class="gsel gl" id="ls-' + esc(m.id) + '">' + setSelOpts(m.required ? m.required - 1 : 5) + '</select>'
       +     '<span class="lbl">' + esc(loserName || "敗者") + '<small>（負）</small></span>'
       +   '</div>'
       + '</details>'
-      + '<details class="score-opt"' + (hasGames ? ' open' : '') + '><summary>ゲームごとの点数（任意・11点先取/3ゲーム先取で勝ち）</summary>'
+      + '<details class="score-opt"' + (hasGames ? ' open' : '') + '><summary>ゲームごとの点数（任意・11点先取' + (m.required ? '／' + m.required + 'ゲーム先取' : '') + '）</summary>'
       +   colLegend
       +   gameRows
       +   '<div style="font-size:12px;color:#78716c;margin-top:6px">点数を入れると自動でセット数を計算します。<b>勝った選手＝左の列</b>です（左右を間違えないよう注意）。記入は自動保存されます。</div>'
@@ -507,7 +507,8 @@
       + '</div>';
     // 下書きを復元
     var setv = function (id, v) { var el = document.getElementById(id); if (el && v != null && v !== "") el.value = v; };
-    setv("ws-" + m.id, d.ws); setv("ls-" + m.id, d.ls);
+    if (!m.required) setv("ws-" + m.id, d.ws);
+    setv("ls-" + m.id, d.ls);
     if (d.games) for (var k = 0; k < d.games.length && k < 5; k++) {
       setv("g" + (k + 1) + "w-" + m.id, d.games[k][0]); setv("g" + (k + 1) + "l-" + m.id, d.games[k][1]);
     }
@@ -603,7 +604,7 @@
     var ls = lsEl && lsEl.value !== "" ? parseInt(lsEl.value) : null;
     // ゲーム別点数 (入力があれば優先)。左=勝者(slot)の点数・右=敗者の点数。sets_jsonはplayer1視点で保存。
     var games = [];
-    for (var gi = 1; gi <= 5; gi++) {
+    for (var gi = 1; gi <= (m.required ? m.required * 2 - 1 : 5); gi++) {
       var gwEl = document.getElementById("g" + gi + "w-" + m.id), glEl = document.getElementById("g" + gi + "l-" + m.id);
       var av = gwEl ? gwEl.value : "", bv = glEl ? glEl.value : "";
       var a = av !== "" ? parseInt(av) : null;
@@ -620,6 +621,7 @@
     if (games.length) {
       var wc = 0, lc = 0, sets = [];
       for (var gx = 0; gx < games.length; gx++) {
+        if (m.required && (wc === m.required || lc === m.required)) { toast("先取数に達した後のゲームが含まれています。", "err"); return; }
         var ga = games[gx].a, gb = games[gx].b, gn = games[gx].g;
         if (ga === gb) { toast("G" + gn + " が同点（" + ga + "-" + gb + "）です。勝った方が多くなるように入力してください。", "err"); return; }
         var hi = ga > gb ? ga : gb, lo = ga > gb ? gb : ga;
@@ -631,7 +633,7 @@
       }
       if (wc <= lc) {   // 反対入力チェック (#262): 選んだ勝者より相手のゲーム数が多い/同じ
         toast("点数では「" + (loserName || "相手") + "」の勝ちになっています。左の列＝「" + (winnerName || "勝者")
-          + "」（勝者）の点数です。『勝った選手が11点を3ゲーム先取』になるよう、左右を間違えず入力してください。", "err"); return;
+          + "」（勝者）の点数です。勝者と点数の左右を確認してください。", "err"); return;
       }
       body.winner_sets = wc; body.loser_sets = lc; body.sets = sets;
     } else if (ws != null && ls != null) {
@@ -642,6 +644,7 @@
       if (m.fixed) { toast("原本と照合した試合は両者のゲーム数を入力してください。","err"); return; }
       body.winner_sets = 0; body.loser_sets = 0;  // 勝者のみ
     }
+    if (m.required && body.winner_sets !== m.required) { toast("この試合は"+m.required+"ゲーム先取です。","err"); return; }
     if (!pendingOpId[m.id]) pendingOpId[m.id] = uuid();
     body.op_id = pendingOpId[m.id];
     editingMid = 0;   // 送信開始 → 以降の自動更新/再描画を許可 (#240)
