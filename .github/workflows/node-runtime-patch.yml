@@ -1,0 +1,101 @@
+name: Node.js patch
+run-name: Node.js 22 / ${{ inputs.apply && '本番適用' || '更新確認' }}
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'テスト合格後に本番と観戦トライアルへ適用して再起動する'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      target: ${{ steps.versions.outputs.target }}
+      update: ${{ steps.versions.outputs.update }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: versions
+        name: 公式の最新版と本番の版を照合
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_RUNTIME_FINGERPRINT: ${{ vars.ORACLE_RUNTIME_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          target=$(curl -fsSL --max-time 25 --retry 2 https://nodejs.org/dist/index.json |
+            jq -er '[.[] | select(.version | test("^v22\\.[0-9]+\\.[0-9]+$"))][0].version')
+          current=$(bash deploy/node-runtime-ssh.sh '
+            set -eu
+            version=$(/usr/bin/node --version)
+            for unit in ktta.service ktta-spectator-trial.service; do
+              if [ "$unit" = ktta-spectator-trial.service ] && ! systemctl is-active --quiet "$unit"; then continue; fi
+              pid=$(systemctl show "$unit" -p MainPID --value)
+              [ "$pid" -gt 0 ] && [ "$(sudo -n "/proc/$pid/exe" --version)" = "$version" ] ||
+                { echo "稼働中のNode.jsと設置済みの版が一致しません。" >&2; exit 1; }
+            done
+            printf "%s\n" "$version"
+          ')
+          pattern='^v22\.[0-9]+\.[0-9]+$'
+          [[ $target =~ $pattern && $current =~ $pattern ]]
+          update=false
+          if dpkg --compare-versions "${current#v}" lt "${target#v}"; then
+            update=true
+            echo "::notice title=Node.jsの更新候補::$current → $target。本番適用は Run workflow で apply を選択"
+          fi
+          printf 'target=%s\nupdate=%s\n' "$target" "$update" >> "$GITHUB_OUTPUT"
+          printf '本番: %s / 公式の22系最新版: %s\n' "$current" "$target" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    if: needs.detect.outputs.update == 'true' || (github.event_name == 'workflow_dispatch' && needs.detect.outputs.target != '')
+    needs: detect
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ needs.detect.outputs.target }}
+      - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: bash test/manual/verify-entry-mail-r2-systemd.sh
+
+  apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.apply && needs.detect.outputs.update == 'true'
+    needs: [detect, test]
+    concurrency:
+      group: oracle-deploy
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: 検査した版だけを適用
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_RUNTIME_FINGERPRINT: ${{ vars.ORACLE_RUNTIME_FINGERPRINT }}
+          TARGET_VERSION: ${{ needs.detect.outputs.target }}
+          TESTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ $TARGET_VERSION =~ ^v22\.[0-9]+\.[0-9]+$ && $TESTED_SHA =~ ^[a-f0-9]{40}$ ]]
+          bash deploy/node-runtime-ssh.sh "sudo -n /bin/bash -s -- '$TARGET_VERSION' '$TESTED_SHA'" < deploy/apply-node-runtime.sh
