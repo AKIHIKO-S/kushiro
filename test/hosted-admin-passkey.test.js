@@ -232,7 +232,11 @@ test("本番向け: 未登録ならメール認証で一般業務、予備コー
   fs.writeFileSync(path.join(work, "public.pem"), demoKeys.publicKey.export({ type: "spki", format: "pem" }));
   process.env.KTTA_TEST_DEMO_KEY_DIR = work;
   const launch = "/api/auth/demo-launch";
+  for (const page of ["/admin", "/admin/", "/admin/index.html"])
+    assert.equal((await request(page)).headers.get("referrer-policy"), "same-origin", page);
+  assert.equal((await request("/entry/status")).headers.get("referrer-policy"), "no-referrer");
   assert.equal((await post(launch, {})).status, 401);
+  assert.equal((await request(launch, { method: "POST", cookie: routineCookie, source: "null" })).status, 403);
   assert.equal((await request(launch, { method: "POST", cookie: routineCookie, source: "https://example.invalid" })).status, 403);
   const launched = await post(launch, {}, routineCookie);
   assert.equal(launched.status, 200);

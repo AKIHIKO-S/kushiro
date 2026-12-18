@@ -6743,6 +6743,8 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
         .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|match-paper|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
+      // no-referrer ではデモ起動フォームの Origin まで null になる。管理画面から外部への参照元は引き続き送らない。
+      if (shell === "admin/index.html") res.setHeader("Referrer-Policy", "same-origin");
       res.setHeader("Cache-Control", cacheControl);
       res.send(out);
     });
