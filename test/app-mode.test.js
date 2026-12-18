@@ -96,6 +96,10 @@ test("公開画面: 閲覧・観戦・審判・埋込・トップは閉じ、申
 test("申込者の画面と修正部品が呼ぶ API はすべて通る", () => {
   assert.ok(M.isApiAllowedInEntryMode("POST", "/api/public/tournaments/abc/submit-team-entry"));
   assert.equal(M.isApiAllowedInEntryMode("POST", "/api/public/tournaments/abc/entry"), false);
+  assert.ok(M.isApiAllowedInEntryMode("POST", "/api/public/match-paper/test"));
+  for (const action of ["open", "report"]) {
+    assert.equal(M.isApiAllowedInEntryMode("POST", "/api/public/match-paper/" + action), false);
+  }
   ["entry_form.js", "public/shared/submission-editor.js"].forEach(f => {
     const urls = read(f).match(/\/api\/[a-z][a-zA-Z0-9_\-/]*/g) || [];
     urls.filter(u => !u.endsWith("/")).forEach(u => {

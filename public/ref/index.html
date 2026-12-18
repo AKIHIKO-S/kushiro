@@ -173,7 +173,6 @@
   var toastEl = document.getElementById("toast");
   var pendingOpId = {};   // matchId -> op_id (リトライ時に同一IDで冪等送信)
   var selWinner = {};     // matchId -> 1|2 (確認中の選択)
-  var redo = {};          // matchId -> true (承認待ちでも再報告するため入力に戻す)
   var lastMatches = [];
   var editingMid = 0;     // 入力中(確認パネルを開いている)試合id。自動更新の再描画から保護 (#240)
   var latestState = null; // 直近に取得した状態 (編集終了後の追いつき描画に使用)
@@ -182,8 +181,16 @@
   // オフライン送信キュー (#231): 回線断でも報告を貯め、復旧時に自動送信 (op_idで冪等)
   var QKEY = "ktta_ref_queue_v1";
   function loadQ() { try { return JSON.parse(localStorage.getItem(QKEY) || "[]"); } catch (e) { return []; } }
-  function saveQ(q) { try { localStorage.setItem(QKEY, JSON.stringify(q.slice(-50))); } catch (e) {} }
-  function enqueue(mid, body) { var q = loadQ(); q.push({ mid: mid, body: body, ts: Date.now() }); saveQ(q); }
+  function saveQ(q) {
+    if (q.length > 50) return false;
+    try { localStorage.setItem(QKEY, JSON.stringify(q)); return true; } catch (e) { return false; }
+  }
+  function enqueue(mid, body) {
+    var q = loadQ();
+    if (q.some(x => x.mid === mid)) return false;
+    q.push({ mid: mid, body: body, ts: Date.now() });
+    return saveQ(q);
+  }
   // セット速報のオフラインキュー: 報告キューと分離した軽量版。matchIdごと最新1件だけ保持
   // (last-write-wins・絶対値スナップショット送信なので中間値の再送は不要=自己修復的)。
   var LQKEY = "ktta_ref_liveq_v1";
@@ -211,8 +218,13 @@
   }
   // 記入途中の下書き保存 (時間経過/再読込でも消えない #256)
   var DKEY = "ktta_ref_draft_v1_";
-  function loadDraft(mid) { try { return JSON.parse(localStorage.getItem(DKEY + mid) || "null"); } catch (e) { return null; } }
-  function saveDraft(mid, d) { try { localStorage.setItem(DKEY + mid, JSON.stringify(d)); } catch (e) {} }
+  function loadDraft(m) {
+    try {
+      var d = JSON.parse(localStorage.getItem(DKEY + m.id) || "null");
+      return d && d.version === m.op_token ? d : null;
+    } catch (e) { return null; }
+  }
+  function saveDraft(m, d) { try { localStorage.setItem(DKEY + m.id, JSON.stringify({...d, version:m.op_token})); } catch (e) {} }
   function clearDraft(mid) { try { localStorage.removeItem(DKEY + mid); } catch (e) {} }
   function readConfirm(mid, slot) {
     var ws = document.getElementById("ws-" + mid), ls = document.getElementById("ls-" + mid);
@@ -310,14 +322,14 @@
     if (editingMid && document.getElementById("card-" + editingMid)) return;
     if (!matches.length) {
       root.innerHTML = '<div class="ref-note">担当の試合がコートに入ると、ここに表示されます。'
-        + '結果が出たら<b>勝った選手を選んで報告</b>してください（セット数の入力は任意です）。</div>'
+        + '結果が出たら<b>勝った選手を選んで報告</b>してください。</div>'
         + '<div class="reload-bar"><button id="rl">↻ 最新に更新</button></div>'
         + '<div class="empty">いまコートに入っている試合はありません。<br>試合が始まったら自動で表示されます。</div>';
       bindReload();
       return;
     }
     var html = '<div class="ref-note">結果が出たら<b>勝った選手</b>を選んで報告してください。'
-      + 'セット数の入力は任意（ベスト8までなどは勝者のみでOK）。報告は本部にも自動で反映されます。</div>'
+      + '原本照合済みの試合はゲーム数の入力が必要です。本部が承認すると結果が確定します。</div>'
       + '<div class="reload-bar"><button id="rl">↻ 最新に更新</button></div>';
     matches.forEach(function (m) { html += cardHtml(m); });
     root.innerHTML = html;
@@ -327,8 +339,8 @@
     if (!editingMid) {
       for (var di = 0; di < matches.length; di++) {
         var dm = matches[di];
-        if (!dm.awaiting_approval && !redo[dm.id] && loadDraft(dm.id)) {
-          var dd = loadDraft(dm.id);
+        if (!dm.awaiting_approval && loadDraft(dm)) {
+          var dd = loadDraft(dm);
           var dslot = dd && dd.slot === 2 ? 2 : 1;
           selWinner[dm.id] = dslot;
           var dcard = document.getElementById("card-" + dm.id);
@@ -355,13 +367,17 @@
       + (m.match_label ? '<span class="mtag">No.' + esc(m.match_label) + '</span>' : '')
       + (elapsed ? '<span class="mtime">' + esc(elapsed) + '</span>' : '')
       + '</div>';
+    if (!m.awaiting_approval && loadQ().some(x => x.mid === m.id)) {
+      return '<div class="mcard pending" id="card-' + esc(m.id) + '">' + head
+        + '<div class="pending-banner">送信待ちです。画面を閉じず、用紙を保管してください。</div></div>';
+    }
     // 報告済み(本部承認待ち) → 勝敗ボタンを出さず承認待ち表示 (#223)
-    if (m.awaiting_approval && !redo[m.id]) {
+    if (m.awaiting_approval) {
       var rw = (m.reported && m.reported.winner_name) || "";
       return '<div class="mcard pending" id="card-' + esc(m.id) + '">' + head
         + '<div class="pending-banner">報告済み・本部の承認待ち</div>'
         + '<div class="pending-win"><b>' + esc(rw) + '</b> の勝ちで報告しました</div>'
-        + '<button class="b b-cancel" data-redo="' + esc(m.id) + '">報告をやり直す</button>'
+        + '<div>訂正が必要なときは本部に連絡してください。</div>'
         + '</div>';
     }
     return '<div class="mcard" id="card-' + esc(m.id) + '">' + head
@@ -408,18 +424,7 @@
   function bindCard(m) {
     var card = document.getElementById("card-" + m.id);
     if (!card) return;
-    var redoBtn = card.querySelector("[data-redo]");
-    if (redoBtn) {
-      redoBtn.onclick = function () {
-        redo[m.id] = true;          // 承認待ちでも再報告できるよう入力に戻す
-        delete pendingOpId[m.id];   // 新しい op_id で送信 (上書き報告)
-        var nc = document.createElement("div");
-        nc.innerHTML = cardHtml(m);
-        card.replaceWith(nc.firstChild);
-        bindCard(m);
-      };
-      return;
-    }
+    if (m.awaiting_approval) return;
     // セット速報 +/- : ローカル値を進めて絶対値スナップショットを即送信(0..9にクランプ)
     card.querySelectorAll(".lbtn").forEach(function (btn) {
       btn.onclick = function () {
@@ -442,12 +447,12 @@
         if (prev && prev !== slot) {
           // 勝者を入れ替えたら下書きの勝者/敗者(左右)列も入れ替える。これをしないと
           // showConfirm が新しい勝者の列へ旧勝者の点数を復元し、誤った点数で報告される。
-          var d = loadDraft(m.id);
+          var d = loadDraft(m);
           if (d) {
             var tw = d.ws; d.ws = d.ls; d.ls = tw;
             if (d.games) d.games = d.games.map(function (g) { return g ? [g[1], g[0]] : g; });
             d.slot = slot;
-            saveDraft(m.id, d);
+            saveDraft(m, d);
           }
         }
         selWinner[m.id] = slot;
@@ -466,7 +471,7 @@
     if (!box) return;
     editingMid = m.id;   // 入力開始: 自動更新の再描画から保護 (#240)
     box.style.display = "block";
-    var d = loadDraft(m.id) || {};
+    var d = loadDraft(m) || {};
     var hasGames = d.games && d.games.some(function (g) { return g && (g[0] !== "" || g[1] !== ""); });
     var gameRows = "";
     for (var gi = 1; gi <= 5; gi++) {
@@ -482,7 +487,7 @@
       + '</div>';
     box.innerHTML = ''
       + '<div class="confirm-q"><b>' + esc(winnerName || "選手") + '</b> の勝ちで報告しますか？</div>'
-      + '<details class="score-opt"' + ((d.ws || d.ls) ? ' open' : '') + '><summary>セット数だけ記録（任意）</summary>'
+      + '<details class="score-opt"' + ((m.fixed || d.ws || d.ls) ? ' open' : '') + '><summary>' + (m.fixed ? 'ゲーム数を記録' : 'セット数だけ記録（任意）') + '</summary>'
       +   '<div class="score-row">'
       +     '<span class="lbl">' + esc(winnerName || "勝者") + '<small>（勝）</small></span>'
       +     '<select class="gsel gw" id="ws-' + esc(m.id) + '">' + setSelOpts() + '</select>'
@@ -507,7 +512,7 @@
       setv("g" + (k + 1) + "w-" + m.id, d.games[k][0]); setv("g" + (k + 1) + "l-" + m.id, d.games[k][1]);
     }
     // 入力のたびに下書き保存
-    box.addEventListener("change", function () { saveDraft(m.id, readConfirm(m.id, slot)); });
+    box.addEventListener("change", function () { saveDraft(m, readConfirm(m.id, slot)); });
     document.getElementById("cancel-" + m.id).onclick = function () {
       box.style.display = "none";
       var card = document.getElementById("card-" + m.id);
@@ -526,8 +531,13 @@
     if (passcode) payload.passcode = passcode;   // #261 会場パスコードを同送
     return fetch("/api/ref/matches/" + encodeURIComponent(mid) + "/finish", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); });
+      body: JSON.stringify(payload), redirect:"error", signal:globalThis.AbortSignal?.timeout?.(12000),
+    }).then(async function (r) {
+      if (r.status >= 500 || [408,425,429].includes(r.status)) throw Error("一時的に送信できません");
+      var j = await r.json();
+      if (r.ok && !j?.awaiting_approval) throw Error("受付を確認できません");
+      return { ok: r.ok, status: r.status, j: j };
+    });
   }
   // セット速報の送信。失敗(回線断)は liveQ に matchIdごと最新1件で退避し、復旧時に送る。
   // 表示専用の暫定値なので報告(finish)ほどの信頼性経路は持たせない(4xxは黙って破棄)。
@@ -561,7 +571,7 @@
   var flushing = false;
   function flushQueue() {
     flushLiveQ();   // 速報キューを先に掃く(軽量・matchIdごと最新1件)
-    if (flushing || !navigator.onLine) return;
+    if (flushing || !navigator.onLine || !latestState || (latestState.passcode_required && !passcode)) return;
     var q = loadQ(); if (!q.length) return;
     flushing = true;
     var item = q[0];
@@ -573,13 +583,14 @@
         load();   // → パスコード入力ゲートを表示
         return;
       }
-      if (res && res.status >= 500) {   // サーバ一時障害: 破棄せず保持し、次の機会に再送(報告を失わない)
-        flushing = false;
+      flushing = false;
+      if (res.status === 401) return;
+      // 他のタブが先に送った場合でも、次の試合を誤って待ち行列から外さない。
+      if (!saveQ(loadQ().filter(x => x.body.op_id !== item.body.op_id))) return;
+      if (!res.ok) {
+        toast(res.j?.error || "未反映の報告があります。用紙を本部で確認してください。", "err");
         return;
       }
-      // 2xx(適用/既適用) または 4xx恒久エラー(409=台に無い等、再送しても通らない) → 除去
-      var qq = loadQ(); qq.shift(); saveQ(qq);
-      flushing = false;
       if (loadQ().length) flushQueue();
       else { toast("保存していた報告を送信しました。", "ok"); load(); }
     }).catch(function () { flushing = false; /* まだ回線断: 次の機会に */ });
@@ -605,7 +616,7 @@
     }
     var winnerName = slot === 1 ? m.player1_name : m.player2_name;
     var loserName  = slot === 1 ? m.player2_name : m.player1_name;
-    var body = { winner_slot: slot, sets: [] };
+    var body = { winner_slot: slot, sets: [], if_match: m.op_token };
     if (games.length) {
       var wc = 0, lc = 0, sets = [];
       for (var gx = 0; gx < games.length; gx++) {
@@ -628,6 +639,7 @@
       if (ws < ls) { toast("「" + (winnerName || "勝者") + "」（勝者）のセット数が少なくなっています。左＝勝者の数です。左右が逆になっていないか確認してください。", "err"); return; }
       body.winner_sets = ws; body.loser_sets = ls;
     } else {
+      if (m.fixed) { toast("原本と照合した試合は両者のゲーム数を入力してください。","err"); return; }
       body.winner_sets = 0; body.loser_sets = 0;  // 勝者のみ
     }
     if (!pendingOpId[m.id]) pendingOpId[m.id] = uuid();
@@ -637,12 +649,19 @@
     var sendBtn = document.getElementById("send-" + m.id);
     if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = "送信中…"; }
 
-    // オフラインなら即キュー (回線復旧で自動送信)
-    if (!navigator.onLine) {
-      enqueue(m.id, body); delete pendingOpId[m.id]; redo[m.id] = false; clearDraft(m.id);
-      toast("オフライン: 報告を保存しました。回線復旧後に自動送信します。", "warn");
-      load(); return;
+    function hold() {
+      if (!enqueue(m.id, body)) {
+        editingMid = m.id;
+        if (sendBtn) { sendBtn.disabled=false; sendBtn.textContent="この結果で報告"; }
+        toast("保留中の報告と保存容量を確認し、対戦票を本部にお渡しください。","err");
+        return;
+      }
+      delete pendingOpId[m.id];
+      clearDraft(m.id);
+      toast("まだ本部に届いていません。通信復旧後に自動送信します。用紙を保管してください。", "warn");
+      render(latestState);
     }
+    if (!navigator.onLine) return hold();
     sendFinish(m.id, body).then(function (res) {
       if (!res.ok) {
         if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = "この結果で報告"; }
@@ -654,34 +673,29 @@
           return;
         }
         toast((res.j && res.j.error) || "送信に失敗しました（" + res.status + "）", "err");
-        if (res.status === 409 || res.status === 404) load();
+        if (res.status === 409 || res.status === 404) { delete pendingOpId[m.id]; load(); }
         return;
       }
       delete pendingOpId[m.id];
-      redo[m.id] = false; clearDraft(m.id);
+      clearDraft(m.id);
       toast("報告しました（本部の承認待ち）: " + (res.j.winner_name || "") + " の勝ち", "ok");
       load();
-    }).catch(function () {
-      // 通信失敗 → キューに積んで後で自動送信
-      enqueue(m.id, body); delete pendingOpId[m.id]; redo[m.id] = false; clearDraft(m.id);
-      toast("通信に失敗。報告を保存し、回線復旧後に自動送信します。", "warn");
-      load();
-    });
+    }).catch(hold);
   }
 
   var loading = false;
   function load() {
     if (!HAS_AUTH) { showError("リンクにトークンがありません。本部から配布されたリンクを使ってください。"); return; }
-    flushQueue();  // 取得のついでに貯めた報告を送信
     if (loading) return;
     loading = true;
-    fetch("/api/ref/state", { credentials: "same-origin" }).then(function (r) {
+    fetch("/api/ref/state", { credentials: "same-origin", cache:"no-store", signal:globalThis.AbortSignal?.timeout?.(10000) }).then(function (r) {
       setNet(true);
       if (r.status === 403) { return r.json().then(function (j) { showError((j && j.error) || "リンクが無効です。"); throw "stop"; }); }
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (state) {
       render(state);
+      flushQueue();
     }).catch(function (e) {
       if (e === "stop") return;
       setNet(navigator.onLine);

@@ -18,12 +18,15 @@ const A = {
  spectatorOnly: false,
  appModeLocked: false,
  state: { tournaments: [], players: [], currentTournament: null },
+ paperCode() {
+   return /^#(?:operations\/paper\/|paper=)([\w-]{16}|test)$/.exec(location.hash)?.[1];
+ },
 
  async init(appScripts) {
  // モードとHttpOnlyセッションは互いに依存しない。表示前に両方の結果を待つ。
  A.installSessionGuard();
  const [m, session] = await Promise.all([
-   fetch("/api/app-mode", { credentials: "same-origin" }).then(r => r.json()).catch(() => null),
+   fetch("/api/app-mode", { credentials: "same-origin", signal:globalThis.AbortSignal?.timeout?.(10000) }).then(r => r.json()).catch(() => null),
    api.refreshSession().catch(() => null),
  ]);
  A.authPolicy = session || {};
@@ -51,6 +54,27 @@ const A = {
  A.keyEntry = A.spectatorOnly || allowKeyEntry && location.hash === "#kanri-key";
  // メールを送れないサーバー(オフライン版)は、認証コードを受け取れないので管理キーの画面を先に出す
  if (session?.key_login_first) A.keyEntry = true;
+ const paper=A.paperCode();
+ if (paper && (paper==="test" || !api.adminKey || A.entryOnly)) {
+   // QRで来た人は大会進行の報告欄へ直行。未認証端末に名簿・運営データは読み込まない。
+   A.showAuthGate(true);
+   const gate=document.getElementById("authGate");
+   gate.replaceChildren(h("h1",{},"大会進行"),h("p",{role:"status"},"対戦票を確認しています…"));
+   window.addEventListener("hashchange",()=>location.reload());
+   try {
+     await Promise.all(appScripts.filter(src=>src.includes("/match-paper.")).map(src=>new Promise((resolve,reject)=>{
+       const css=src.includes(".css");
+       const node=document.createElement(css?"link":"script");
+       if (css) {node.rel="stylesheet";node.href=src;} else node.src=src;
+       node.onload=resolve;node.onerror=reject;document.head.append(node);
+     })));
+     return await TT.matchPaper.guest(gate,paper);
+   } catch {
+     gate.replaceChildren(h("h1",{},"大会進行"),h("p",{role:"alert"},"通信を確認して、もう一度開いてください。"));
+     gate.append(h("button",{type:"button",className:"btn",onClick:()=>location.reload()},"再読み込み"));
+     return;
+   }
+ }
  if (!api.adminKey) {
    // 未ログイン: 画面の中身は組み立てず、ログインの案内だけを出す。#players 等の直接指定も通さない
    A.showAuthGate(!A.entryOnly && /^#paper=[\w-]{16}$/.test(location.hash));
@@ -58,6 +82,7 @@ const A = {
    else if (session?.enrollment_required) A.openPasskeyEnrollment();
    else A.openLogin();
    window.addEventListener("hashchange", () => {
+     if (A.paperCode()) return location.reload();
      const token = takeOperatorInvite();
      if (token) { document.querySelector(".modal-bg")?.remove(); A.openLogin(token); return; }
      const keyEntry = location.hash === "#kanri-key";

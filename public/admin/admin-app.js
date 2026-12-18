@@ -8742,7 +8742,7 @@ const O = {
    clear(bar);
    bar.style.background = down ? "#b91c1c" : "#0ea5e9";
    const msg = down
-     ? "通信が切れています。操作はこの端末に一時保存中。通信が戻ると自動で送信します" + (pend > 0 ? "（送信待ち " + pend + "件）" : "")
+     ? "通信が切れています。送信待ちは復帰後に送ります。印刷・QR報告・承認は再接続後に確認してください" + (pend > 0 ? "（送信待ち " + pend + "件）" : "")
      : "↑ 送信待ち " + pend + "件 を送信中…";
    bar.appendChild(h("span", {}, msg));
    const miniBtn = (label, onClick) => h("button", {
@@ -9781,7 +9781,7 @@ const O = {
      actions: ({ match: m }) => A.entryOnly
        ? h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openAssignedActions(m) }, "台から戻す")
        : [
-         h("button", { className: "btn btn-sm", onClick: () => enter(m) }, m.pending ? "審判報告を確認" : "結果入力"),
+         h("button", { className: "btn btn-sm", onClick: () => enter(m) }, m.pending ? (m.pending.by==="paper" ? "選手報告を確認" : "審判報告を確認") : "結果入力"),
          m.referee_source_id ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openChangeReferee(m) }, m.referee_name ? "審判を交代" : "審判を指定"),
          m.pending ? null : h("button", { className: "btn btn-sm btn-ghost", onClick: () => O.openMatchActions(m) }, "コートの操作"),
        ],
@@ -9881,7 +9881,7 @@ const O = {
        m.pending ? null : h("button", { className: "btn btn-sm btn-ghost",
          onClick: () => O.openMatchActions(m) }, "コートの操作"),
        h("button", { className: "btn btn-sm btn-ok", onClick: () => m.pending ? O.openApproveResult(m) : O.openResultInput(m) },
-         m.pending ? "審判報告を確認" : "結果入力")));
+         m.pending ? (m.pending.by==="paper" ? "選手報告を確認" : "審判報告を確認") : "結果入力")));
  },
 
  // 再コール バッジ (注意/警告マーク・選手別 cc 入力)
@@ -12119,44 +12119,47 @@ const O = {
  const bg = openModal("審判 結果入力（テスト→本番）", body, foot);
  render(await fetchCfg());
  },
- // 審判が入力した暫定結果を本部が確認・確定 (#215)
- // 審判が報告した暫定結果を本部が確認して承認/却下 (#223)
+ // 本部で見た左右の対戦者と報告が変わっていたら、古い画面から確定しない。
  async openApproveResult(m) {
- const p = m.pending || {};
- const wname = p.winner_name || (p.winner_slot === 2 ? m.player2_name : m.player1_name);
- const lname = p.loser_name || (p.winner_slot === 2 ? m.player1_name : m.player2_name);
- const score = (p.winner_sets || p.loser_sets) ? `${p.winner_sets || 0}-${p.loser_sets || 0}` : "勝者のみ";
- const body = h("div", {},
-   h("div", { className: "text-sm text-sub mb-2" }, `${m.event || ""} ${m.round || ""}　コート${m.table_no || "?"}`),
-   p.conflict ? h("div", { style: { background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "8px",
-       padding: "10px 12px", marginBottom: "10px", color: "#b91c1c", fontWeight: 700, fontSize: "13px", lineHeight: 1.6 } },
-     "二重報告の可能性：複数の審判から異なる勝者の報告がありました。" +
-     (p.prev && p.prev.winner_name ? "（前の報告: " + p.prev.winner_name + " の勝ち）" : "") +
-     " 必ず現地で確認してから承認してください。") : null,
-   h("div", { style: { background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "10px", padding: "16px", textAlign: "center" } },
-     h("div", { style: { fontSize: "12px", color: "#1d4ed8", fontWeight: 700, marginBottom: "6px" } }, "審判からの報告"),
-     h("div", { style: { fontSize: "22px", fontWeight: 800, color: "#15803d" } }, (wname || "") + " の勝ち"),
-     h("div", { style: { fontSize: "14px", color: "var(--sub)", marginTop: "4px" } }, "（" + score + "）　敗者: " + (lname || ""))),
-   h("div", { className: "text-xs text-sub", style: { marginTop: "10px", lineHeight: 1.7 } },
-     "内容を確認し、正しければ「承認して確定」を押してください。確定すると勝者が次の対戦へ進み、直近の結果に表示されます。誤りがあれば「却下」して審判に再報告を依頼できます。"));
- const foot = h("div", { className: "flex gap-2", style: { width: "100%", alignItems: "center" } },
-   h("button", { className: "btn btn-ghost", style: { color: "#b91c1c" },
-     onClick: async () => {
-       if (!confirm("審判の報告を却下します。\nコートに戻り、結果は確定しません。よろしいですか？")) return;
-       let r; try { r = await api.post(`/api/matches/${m.id}/reject-result`, {}); }
-       catch (e) { return toast("通信できません（オフライン）", "err"); }
-       if (r && r.error) return toast(r.error, "err");
-       toast("却下しました（コートに戻しました）", "ok"); bg.remove(); O.reload();
-     } }, "却下"),
-   h("button", { className: "btn btn-ok",
-     style: { marginLeft: "auto", fontSize: "16px", fontWeight: 800, padding: "10px 22px" },
-     onClick: async () => {
-       let r; try { r = await api.post(`/api/matches/${m.id}/approve-result`, {}); }
-       catch (e) { return toast("通信できません（オフライン）", "err"); }
-       if (r && r.error) return toast(r.error, "err");
-       toast(`承認しました: ${r.winner_name || ""} の勝ち`, "ok"); bg.remove(); O.reload();
-     } }, "承認して確定"));
- const bg = openModal("結果の承認（審判報告）", body, foot);
+   const p=m.pending, from=p?.by==="paper"?"選手":"審判";
+   if (!p || !m.op_token) return toast("最新の台配置で報告を確認してください。","warn");
+   const error=h("div",{role:"alert",style:{color:"#992818"}});
+   const row=i=>{
+     const name=m["player"+i+"_name"];
+     const no=m["player"+i+"_bracket_number"];
+     const win=p.winner_slot===i;
+     return h("div",{className:"mp-player mp-review-row"+(win?" mp-winner":"")},
+       h("div",{},h("small",{},(i===1?"左":"右")+(no?"　"+no+"番":"")+(win?"　勝ち":"")),
+         h("strong",{},name)),
+       h("b",{},p.winner_sets?String(win?p.winner_sets:p.loser_sets):""));
+   };
+   const body=h("div",{className:"mp-stack"},
+     h("strong",{},m.table_no+"番台　"+m.event+"　"+(m.round||"")),
+     row(1),row(2),
+     p.conflict?h("div",{className:"mp-alert"},"異なる報告があります。現地で確認してください。"):null,
+     h("small",{},"用紙の左右、勝者、ゲーム数を確認してください。誤りがあれば却下して、正しい結果を入力し直してください。"),
+     error);
+   let saving=false;
+   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
+   const save=async approve=>{
+     if (saving || (!approve && !confirm("この報告を却下して、結果を未確定に戻しますか？"))) return;
+     saving=true;
+     foot.inert=true;
+     error.textContent="";
+     try {
+       const r=await api.post("/api/matches/"+m.id+(approve?"/approve-result":"/reject-result"),{op_id:id,if_match:m.op_token});
+       if (!r?.ok) {error.textContent=r?.error||"最新の台配置を確認してください。";return;}
+       toast(approve?"結果を確定しました":"却下しました。正しい結果を入力してください。","ok");
+       bg.remove();
+     } catch {
+       error.textContent="応答を確認できません。通信復帰後に同じ操作を再試行してください。";
+     } finally {saving=false;foot.inert=false;O.reload();}
+   };
+   const foot=h("div",{className:"mp-buttons"},
+     h("button",{className:"mp-btn",type:"button",onClick:()=>save(false)},"却下"),
+     h("button",{className:"mp-btn mp-action",type:"button",onClick:()=>save(true)},"承認して確定"));
+   const bg=openModal(from+"報告を確認",body,foot,{trapFocus:true,canDismiss:()=>!saving});
+   bg.querySelector(".modal-box").classList.remove("fi");
  },
  async _showRefQR(url) {
  const box = document.getElementById("refQrBox");

@@ -122,11 +122,16 @@
       return r.json();
     },
     async post(url, data) {
+      const matchWrite = /^\/api\/(?:matches\/|(?:public\/)?match-paper\/|tournaments\/[^/]+\/papers\/)/.test(url);
       const r = await this.request(this.baseUrl + url, {
         method: "POST", headers: this._headers(), credentials: "same-origin",
+        ...(matchWrite ? { signal:globalThis.AbortSignal?.timeout?.(12000), redirect:"error" } : {}),
         body: JSON.stringify(data || {})
       });
-      return this._json(r);
+      const reply = await this._json(r);
+      if (matchWrite && (!reply || typeof reply!=="object" || !Object.keys(reply).length || (!r.ok && !reply.error)))
+        throw Error("応答を確認できません。通信と最新の台配置を確認してください。");
+      return reply;
     },
     async put(url, data) {
       const r = await this.request(this.baseUrl + url, {
@@ -151,7 +156,7 @@
       return j;
     },
     async refreshSession() {
-      const r = await fetch(this.baseUrl + "/api/auth/session", { credentials: "same-origin" });
+      const r = await fetch(this.baseUrl + "/api/auth/session", { credentials: "same-origin", signal:globalThis.AbortSignal?.timeout?.(10000) });
       const j = await r.json().catch(() => ({}));
       this.adminKey = j && (j.principal_type === "admin" || j.principal_type === "owner") ? "session" : "";
       return j;
@@ -195,15 +200,19 @@
       const headers = api._headers();
       if (item.op_id) headers["X-Op-Id"] = item.op_id;
       return fetch(api.baseUrl + item.url, {
-        method: item.method, headers, signal:globalThis.AbortSignal?.timeout?.(12000),
+        method: item.method, headers, redirect:"error", signal:globalThis.AbortSignal?.timeout?.(12000),
         body: (item.method === "DELETE") ? undefined : JSON.stringify(item.body || {}),
       }).then(async (r) => ({
         ok: r.ok,
         status: r.status,
         replay: !!(r.headers && r.headers.get && r.headers.get("X-Idempotent-Replay") === "1"),
-        json: await r.json().catch(() => ({})),
+        // 会場Wi-Fiのログイン画面や途中で切れた本文を送信成功とみなさない。
+        json: await r.json(),
       }));
     }
+    const temporary = res => res.status>=500 || [408,425,429].includes(res.status) ||
+      !res.json || typeof res.json!=="object" || Array.isArray(res.json) ||
+      (res.ok && !Object.keys(res.json).length);
 
     api.onQueueDrop = null;  // 4xx恒久エラーで破棄した op をアプリへ通知 (任意)
     let flushing = false;
@@ -221,10 +230,9 @@
           } catch (e) {
             break;                        // ネット断: 中断して残す(次回再試行)
           }
+          if (temporary(res)) break;
           if (res.ok || res.replay) {
             if (!removeSent(item)) break; q = loadQ(); delivered++;   // 適用成功 or 既適用 → 除去
-          } else if (res.status >= 500) {
-            break;                        // サーバ一時障害: 残して次回再試行
           } else if (res.status === 401 && (item.keep401 || api.keepOn401)) {
             break;                        // 管理のログイン切れ: ログインし直せば送れるので残す
           } else {
@@ -271,11 +279,11 @@
         api.online = false; notify();
         return { queued: true, op_id };
       }
-      if (res.ok || res.replay) return res.json;       // 適用成功 or 既適用
-      if (res.status >= 500) {                         // サーバ一時障害: キューへ積み再試行(取りこぼし防止)
+      if (temporary(res)) {                           // 混雑や一時障害は同じ操作番号で再試行
         const q = loadQ(); q.push(item); if (!saveQ(q)) return queueError(); notify();
         return { queued: true, op_id, retry: true };
       }
+      if (res.ok || res.replay) return res.json;
       if (res.status === 401 && item.keep401) {        // ログイン切れ: 送信待ちに残し、ログイン後に自動で送る
         const q = loadQ(); q.push(item); if (!saveQ(q)) return queueError(); notify();
         return { queued: true, op_id, auth: true };

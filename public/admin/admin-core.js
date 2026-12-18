@@ -267,12 +267,16 @@ Object.assign(A, {
 
  // URLハッシュから画面を復元 (ブラウザ戻る/進む対応)
  async handleHash() {
- if (!A.entryOnly && TT.matchPaper && /^#paper=[\w-]{16}$/.test(location.hash)) {
-   const code = location.hash.slice(7);
-   history.replaceState(null,"",location.pathname+location.search+"#operations");
+ const code=A.paperCode?.();
+ if (code) {
+   if (code==="test" || A.entryOnly || !TT.matchPaper) return location.reload();
+   A.pageRequest=(A.pageRequest||0)+1;
+   window.EntryStatistics?.stop();
+   document.getElementById("pageLoadRetry")?.remove();
+   window.EntryDesk?.route("#operations");
    return TT.matchPaper.read(code, true);
  }
- if (A.spectatorOnly) return A.showTab("operations", true);
+ if (A.spectatorOnly) return A.showTab("operations", true, /^#operations\/([\w-]+)$/.exec(location.hash)?.[1]);
  const target = location.hash;
  const request = A.pageRequest = (A.pageRequest || 0) + 1;
  // 次の画面の取得中に、遅れて届いた統計が遷移先のURLを書き戻すのを防ぐ。

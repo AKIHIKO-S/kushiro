@@ -34,6 +34,9 @@
 .mp-player strong {font-size:19px}
 .mp-player .mp-buttons {margin-top:8px}
 .mp-player button {flex:1;font-size:20px;min-height:52px}
+.mp-review-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+.mp-review-row b {min-width:26px;text-align:center;font-size:24px}
+.mp-review-row.mp-winner,.mp-review-row.mp-winner small {color:#0c6148;font-weight:700}
 .mp-sheet {position:fixed;top:0;left:-230mm;width:210mm;height:148mm;border:none;pointer-events:none}
 @media(max-width:920px) {
   .mp-row {grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;padding-block:14px}
@@ -65,3 +68,14 @@
 }
 
 .mp-stack video {display:block;width:100%;max-height:35dvh;object-fit:contain}
+html.auth-gate:has(.mp-report) {max-width:none;margin:0;padding:0}
+#authGate.mp-report {margin:22px auto;padding-inline:16px;max-width:480px;text-align:left}
+.mp-report .mp-stack {gap:10px}
+.mp-report .mp-stack[hidden],.mp-report button[hidden],.mp-report :is([role=status],[role=alert]):empty {display:none}
+.mp-report [role=alert],.mp-report [role=status]:not(.mp-outcome,.mp-hint) {color:#8b3518;font-weight:600}
+.mp-report .mp-hint {color:#33455f;font-weight:600}
+.mp-report>.mp-btn {width:100%;margin-top:16px}
+.mp-report .mp-buttons button {flex:1;min-width:0}
+.mp-report .mp-action {min-height:50px;font-size:17px}
+.mp-report button:disabled {opacity:.55;cursor:default}
+.mp-report .mp-btn:focus-visible {outline:3px solid #a66a00;outline-offset:2px}

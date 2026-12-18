@@ -75,12 +75,12 @@ test("監督・審判・公開の画面は、この仕組みを読み込まな�
 });
 
 // ── 送信待ち(opSend) ──
-function loadCommon(statusOf) {
+function loadCommon(statusOf, bodyOf=()=> '{"ok":true}') {
   const store = {};
   const ctx = {
     console: { warn() {}, log() {}, error() {} }, URL,
     localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
-    fetch: async () => new Response("{}", { status: statusOf() }),
+    fetch: async () => new Response(bodyOf(), { status: statusOf() }),
     crypto: { randomUUID: () => "op-" + Math.random() },
   };
   ctx.globalThis = ctx;
@@ -114,4 +114,32 @@ test("管理画面以外の 401 は、これまでどおり再送しない", asy
   const r = await api.opSend("POST", "/api/matches/m1/finish", {});
   assert.ok(!r.queued);
   assert.strictEqual(queue().length, 0);
+});
+
+test("会場の混雑・一時障害・途中切断では操作番号を変えずに送信待ちを維持する",async()=>{
+  let status=408;
+  const {api,queue}=loadCommon(()=>status);
+  const r=await api.opSend("POST","/api/matches/m1/call",{table_no:2});
+  assert.ok(r.queued);
+  for (status of [408,425,429,502,503,504]) {
+    await api.flushQueue();
+    assert.deepEqual(queue().map(x=>x.op_id),[r.op_id]);
+  }
+  status=200;
+  await api.flushQueue();
+  assert.equal(queue().length,0);
+});
+
+test("会場Wi-Fiの接続画面や欠けた応答を成功扱いせず、再送後だけ保留を解除する",async()=>{
+  let body="<html>会場のWi-Fiに接続してください</html>";
+  const {api,queue}=loadCommon(()=>200,()=>body);
+  const r=await api.opSend("POST","/api/matches/m1/finish",{winner_slot:1});
+  assert.ok(r.queued);
+  for (body of ["","{","{}","null","[]"]) {
+    await api.flushQueue();
+    assert.deepEqual(queue().map(x=>x.op_id),[r.op_id]);
+  }
+  body='{"id":"m1"}';
+  await api.flushQueue();
+  assert.equal(queue().length,0);
 });

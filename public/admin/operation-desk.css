@@ -17,6 +17,7 @@
 .od-desk .od-switch [aria-pressed=true],.od-desk .od-queue .od-go {background:var(--od-ink);color:white;border-color:var(--od-ink)}
 .od-controls {gap:5px}
 .od-desk .od-controls button {font-size:13px;padding:6px;color:#305276}
+.od-desk .od-controls button.od-amber {background:#fff3d3;color:#704400;border-color:#c59540}
 .od-desk .od-amber,.od-desk .od-amber small,.od-desk .od-why {color:#815105}
 .od-desk .od-queue .od-why {color:#815105;border-color:#d9b868;background:#fffcf6}
 .od-a,.od-b {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(14px,2vw,30px)}

@@ -781,6 +781,8 @@ try {
   addTCol("hq_position", "TEXT DEFAULT 'bottom'");
   addTCol("min_rest_matches", "INTEGER DEFAULT 1");
   addTCol("enforce_referee_rule", "INTEGER DEFAULT 1"); // 1=敗者審判ルール適用、0=任意
+  // 奇数の間だけ選手報告を受け付ける。オフにして再開した後の古い入力も区別する。
+  addTCol("paper_report_revision", "INTEGER NOT NULL DEFAULT 0");
   // 台番号の振り方: 'bottom-right' = 本部右下から1番、左へ進み2段目折返し (卓球協会 標準)
   addTCol("numbering_origin", "TEXT DEFAULT 'bottom-right'");
   // テンプレート由来の大会識別子 (任意)
@@ -8284,6 +8286,7 @@ function undoReviewMatch(tournamentId, matchId, by) {
 function finishMatchOp(matchId, data) {
   const m = stmts.getMatch.get(matchId);
   if (!m) return null;
+  if (m.pending_result) return {error:"本部で届いた報告を確認してから確定してください",conflict:true};
   const mismatch = matchPapers.guard(m) || matchPapers.validateResult(m,data);
   if (mismatch) return mismatch;
   return finishMatchInternal(matchId,data);
@@ -8617,7 +8620,9 @@ function assignAnyReferee(matchId, refereeId, opts={}) {
 }
 
 function uncallMatch(matchId) {
-  if (stmts.getMatch.get(matchId)?.status !== "on_table")
+  const m = stmts.getMatch.get(matchId);
+  if (m?.pending_result) return {error:"報告を確認してから台を戻してください",conflict:true};
+  if (m?.status !== "on_table")
     return {error:"進行中の試合だけを台から戻せます"};
   opStmts.clearTable.run(matchId);
   clearLiveScore(matchId);   // 速報の残留防止(コートを離れた試合に 2-1 が残らない)
@@ -8995,6 +9000,7 @@ function getOperationState(tournamentId, desk = false) {
       court_rows: rows, court_cols: cols, hq_position: tournament.hq_position || "bottom", numbering_origin: origin,
       enforce_referee_rule: tournament.enforce_referee_rule,
       referee_input_enabled: !!tournament.referee_input_enabled,
+      ...(desk ? {paper_report_revision: tournament.paper_report_revision} : {}),
       // 団体戦の結果入力UIが種目の type / tie_format を参照できるよう同梱 (Phase: 団体戦運営)。
       event_config: (() => {
         try {
@@ -18030,6 +18036,11 @@ function getRefereeView(tournamentId, courtNo) {
     String(a.id).localeCompare(String(b.id)));
   // コート別トークンの場合は自分のコートの試合だけに限定 (#229)
   const onTableOut = courtNo ? rows.filter(r => Number(r.table_no) === Number(courtNo)) : rows;
+  for (const row of onTableOut) {
+    const match = getMatch(row.id);
+    row.op_token = operationToken(match);
+    row.fixed = matchPapers.isFixed(match);
+  }
   return {
     tournament: { id: t.id, name: t.name, date: t.date, venue: t.venue, status: t.status },
     on_table: onTableOut,
@@ -18042,11 +18053,12 @@ function getRefereeView(tournamentId, courtNo) {
 function markResultSource(matchId, source) {
   sqlite.prepare("UPDATE matches SET result_source=? WHERE id=?").run(source || "", matchId);
 }
-// 審判が報告した暫定結果を保存 (本部承認待ち)。試合は on_table のまま確定しない。
-function setPendingResult(matchId, data) {
+// 審判・選手が報告した暫定結果を保存。本部が確認するまで台を占有する。
+function setPendingResult(matchId, data, paperReceipt) {
   const m = stmts.getMatch.get(matchId);
   if (!m) return { error: "試合が見つかりません" };
   if (m.status !== "on_table") return { error: "この試合は現在コートに入っていません" };
+  if (![1,2].includes(data.winner_slot)) return {error:"勝者を選んでください"};
   const clamp = (v) => Math.max(0, Math.min(99, parseInt(v) || 0));
   const payload = {
     winner_slot: data.winner_slot === 2 ? 2 : 1,
@@ -18058,23 +18070,37 @@ function setPendingResult(matchId, data) {
     loser_sets: clamp(data.loser_sets),
     winner_name: data.winner_slot === 2 ? m.player2_name : m.player1_name,
     loser_name: data.winner_slot === 2 ? m.player1_name : m.player2_name,
-    by: data.by || "referee",
+    by: paperReceipt ? "paper" : "referee",
+    ...(paperReceipt ? {receipt:paperReceipt} : {}),
     at: new Date().toISOString(),
   };
-  // 二重報告の検知 (#230): 既に承認待ちで勝者が異なる別報告が来たら conflict フラグ
-  if (m.pending_result) {
-    try {
-      const old = JSON.parse(m.pending_result);
-      if (old && old.winner_slot !== payload.winner_slot) {
-        payload.conflict = true;
-        payload.prev = { winner_name: old.winner_name, by: old.by, at: old.at };
-      }
-    } catch (e) { /* 旧データ不正は無視 */ }
-  }
-  sqlite.prepare("UPDATE matches SET pending_result=? WHERE id=?")
+  const mismatch = matchPapers.validateResult(m,payload);
+  if (mismatch) return mismatch;
+  // 先着の報告を残す。別端末が本部の確認中に勝者やゲーム数を差し替えられないようにする。
+  const saved = sqlite.prepare("UPDATE matches SET pending_result=? WHERE id=? AND status='on_table' AND COALESCE(pending_result,'')=''")
     .run(JSON.stringify(payload), matchId);
+  if (!saved.changes) return {error:"別の報告が本部の確認待ちです。用紙を本部へお持ちください",conflict:true};
   return { ok: true, pending: payload };
 }
+// 確認した報告と、進行先・敗者審判・台の変更を一つの書込みとして確定する。
+const resolvePendingResult = sqlite.transaction((id, token, approve) => {
+  const m = getMatch(id);
+  const p = getPendingResult(id);
+  if (!p || m.status!=="on_table" || token!==operationToken(m))
+    return {error:"報告または台が更新されました。最新の報告を開き直してください",conflict:true};
+  if (!approve) {
+    // 取り下げ前の送信が遅れて到着しても、同じ紙を再び承認待ちに戻さない。
+    sqlite.prepare("UPDATE matches SET pending_result='', court_revision=court_revision+1 WHERE id=?").run(id);
+    return {ok:true};
+  }
+  const mismatch = matchPapers.guard(m) || matchPapers.validateResult(m,p);
+  if (mismatch) return mismatch;
+  const r = finishMatchInternal(id,p);
+  if (!r || r.error) return r || {error:"結果を確認できません"};
+  markResultSource(id,p.by==="paper" ? "paper" : "referee");
+  clearPendingResult(id);
+  return r;
+}).immediate;
 function clearPendingResult(matchId) {
   sqlite.prepare("UPDATE matches SET pending_result='' WHERE id=?").run(matchId);
 }
@@ -18246,7 +18272,7 @@ try {
 
 const getRecordHistory = require("./lib/record-history").installRecordHistory(sqlite);
 
-const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash });
+const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash, setPendingResult, getPendingResult });
 
 module.exports = {
   // 試演専用DBの拡張は途中で止まっても台割と名簿が元に戻るよう一括で扱う。
@@ -18261,7 +18287,7 @@ module.exports = {
   // 審判結果入力 (テスト環境付き)
   setRefereeToken, setRefereeInputEnabled, getRefereeConfig,
   getTournamentByRefereeToken, getRefereeView, markResultSource,
-  setPendingResult, clearPendingResult, getPendingResult,
+  setPendingResult, clearPendingResult, getPendingResult, resolvePendingResult,
   setLiveScore, clearLiveScore, parseLiveScore,   // セットカウント速報(表示専用の暫定値)
   getRefereeCourtLinks, resolveRefereeCourt,
   setRefereePasscode, verifyRefereePasscode,   // #261 会場パスコード

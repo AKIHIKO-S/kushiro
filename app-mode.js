@@ -35,6 +35,7 @@ const ENTRY_MODE_API = [
   [/^\/api\/auth\/demo-launch$/, ["POST"]],
   [/^\/api\/auth\/admin\/(passkeys\/[^/]+|trusted-devices)$/, ["DELETE"]],
   [/^\/api\/app-mode$/],
+  [/^\/api\/public\/match-paper\/test$/, ["POST"]],
   [/^\/api\/health$/],
   [/^\/api\/diagnostics(\/clear)?$/],
   [/^\/api\/mail\/(status|test)$/],
@@ -122,8 +123,10 @@ function isApiAllowedInEntryMode(method, apiPath) {
 
 const SPECTATOR_MODE_API = [
   [new RegExp(`^${T}/papers$`), ["GET", "HEAD"]],
-  [new RegExp(`^${T}/papers/(approve|issue|printer)$`), ["POST"]],
+  [new RegExp(`^${T}/papers/(approve|issue|printer|reporting)$`), ["POST"]],
   [/^\/api\/match-paper\/scan$/, ["POST"]],
+  [/^\/api\/public\/match-paper\/(open|report|test)$/, ["POST"]],
+  [/^\/api\/matches\/[^/]+\/(approve-result|reject-result)$/, ["POST"]],
   [/^\/api\/qr\.svg$/, ["GET", "HEAD"]],
   [/^\/api\/(app-mode|health)$/, ["GET", "HEAD"]],
   [/^\/api\/auth\/session$/, ["GET", "HEAD", "DELETE"]],

@@ -189,6 +189,7 @@
  "POST /api/players/rename-team",
  "POST /api/players/rename-teams",
  "POST /api/players/rename-teams/read",
+ "POST /api/public/match-paper/test",
  "POST /api/public/tournaments/:id/check-duplicate",
  "POST /api/public/tournaments/:id/entry-template/read",
  "POST /api/public/tournaments/:id/submit-team-entry",

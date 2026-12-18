@@ -359,7 +359,7 @@ function _idempSweep(now) {
 // 試合操作だけが、現在の権限と操作対象を確認した後にこの処理を呼ぶ。
 function replayMatchWrite(req, res, next) {
   const opId = (req.body && req.body.op_id) || req.get("X-Op-Id");
-  if (req.body?.if_match == null && /\/(call|uncall|finish|correct)$/.test(req.path) &&
+  if (req.body?.if_match == null && /\/(call|uncall|finish|correct)\/?$/i.test(req.path) &&
       db.matchPapers.isFixed(db.getMatch(req.params.id))) {
     return res.status(409).json({ conflict:true,error:"最新の対戦票または原本照合を開いてください。" });
   }
@@ -368,7 +368,10 @@ function replayMatchWrite(req, res, next) {
   const cacheKey = JSON.stringify([req.auth?.principal_type, req.auth?.principal_id,
     req.refTournament?.id, req.refCourt, req.method, req.path, opId]);
   const hit = opId && _idempCache.get(cacheKey);
+  // 本人確認用の会場コードはリクエストごとに検証済み。操作の同一性に使わない。
+  const fingerprint = opId && crypto.createHash("sha256").update(JSON.stringify({...req.body,passcode:undefined})).digest("hex");
   if (hit) {
+    if (hit.fingerprint !== fingerprint) return res.status(409).json({conflict:true,error:"送信済みの操作と内容が異なります。最新の結果を確認してください。"});
     if (Date.now() - hit.t <= IDEMP_TTL_MS) { res.set("X-Idempotent-Replay", "1"); return res.status(hit.status).json(hit.body); }
     _idempCache.delete(cacheKey);  // 期限切れ(再送猶予を過ぎた)→破棄して通常処理
   }
@@ -382,7 +385,7 @@ function replayMatchWrite(req, res, next) {
     const sc = res.statusCode || 200;
     if (sc >= 200 && sc < 300) {
       const now = Date.now();
-      _idempCache.set(cacheKey, { status: sc, body, t: now });
+      _idempCache.set(cacheKey, { status: sc, body, fingerprint, t: now });
       if (now - _idempLastSweep > 60000 || _idempCache.size > IDEMP_MAX) _idempSweep(now);
     }
     return origJson(body);
@@ -879,7 +882,7 @@ function accountAuditCode(id) {
 //  referee_token / referee_passcode(_required): 審判認証の鍵 (#1)。漏洩すると会場限定・パスコード制が遠隔から無効化される。
 //  entry_gas_url: 申込POST先の GAS URL (#14)。漏洩すると集計シートへの直接スパムを許す。
 // 管理UIはこれらを referee-config 系 (requireAdmin) と認証済みの大会GET経由で取得するため、未認証側で落としても壊れない。
-const TOURNAMENT_SECRET_FIELDS = ["referee_token", "referee_passcode", "referee_passcode_required", "entry_gas_url"];
+const TOURNAMENT_SECRET_FIELDS = ["referee_token", "referee_passcode", "referee_passcode_required", "entry_gas_url", "paper_report_revision"];
 function sanitizeTournamentPublic(t) {
   if (!t || typeof t !== "object") return t;
   const c = { ...t };
@@ -1715,7 +1718,7 @@ app.get("/api/public/tournaments/:id", requirePublicTournament, (req, res) => {
 // 軽量化が主目的(数百試合で生320KB級→約▲59%)。表示に要る referee_name(「審判: X」を viewer が表示)・
 // note・整形済 sets・tie_results・相方/bracket_number は残す(viewer未使用列のみ除去=描画を壊さない)。
 const PUBLIC_MATCH_OMIT = new Set([
-  "referee_id", "referee_partner_id", "referee_partner_name", "referee_source_id", "referee_turn", "next_referee", "pending_result", "op_token",
+  "referee_id", "referee_partner_id", "referee_partner_name", "referee_source_id", "referee_turn", "next_referee", "pending_result", "pending", "op_token",
   "winner_rating_delta", "loser_rating_delta",
   // next_match_id/next_slot は公開する(#10 観戦のSVG罫線化)。マッチUUID間の参照のみで
   // PIIなし。観戦画面が運営・印刷と同じ共有レイアウト(bracket-layout)で実配線
@@ -1731,6 +1734,7 @@ function publicMatch(m) { const o = {}; for (const k in m) if (!PUBLIC_MATCH_OMI
 // 観戦者に表示する意図的機能(コート盤面 tables[].match も表示)。これを落とすと盤面と進行中リストで
 // バッジが不一致になるため、/live では残し、真に内部の列(Elo差分/承認待ち/次戦リンク/原文sets_json等)のみ落とす。
 const LIVE_MATCH_OMIT = new Set([
+  "pending", "op_token",
   "referee_id", "referee_partner_id", "referee_partner_name", "referee_source_id", "referee_turn", "next_referee", "pending_result",
   "winner_rating_delta", "loser_rating_delta",
   "next_match_id", "next_slot",
@@ -5304,7 +5308,7 @@ function slimPublicState(st) {
   return {
     // on_table / recent_finished は callable と違いフル row が素通しだった(内部の
     // next_match_id/referee_id/rating_delta/sets_json 等を全観客へ毎回配布)。liveMatch で内部列のみ落とす。
-    // 1得点変化×200観客の差が大きい。再コール系(call_count*/recall_count/called_at)・elapsed_min/pending は
+    // 1得点変化×200観客の差が大きい。再コール系(call_count*/recall_count/called_at)・elapsed_min は
     // /viewer/live がバッジ/呼出時刻として表示するため liveMatch が保持(/matches とは別射影=盤面と整合)。
     tournament: sanitizeTournamentPublic(st.tournament),
     tables: st.tables.map(t => ({ ...t, match: t.match ? liveMatch(t.match) : null })),
@@ -5856,7 +5860,7 @@ app.put("/api/tournaments/:id/op-settings", requireAdmin, (req, res) => {
   res.json(r);
 });
 
-// 対戦票のQRは試合を探すためだけに使う。発行・照会・確定には通常の管理権限が必要。
+// 発行・詳細照会・確定は本部専用。用紙の所持者には左右の番号と仮報告だけを許す。
 function paperResponse(res, result) {
   res.set("Cache-Control","private, no-store");
   return res.status(result.error ? 409 : 200).json(result);
@@ -5870,6 +5874,7 @@ app.post("/api/tournaments/:id/papers/:action", requireAdmin, async (req,res) =>
   if (!db.getTournament(id)) return res.status(404).json({error:"大会が見つかりません"});
   const body=req.body || {};
   if (action==="approve") return paperResponse(res,db.matchPapers.approve(id,body));
+  if (action==="reporting") return paperResponse(res,db.matchPapers.setReporting(id,body.revision,body.enabled));
   if (action==="printer" || (action==="issue" && typeof body.id==="string")) {
     const r=action==="printer" ? db.matchPapers.claim(id,body) : db.matchPapers.issue(body.id,{...body,tid:id});
     return withPaperQR(req,res,r);
@@ -5880,15 +5885,36 @@ async function withPaperQR(req,res,r) {
   if (r.ticket) {
     // フラグメントはリクエスト・アクセスログに送信されない。用紙には権限や個人情報を埋め込まない。
     try {
-      r.qr=await QRCode.toDataURL(appOriginOf(req)+"/admin/#paper="+r.ticket,{margin:4,scale:8,errorCorrectionLevel:"M"});
+      r.qr=await paperQR(req,r.ticket);
     } catch (_) { return paperResponse(res,{error:"QRコードを作成できません。対戦票を再発行してください"}); }
   }
   return paperResponse(res,r);
 }
 app.post("/api/match-paper/scan", requireAdmin, (req,res) => {
-  const r=db.matchPapers.scan(req.body?.code);
+  const r=db.matchPapers.scan(req.body?.code,null,false,req.body?.print!==true);
   if (req.body?.print === true) return withPaperQR(req,res,r);
   paperResponse(res,r);
+});
+function paperQR(req,code) {
+  return QRCode.toDataURL(appOriginOf(req)+"/admin/#operations/paper/"+code,{margin:4,scale:8,errorCorrectionLevel:"M"});
+}
+const paperLimit=rateLimit({windowMs:60000,max:180});
+app.post("/api/public/match-paper/open",requireSameOrigin,paperLimit,(req,res)=>{
+  paperResponse(res,db.matchPapers.openReport(req.body || {}));
+});
+app.post("/api/public/match-paper/report",requireSameOrigin,paperLimit,(req,res)=>{
+  const result=db.matchPapers.submitReport(req.body || {});
+  paperResponse(res,result.error ? {...result,recheck:true} : result);
+});
+// 実機確認の用紙は本物の発券番号を持たず、受信確認までデータベースを使わない。
+app.post("/api/public/match-paper/test",requireSameOrigin,paperLimit,async(req,res)=>{
+  if (req.body?.submit===true) {
+    const result=db.matchPapers.scoreOf(req.body);
+    return paperResponse(res,result.error ? result : {ok:true,test:true});
+  }
+  try {
+    paperResponse(res,{table:12,numbers:[17,24],test:true,qr:await paperQR(req,"test")});
+  } catch { paperResponse(res,{error:"テスト票を作成できませんでした。"}); }
 });
 
 app.post("/api/matches/:id/finish", requireAdmin, replayMatchWrite, (req, res) => {
@@ -6131,7 +6157,7 @@ app.post("/api/ref/matches/:id/finish",
   const m = req.refMatch;
   // 確定せず「本部承認待ち」の暫定結果として保存 (承認されるまでコートに残す #223)
   const r = db.setPendingResult(req.params.id, req.body || {});
-  if (r && r.error) return res.status(400).json(r);
+  if (r && r.error) return res.status(r.conflict?409:400).json(r);
   db.recordOp(m.tournament_id, "report",
     `審判報告(承認待ち): ${r.pending.winner_name || ""} の勝ち` +
     `（${m.event || ""} ${m.round || ""} コート${m.table_no || "?"}）`,
@@ -6156,7 +6182,7 @@ app.post("/api/ref/matches/:id/live-score",
 });
 
 // 審判の暫定結果を本部が承認 → 確定 (勝者を進出させコートから外す) #223
-app.post("/api/matches/:id/approve-result", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/approve-result", requireAdmin, replayMatchWrite, (req, res) => {
   const m = db.getMatch(req.params.id);
   if (!m) return res.status(404).json({ error: "試合が見つかりません" });
   const pend = db.getPendingResult(req.params.id);
@@ -6164,12 +6190,10 @@ app.post("/api/matches/:id/approve-result", requireAdmin, (req, res) => {
   // 前方チェーン全体を undo 対象に (BYE連鎖で次戦より先まで波及するため。#undo)
   const ids = db.collectForwardChain(m.id);
   const before = db.snapshotMatchRows(ids);
-  const r = db.finishMatchOp(req.params.id, pend);
+  const r = db.resolvePendingResult(m.id,req.body?.if_match,true);
   if (!r) return res.status(404).json({ error: "試合が見つかりません" });
   if (r.conflict) return res.status(409).json(r);   // 同時編集の衝突: 別端末が先に別結果で確定済み
   if (r.error) return res.status(400).json(r);
-  try { db.markResultSource(m.id, "referee"); } catch (e) { /* 由来バッジ */ }
-  db.clearPendingResult(m.id);
   db.recordOp(m.tournament_id, "approve",
     `結果承認: ${r.winner_name || ""} ${r.winner_sets || 0}-${r.loser_sets || 0} ${r.loser_name || ""}` +
     `（${m.event || ""} ${m.round || ""}）`,
@@ -6178,13 +6202,14 @@ app.post("/api/matches/:id/approve-result", requireAdmin, (req, res) => {
     winner_sets: r.winner_sets, loser_sets: r.loser_sets });
 });
 // 審判の暫定結果を却下 (コートに戻す・結果は確定しない) #223
-app.post("/api/matches/:id/reject-result", requireAdmin, (req, res) => {
+app.post("/api/matches/:id/reject-result", requireAdmin, replayMatchWrite, (req, res) => {
   const m = db.getMatch(req.params.id);
   if (!m) return res.status(404).json({ error: "試合が見つかりません" });
-  db.clearPendingResult(req.params.id);
+  const result = db.resolvePendingResult(m.id,req.body?.if_match,false);
+  if (result.error) return res.status(409).json(result);
   try {
     db.recordOp(m.tournament_id, "reject",
-      `審判報告を却下（${m.event || ""} ${m.round || ""} コート${m.table_no || "?"}）`,
+      `結果報告を却下（${m.event || ""} ${m.round || ""} コート${m.table_no || "?"}）`,
       [m.id], db.snapshotMatchRows([m.id]));
   } catch (e) { /* ログ失敗は無視 */ }
   res.json({ ok: true });

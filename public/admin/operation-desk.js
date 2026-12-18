@@ -101,7 +101,10 @@
       const modal=TT.openModal("審判管理",body,null,{trapFocus:true});
     }
     const panel = el("content"), switcher = el("tabs");
-    const controls = el("controls", TT.matchPaper?.shortcut(id), handlers.referee ? btn("審判管理",manage) : null, btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
+    const pending = s.on_table.filter(m=>m.pending).sort((a,b)=>String(a.pending.at).localeCompare(String(b.pending.at)));
+    const controls = el("controls", pending.length && handlers.referee ?
+      btn("報告を確認 "+pending.length+"件",()=>handlers.open(pending[0]),{className:"od-amber"}) : null,
+      TT.matchPaper?.shortcut(id), handlers.referee ? btn("審判管理",manage) : null, btn("同期を確認", handlers.refresh), btn("端末を接続", handlers.connect));
     board.classList.add("od-desk");
     board.replaceChildren(el("top", el("name", h("strong", {}, name),
       h("small", { className: "od-link", role: "status" }, handlers.connection())), controls, switcher), panel);
