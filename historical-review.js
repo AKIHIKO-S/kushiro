@@ -10,10 +10,12 @@ const {evidenceSql} = require("./lib/tournament-affiliations");
 const ROUNDS = new Map([
   ["予備戦", 0],
   ["1回戦", 1], ["2回戦", 2], ["3回戦", 3], ["スーパーシード戦", 3.5], ["4回戦", 4],
-  ["5回戦", 4.5], ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
+  ["5回戦", 4.5], ["6回戦", 4.75], ["準々決勝", 5], ["準決勝", 6], ["決勝", 7],
 ]);
-const roundRank = row => ROUNDS.get(row.round) ?? row.round_order;
-const roundChoices = (view,event) => [...ROUNDS.keys()].filter(round=>round!=="予備戦" || view.hasOpeningRound(event));
+// 過去の台帳の順序値を保ったまま、原本指定の回戦の直後にスーパーシードを挿入する。
+const rankOf = (round,after=3) => round==="スーパーシード戦" ?
+  (ROUNDS.get(after+"回戦")+ROUNDS.get((after+1)+"回戦"))/2 : ROUNDS.get(round);
+const roundRank = (row,after) => rankOf(row.round,after) ?? row.round_order;
 const validGameScore = (win,loss) => Number.isInteger(win) && Number.isInteger(loss) && win>loss && loss>=0 && win<=9;
 // 枠番号が同じでも対戦者が入れ替わったら、画面での確認をやり直す。
 const slotRevision = s => crypto.createHash("sha256").update(JSON.stringify([
@@ -91,6 +93,11 @@ const { historicalRoundView } = require("./lib/historical-rounds");
 
 function ensureReviewSchema(sql) {
   sql.exec(`
+    CREATE TABLE IF NOT EXISTS historical_round_settings (
+      tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+      event TEXT NOT NULL, super_seed_after INTEGER NOT NULL CHECK(super_seed_after BETWEEN 1 AND 5),
+      PRIMARY KEY(tournament_id,event)
+    );
     CREATE TABLE IF NOT EXISTS historical_review_slots (
       tournament_id TEXT NOT NULL,
       event TEXT NOT NULL,
@@ -155,6 +162,16 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
   sql.pragma("busy_timeout = 5000");
   sql.pragma("foreign_keys = ON");
   if (!sql.readonly) ensureReviewSchema(sql);
+  const seedSetting=sql.pragma("table_info(historical_round_settings)").length ?
+    sql.prepare("SELECT super_seed_after FROM historical_round_settings WHERE tournament_id=? AND event=?") : null;
+  const seedAfter=(tid,event)=>seedSetting?.get(tid,event)?.super_seed_after ?? 3;
+  function roundChoices(view,tid,event,count) {
+    const after=seedAfter(tid,event);
+    const six=after>=4 || count>256 || sql.prepare(`SELECT 1 FROM matches WHERE tournament_id=? AND event=? AND round='6回戦'
+      UNION ALL SELECT 1 FROM historical_review_candidates WHERE tournament_id=? AND event=? AND round='6回戦' LIMIT 1`).get(tid,event,tid,event);
+    return [...ROUNDS.keys()].filter(r=>(r!=="予備戦" || view.hasOpeningRound(event)) && (r!=="6回戦" || six))
+      .sort((a,b)=>rankOf(a,after)-rankOf(b,after));
+  }
   const key = (name, team) => `${name}\u0000${team}`;
   const pairTeam = s => [...new Set([s.team, s.partner_team].filter(Boolean))].join(" / ");
   const slotKey = s => key([s.name, s.partner_name].filter(Boolean).join("・"), pairTeam(s));
@@ -476,7 +493,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       match_revision:savedMatchRevision(m),
       match_identity:!!(!editable && bulk && hasDoublesEntrants(m)),
       games:gameScore(m.winner_sets,m.loser_sets),walkover:!!m.is_walkover,
-      rounds:editable ? roundChoices(historicalRoundView(sql,tid),event) : [],
+      rounds:editable ? roundChoices(historicalRoundView(sql,tid),tid,event,roster.length) : [],
       slots:editable ? roster.map(s=>({slot:s.slot,absent:s.disposition==="absent",ready:slotReady(s,paired),
         players:slotPeople(s,paired).map(withNumber)})) : [],
       current_slots:Object.fromEntries(sides.map(side=>[side,originalSlot(roster,m,side)?.slot ?? null])),
@@ -560,7 +577,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       const round=data.round===undefined ? m.round : data.round;
       const roundChanged=round!==m.round;
       if (roundChanged && !ROUNDS.has(round)) return error("原本で確認した回戦を選んでください");
-      const roundOrder=roundChanged ? ROUNDS.get(round) : m.round_order;
+      const precedingRound=seedAfter(tid,event);
+      const roundOrder=roundChanged ? rankOf(round,precedingRound) : m.round_order;
       const view=historicalRoundView(sql,tid);
       const {shared,offset}=view.eventInfo(event);
       if (roundChanged && shared && offset && round!=="決勝" && !(offset===2 && round==="準決勝")) {
@@ -681,13 +699,13 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       const includes=(group,other)=>group.some(a=>other.some(b=>same(a,b)));
       const sideOf=(row,side)=>[ownRole(row,side),ownRole(row,side,true)].filter(p=>p.name || p.id);
       const holds=[];
-      const here=roundRank({round,round_order:roundOrder});
+      const here=roundRank({round,round_order:roundOrder},precedingRound);
       if (roundChanged && round==="決勝" && confirmed.some(row=>row.round==="決勝")) {
         return error("同じ種目に決勝が登録済みです。原本と登録済みの決勝を確認してください");
       }
       if (outcome || roundChanged) for (const row of confirmed) {
         const rw=sideOf(row,"winner"), rl=sideOf(row,"loser");
-        const there=roundRank(row);
+        const there=roundRank(row,precedingRound);
         const eq=row.round===round;
         const later=there>here;
         const earlier=there<here;
@@ -734,7 +752,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       const clearPoints=(walkoverChanged && walkover) || flip || (replaced && !knownPosition) ||
         (scoreChanged && !(knownPosition && pointsAgree(m.sets_json,winnerAt,ws,ls)));
       const parent=confirmed.find(row=>row.id===m.historical_advancement_from);
-      const detach=outcome || (roundChanged && parent && roundRank(parent)<=here);
+      const detach=outcome || (roundChanged && parent && roundRank(parent,precedingRound)<=here);
       const makeSide=(slot,people)=>({slot:slot?.slot ?? null,players:people.map(withNumber)});
       const before={round:m.round,round_label:view.match(m).round,
         games:gameScore(m.winner_sets,m.loser_sets),walkover:wasWalkover,
@@ -825,7 +843,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     function group(tid,event) {
       if(!groups.has(tid))groups.set(tid,new Map());
       const events=groups.get(tid);
-      if(!events.has(event))events.set(event,{event,slots:new Map(),registered:new Set(),voided:new Set(),reached:new Map(),played:new Set(),candidates:[],
+      if(!events.has(event))events.set(event,{event,after:seedAfter(tid,event),slots:new Map(),registered:new Set(),voided:new Set(),reached:new Map(),played:new Set(),candidates:[],
         saved:0,blocked:0,ready:0,decided:0,registrable:0,people:0,missing:0,merged:0,paired:isDoubles({event})});
       return events.get(event);
     }
@@ -856,7 +874,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser")));
       if(m.status==="completed")for(const side of sides) {
         const k=matchKey(m,side);
-        g.reached.set(k,Math.max(g.reached.get(k) ?? -1,ROUNDS.get(m.round) ?? -1));
+        g.reached.set(k,Math.max(g.reached.get(k) ?? -1,rankOf(m.round,g.after) ?? -1));
         g.played.add(m.round+"\n"+k);
       }
     }
@@ -871,7 +889,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       if(!g.candidates.length)continue;
       const pair=c=>pairKey(c.round,g.slots.get(c.slot_a)?.key,g.slots.get(c.slot_b)?.key);
       const reached=new Map([...g.slots].flatMap(([slot,s])=>g.reached.has(s.key)?[[slot,g.reached.get(s.key)]]:[]));
-      const decide=advancementOf(g.candidates,{rank:round=>ROUNDS.get(round),reached,voided:c=>g.voided.has(pair(c)),
+      const decide=advancementOf(g.candidates,{rank:round=>rankOf(round,g.after),reached,voided:c=>g.voided.has(pair(c)),
         played:(round,slot)=>g.played.has(round+"\n"+g.slots.get(slot)?.key)});
       for(const c of g.candidates) {
         const a=g.slots.get(c.slot_a),b=g.slots.get(c.slot_b);
@@ -1011,7 +1029,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const allMatches = matchesFor.all(tid, event);
     const display = identityDisplay();
     const view=historicalRoundView(sql,tid);
-    const presentation={event_label:view.eventInfo(event).label,round_options:roundChoices(view,event),
+    const after=seedAfter(tid,event);
+    const presentation={event_label:view.eventInfo(event).label,super_seed_after:after,round_options:roundChoices(view,tid,event,slots.length),
       round_labels:Object.fromEntries([...new Set([...ROUNDS.keys(),...allMatches.map(m=>m.round)])]
         .map(round=>[round,view.roundLabel(event,round)]))};
     const fullMatch = sql.prepare("SELECT * FROM matches WHERE id=?");
@@ -1054,7 +1073,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       else wins.set(winner.slot, (wins.get(winner.slot) || 0) + 1);
       for (const s of [winner,loser]) {
         if (!s) continue;
-        lastRound.set(s.slot, Math.max(lastRound.get(s.slot) ?? -1, roundRank(m)));
+        lastRound.set(s.slot, Math.max(lastRound.get(s.slot) ?? -1, roundRank(m,after)));
         played.add(m.round+":"+s.slot);
       }
     }
@@ -1086,7 +1105,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const absentSlots = new Set(slots.filter(s=>s.disposition==="absent").map(s=>s.slot));
     const voided = new Set(allMatches.filter(m=>m.status==="void" && m.review_state==="void")
       .map(m=>pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser"))));
-    const decide = advancementOf(rawCandidates,{rank:round=>ROUNDS.get(round),reached:lastRound,
+    const decide = advancementOf(rawCandidates,{rank:round=>rankOf(round,after),reached:lastRound,
       voided:c=>voided.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))),
       played:(round,slot)=>played.has(round+":"+slot)});
     const candidates = rawCandidates.filter(c => !registered.has(pairKey(c.round,bySlot.get(c.slot_a),bySlot.get(c.slot_b))))
@@ -1096,7 +1115,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         const sourceWinner = declared.length===1 && pair.includes(declared[0]) &&
           (!WITHDRAWAL_MARK.test(evidence) || UNCERTAIN_RESULT.test(evidence)) &&
           !/組[み]?合[わ]?せ表のみ|推定|不明|未判読|矛盾/u.test(evidence) ? declared[0] : null;
-        const advanced = pair.filter(slot=>lastRound.get(slot)>ROUNDS.get(c.round));
+        const advanced = pair.filter(slot=>lastRound.get(slot)>rankOf(c.round,after));
         const original = sourceWinner || (advanced.length===1?advanced[0]:null);
         const confirmed = original && advanced.length < 2 && (!advanced.length || advanced[0]===original) && priorResult(evidence,original);
         const absent=pair.filter(slot=>absentSlots.has(slot));
@@ -1124,7 +1143,9 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     };
   }
 
-  function seedRoster(tid, event, roster, candidates = []) {
+  function seedRoster(tid, event, roster, candidates = [], superSeedAfter = 3) {
+    if (!Number.isInteger(superSeedAfter) || superSeedAfter<1 || superSeedAfter>5)
+      return error("スーパーシード戦の直前の回戦を1〜5で指定してください");
     if (!tournament.get(tid)) return error("大会が見つかりません");
     if (!event || event.length > 100 || !Array.isArray(roster) || roster.length < 2 || roster.length > 1024) return error("出場枠が不正です");
     if (slotsFor.all(tid, event).length) return error("出場枠台帳は登録済みです");
@@ -1183,6 +1204,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     const insert = sql.prepare(`INSERT INTO historical_review_slots(tournament_id,event,slot,name,team,player_id,partner_name,partner_team,partner_player_id)
       VALUES(?,?,?,?,?,?,?,?,?)`);
     sql.transaction(() => {
+      sql.prepare("INSERT OR REPLACE INTO historical_round_settings(tournament_id,event,super_seed_after) VALUES(?,?,?)")
+        .run(tid,event,superSeedAfter);
       for (const item of roster) insert.run(tid,event,item.slot,item.name.trim(),item.team.trim(),item.player_id || null,
         item.partner_name?.trim() || "", item.partner_team?.trim() || "", item.partner_player_id || null);
       const queue = sql.prepare(`INSERT INTO historical_review_candidates
@@ -1291,8 +1314,8 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
 
   function checkMatch(ledger, winner, loser, round, kind = "played") {
     if (!winner || !loser) return "出場枠が見つかりません";
-    const order=ROUNDS.get(round), w=slotKey(winner), l=slotKey(loser);
-    const matches=ledger.matches.map(m=>({round:roundRank(m),w:matchKey(m,"winner"),l:matchKey(m,"loser")}));
+    const order=rankOf(round,ledger.super_seed_after), w=slotKey(winner), l=slotKey(loser);
+    const matches=ledger.matches.map(m=>({round:roundRank(m,ledger.super_seed_after),w:matchKey(m,"winner"),l:matchKey(m,"loser")}));
     if (matches.some(m=>m.round>order && (m.w===l || m.l===l))) return "敗者に選んだ選手は後の回戦に進出済みです。勝者と対戦相手を確認してください";
     const withdrawn=kind==="walkover" && loser.result==="欠場・取消";
     if ((!withdrawn && loser.result !== "要確認") || matches.some(m=>m.l===l)) return "敗者は登録済み・欠場・優勝のいずれかです";
@@ -1315,12 +1338,12 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
 
   function advancementPlan(ledger, anchor) {
     if (anchor.kind !== "played") return [];
-    const order=ROUNDS.get(anchor.round);
+    const order=rankOf(anchor.round,ledger.super_seed_after);
     const slots=new Map(ledger.slots.map(s=>[s.slot,s]));
     const affected=new Set([anchor.winner.slot,anchor.loser.slot]);
     const voided=new Set(ledger.voided.map(m=>pairKey(m.round,matchKey(m,"winner"),matchKey(m,"loser"))));
     const projected={...ledger,matches:[...ledger.matches,projectedMatch(anchor)]};
-    const pending=[...ledger.candidates].sort((a,b)=>ROUNDS.get(b.round)-ROUNDS.get(a.round)||a.candidate_no-b.candidate_no);
+    const pending=[...ledger.candidates].sort((a,b)=>rankOf(b.round,ledger.super_seed_after)-rankOf(a.round,ledger.super_seed_after)||a.candidate_no-b.candidate_no);
     const roundSlots=new Map();
     for(const c of pending)for(const slot of [c.slot_a,c.slot_b]){
       const k=`${c.round}:${slot}`;
@@ -1328,7 +1351,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     }
     const planned=[];
     for (const c of pending) {
-      if (ROUNDS.get(c.round)>=order || affected.has(c.slot_a)===affected.has(c.slot_b)) continue;
+      if (rankOf(c.round,ledger.super_seed_after)>=order || affected.has(c.slot_a)===affected.has(c.slot_b)) continue;
       const winner=slots.get(affected.has(c.slot_a)?c.slot_a:c.slot_b);
       const loser=slots.get(winner?.slot===c.slot_a?c.slot_b:c.slot_a);
       if (!winner || !loser || voided.has(pairKey(c.round,slotKey(winner),slotKey(loser)))) continue;
@@ -1336,7 +1359,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       const result=priorResult(c.source,winner.slot);
       if (!result || checkMatch(projected,winner,loser,c.round)) continue;
       // 後の未確定対戦に敗者が載る原本では、その場で敗者と断定しない。
-      if (pending.some(r=>ROUNDS.get(r.round)>ROUNDS.get(c.round) && [r.slot_a,r.slot_b].includes(loser.slot))) continue;
+      if (pending.some(r=>rankOf(r.round,ledger.super_seed_after)>rankOf(c.round,ledger.super_seed_after) && [r.slot_a,r.slot_b].includes(loser.slot))) continue;
       const spec={round:c.round,winner,loser,kind:"played",winnerSets:result.sets?.[0] ?? null,loserSets:result.sets?.[1] ?? null,
         evidence:`勝ち上がり確認（${anchor.round}）: ${c.source}`.slice(0,400),candidate:c.candidate_no};
       planned.push(spec);
@@ -1361,7 +1384,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       review_state,review_note,review_by,public_player_history,winner_sets,loser_sets,
       historical_winner_partner_id,historical_loser_partner_id,historical_winner_partner_name,historical_loser_partner_name,historical_advancement_from)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      id,tid,event,round,ROUNDS.get(round),matchNo,winner.player_id,loser.player_id,
+      id,tid,event,round,rankOf(round,ledger.super_seed_after),matchNo,winner.player_id,loser.player_id,
       winner.name,loser.name,pairTeam(winner),pairTeam(loser),winner.player_id,loser.player_id,
       winner.name,loser.name,pairTeam(winner),pairTeam(loser),ledger.tournament.date,
       `運営確認: ${evidence}`,"completed",kind === "walkover" ? 1 : 0,0,
@@ -1465,7 +1488,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       const fixtures=new Map(original.all(tid,event).map(c=>[c.candidate_no,c]));
       const slots=new Map(ledger.slots.map(s=>[s.slot,s]));
       const requested=[...data.batch].sort((a,b)=>
-        (ROUNDS.get(fixtures.get(b.candidate_no)?.round)??-1)-(ROUNDS.get(fixtures.get(a.candidate_no)?.round)??-1) ||
+        (rankOf(fixtures.get(b.candidate_no)?.round,ledger.super_seed_after)??-1)-(rankOf(fixtures.get(a.candidate_no)?.round,ledger.super_seed_after)??-1) ||
         a.candidate_no-b.candidate_no);
       const projected={...ledger,matches:[...ledger.matches]};
       const plan=[], summary={add:[],existing:[],hold:[]};
@@ -1558,7 +1581,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         const projected={...ledger,matches:[...ledger.matches]};
         const person=slot=>viewSide(slotPeople(slot,!!slot.partner_name));
         const listed=ledger.candidates.filter(c=>!only || [c.slot_a,c.slot_b].some(n=>only.includes(n)))
-          .sort((a,b)=>ROUNDS.get(b.round)-ROUNDS.get(a.round) || a.candidate_no-b.candidate_no);
+          .sort((a,b)=>rankOf(b.round,ledger.super_seed_after)-rankOf(a.round,ledger.super_seed_after) || a.candidate_no-b.candidate_no);
         const plan=[];
         for (const c of listed) {
           const a=slots.get(c.slot_a), b=slots.get(c.slot_b), kind=c.decided_kind;

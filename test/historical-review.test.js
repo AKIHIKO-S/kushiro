@@ -1884,3 +1884,27 @@ test("大会横断の集計で出場枠を重複計上せず、登録済みと�
   assert.ok(!afterMerge.first.some(x=>x.preferred));
   assert.doesNotMatch(JSON.stringify(summary()),/架空選手|架空所属/);
 });
+
+test("同じ大会でも種目ごとにスーパーシード戦を挿入し、6回戦までを原本の回戦名で登録する",()=>{
+  const t=db.createTournament({name:"架空回戦大会"});
+  const roster=Array.from({length:7},(_,i)=>{
+    const p=db.createPlayer({name:"架空回戦"+i,team:"回戦検証"});
+    return {slot:i+1,name:p.name,team:p.team,player_id:p.id};
+  });
+  assert.match(store.seedRoster(t.id,"不正",roster,[],0).error,/直前/);
+  for (const [event,after,seq] of [
+    ["男子シングルス",4,["4回戦","スーパーシード戦","5回戦","6回戦","準々決勝"]],
+    ["女子シングルス",3,["3回戦","スーパーシード戦","4回戦","5回戦","準々決勝"]]
+  ]) {
+    const view=store.seedRoster(t.id,event,roster,[],after);
+    const start=view.round_options.indexOf(seq[0]);
+    assert.deepEqual(view.round_options.slice(start,start+seq.length),seq);
+    for(const [i,round] of seq.entries()) {
+      const r=store.addMatch(t.id,event,{round,winner_slot:1,loser_slot:i+2,kind:"played",winner_sets:3,loser_sets:1,evidence:"架空原本の照合"},"test");
+      assert.ifError(r.error);
+    }
+    const ledger=store.getLedger(t.id,event);
+    assert.equal(ledger.super_seed_after,after);
+    assert.deepEqual(ledger.matches.map(m=>m.round),seq);
+  }
+});

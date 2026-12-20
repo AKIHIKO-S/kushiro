@@ -3126,7 +3126,7 @@ app.get("/api/admin/historical-ledgers/:id", requireAdmin, (req, res) => {
   res.status(result.error ? 400 : 200).json(result);
 });
 app.post("/api/admin/historical-ledgers/:id/roster", requireSameOrigin, requireOwner, (req, res) => {
-  const result = historicalReviewStore().seedRoster(req.params.id, String(req.body?.event || ""), req.body?.roster, req.body?.candidates);
+  const result = historicalReviewStore().seedRoster(req.params.id, String(req.body?.event || ""), req.body?.roster, req.body?.candidates, req.body?.super_seed_after);
   if (!result.error) auditOwner(req, "historical_roster_seed", req.params.id);
   res.status(result.error ? 400 : 201).json(result);
 });

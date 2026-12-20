@@ -703,7 +703,7 @@
           await load();
         } catch(e){warn(e);await load();}
       });
-      summary.replaceChildren(count,box("tools",note(ev.entries+"枠の経路を検査　"+(ev.revision?"原本 第"+ev.revision+"版　"+ev.digest.slice(0,8):
+      summary.replaceChildren(count,box("tools",note(ev.entries+"枠の経路を検査　"+(ev.paperChecked && ev.ready?"原本照合表と全試合一致　":"")+(ev.revision?"原本 第"+ev.revision+"版　"+ev.digest.slice(0,8):
         "未固定です。紙の番号・氏名・シードと各進出先を照合してください。")),
         (ev.ready && !ev.revision) || ev.revised ? pin : null,ev.problems.map(text=>box("alert",text))));
       const q=prefs.q.trim().normalize("NFKC").toLowerCase().replace(/\s/g,"");

@@ -28,7 +28,7 @@
       return { el, waiting: () => [], answer: () => ({ event: ev.event }), none: () => 0, absent: () => 0 };
     }
     el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "、申込 " + ev.applicants + n + "、現在の対戦表 " + (ev.existing_matches || 0) + "試合"));
-    if (ev.draw) el.append(h("p", { className: "bi-sub" }, "原本 " + ev.draw.entries + "枠、途中から登場 " + ev.draw.later + "枠、決勝まで " + ev.draw.matches + "試合"));
+    if (ev.draw) el.append(h("p", { className: "bi-sub" }, "原本 " + ev.draw.entries + "枠、途中から登場 " + ev.draw.later + "枠、決勝まで " + ev.draw.matches + "試合。別に読み取った原本と一致。取込後に「D 原本照合」で固定してください。"));
     if (ev.entry_events) {
       el.append(h("p", { className: "bi-warn" }, h("b", {}, "この種目名の申込はありません。"), "申込があるのは「" + ev.entry_events.join("」「")
         + "」です。種目名が申込と違うと、申込とは別の種目になります。"));

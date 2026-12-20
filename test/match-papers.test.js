@@ -14,6 +14,7 @@ function fix(tid) {
     assert.equal(x.errors,0,x.rows.find(r=>r.issues.length)?.issues.join());
     ok(mp.approve(tid,x));
   }
+  ok(db.updateTournament(tid,{status:"ongoing"}));
 }
 function call(m) {return ok(db.callMatch(m.id,1));}
 function issue(m,replace) {
@@ -46,13 +47,15 @@ function create(count=8,overrides=()=>{},verify_draw=false) {
   }
   overrides(matches);
   const data={format:"tabletennis-bracket-v1",event:ev,matches,bracket_size:count,auto_create_players:false,verify_draw};
-  if (verify_draw) {
+  if (verify_draw || !matches.some(m=>m.bracket_round>1 && m.player1_name)) {
+    data.verify_draw=true;
+    data.paper_draw=require("./_paper-fixture")(ev,matches);
     const plan=db.planBracketImport(tid,data);
-    assert.deepEqual(plan.events[0].draw,{entries:121,later:1,matches:120});
+    if(verify_draw)assert.deepEqual(plan.events[0].draw,{entries:121,later:1,matches:120});
     data.import_revision=plan.import_revision;
   }
   ok(db.importBracket(tid,data));
-  db.updateTournament(tid,{status:"ongoing"});
+  assert.ok(db.updateTournament(tid,{status:"ongoing"}).error);
   const games=()=>db.getMatchesByTournament(tid).sort((a,b)=>a.bracket_round-b.bracket_round || a.bracket_pos-b.bracket_pos);
   return {tid,games};
 }
@@ -298,4 +301,27 @@ test("相方のIDのないペア、確定後に進出先を入れ替えた種目
   assert.ok(mp.scan(old.ticket).error);
   assert.ok(db.callMatch(a.id,1,null,{force:true}).error);
   assert.ok(mp.closeError(other.tid));
+});
+
+test("結果付きの逆順取込でも両者棄権の次は対戦なしで進出し、勝者とゲーム数を捏造しない",()=>{
+  const tid=db.createTournament({name:"一括棄権の検査"}).id;
+  const a={bracket_round:1,bracket_pos:0,round:"準決勝",player1_name:"架空の甲",player2_name:"架空の乙",
+    result:{winner_name:"架空の乙",winner_sets:3,loser_sets:2}};
+  const b={bracket_round:1,bracket_pos:1,round:"準決勝",player1_name:"架空の丙",player2_name:"架空の丁",
+    result:{both_absent:true}};
+  const f={bracket_round:2,bracket_pos:0,round:"決勝"};
+  const save=matches=>db.importBracket(tid,{event:ev,matches,bracket_size:4});
+  assert.match(save([a,{...b,result:{...b.result,winner_name:b.player1_name}},f]).error,/両者棄権/);
+  assert.match(save([a,b,{...f,player2_name:b.player2_name}]).error,/進出先/);
+  assert.match(save([a,b,{...f,player1_name:a.player1_name}]).error,/もう一方/);
+  assert.equal(db.getMatchesByTournament(tid).length,0);
+  ok(save([f,b,a]));
+  const matches=db.getMatchesByTournament(tid);
+  const blank=matches.find(m=>m.bracket_pos===1), final=matches.find(m=>m.round==="決勝");
+  assert.ok(blank.status==="completed" && blank.is_walkover && !blank.winner_name && !blank.winner_id);
+  assert.ok(final.status==="completed" && final.is_walkover);
+  assert.equal(final.winner_name,a.player2_name);
+  assert.equal(final.player2_name,"BYE");
+  assert.equal(final.winner_sets+final.loser_sets,0);
+  assert.match(db.updateTournament(tid,{status:"ongoing"}).error,/開始できません/);
 });

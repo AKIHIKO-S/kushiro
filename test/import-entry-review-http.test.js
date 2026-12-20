@@ -19,10 +19,10 @@ const db = require("../db");
 const { app } = require("../server");
 after(() => fs.rmSync(fixture, { recursive: true, force: true }));
 
-const send = (url, body, headers) => new Promise((resolve) => {
+const send = (url, body, headers, method="POST") => new Promise((resolve) => {
   const text = JSON.stringify(body);
   const sock = new Socket(); Object.defineProperty(sock, "remoteAddress", { value: "127.0.0.1" });
-  const req = new IncomingMessage(sock); req.method = "POST"; req.url = url;
+  const req = new IncomingMessage(sock); req.method = method; req.url = url;
   req.headers = { host: "localhost", origin: "http://localhost", "content-type": "application/json", "content-length": String(Buffer.byteLength(text)), ...headers };
   const res = new ServerResponse(req); res.assignSocket(sock); const ch = [];
   res.write = (c) => { ch.push(Buffer.from(c)); return true; };
@@ -393,6 +393,23 @@ test("原本照合付きで準決勝と決勝を保存し、進出元の欠落�
   };
   const a = semi(0), b = semi(1), f = {bracket_round:2, bracket_pos:0, round:"決勝"};
   const data = {event:MS, verify_draw:true, matches:[a,b,f], bracket_size:4};
+  const seat=no=>({no,name:"照合試験 枠"+no,team:"照合試験"});
+  data.paper_draw={event:MS,rows:[
+    {code:"1-1",round:"準決勝",inputs:[seat(1),seat(2)],next:"2-1枠1"},
+    {code:"1-2",round:"準決勝",inputs:[seat(3),seat(4)],next:"2-1枠2"},
+    {code:"2-1",round:"決勝",inputs:["1-1勝者","1-2勝者"],next:"決勝終了"}
+  ]};
+  const without=await post(tid,{...data,paper_draw:undefined,dry_run:true});
+  assert.match(without.json.events[0].error,/照合表/);
+  for(const fields of [["bracket_number"],["bracket_number","name","team","player_no"]]) {
+    const [left,right,final]=structuredClone(data.matches);
+    for(const field of fields) {
+      const k="player1_"+field;
+      [left[k],right[k]]=[right[k],left[k]];
+    }
+    const result=await post(tid,{...data,matches:[left,right,final],dry_run:true});
+    assert.match(result.json.events[0].error,/原本と一致しません/);
+  }
   const bad = [[a,b], [a,f], [a,b,{...f,player1_name:names[0]}], [a,{...b,player1_bracket_number:1},f],
     [a,{...b,player1_bracket_number:null},f], [a,{...b,player1_player_no:players[0].player_no},f]];
   for (const matches of bad) {
@@ -402,11 +419,45 @@ test("原本照合付きで準決勝と決勝を保存し、進出元の欠落�
   const plan = (await post(tid, {...data,dry_run:true})).json;
   assert.deepEqual(plan.events[0].draw, {entries:4,later:0,matches:3});
   assert.equal(db.getEntrants(tid).length, 0);
-  const r = await post(tid, {...data,import_revision:plan.import_revision});
+  const sendPlan=()=>post(tid,{...data,import_revision:plan.import_revision});
+  const sql=new (require("better-sqlite3"))(process.env.DB_PATH);
+  // 保存時だけ番号が壊れた場合も、書き込み前の検査に頼らずロールバックする。
+  sql.exec(`CREATE TRIGGER test_wrong_seat AFTER UPDATE OF bracket_number ON entrants
+    WHEN NEW.bracket_number=2 BEGIN UPDATE entrants SET bracket_number=9 WHERE id=NEW.id; END;`);
+  const broken=await sendPlan();
+  assert.equal(broken.status,400);
+  assert.match(broken.json.error,/原本照合表/);
+  assert.equal(db.getEntrants(tid).length,0);
+  assert.equal(db.getMatchesByTournament(tid).length,0);
+  assert.equal(db.matchPapers.list(tid).length,0);
+  sql.exec("DROP TRIGGER test_wrong_seat");
+  const r=await sendPlan();
   assert.equal(r.status, 200, r.raw);
   const [check] = db.matchPapers.list(tid);
-  assert.ok(check.ready);
+  assert.ok(check.ready && check.paperChecked);
   assert.deepEqual(check.rows.map(m => m.players.map(p => p.no)), [[1,2],[3,4],[null,null]]);
+  const start=()=>send("/api/tournaments/"+tid,{status:"ongoing"},{"x-admin-key":process.env.ADMIN_KEY},"PUT");
+  assert.equal((await start()).status,409);
+  assert.ok(db.matchPapers.approve(tid,check).ok);
+  const fix=sql.prepare("UPDATE matches SET round=? WHERE tournament_id=? AND bracket_pos=1");
+  assert.equal(fix.run("1回戦",tid).changes,1);
+  const denied=await start();
+  assert.equal(denied.status,409,denied.raw);
+  assert.match(denied.json.error,/開始できません/);
+  assert.notEqual(db.getTournament(tid).status,"ongoing");
+  fix.run("準決勝",tid);
+  // 紙を再発行した場合、古い固定状態を引き継がない。
+  assert.ok(db.setBracketLock(tid,MS,false).ok);
+  const fresh=(await post(tid,{...data,dry_run:true})).json;
+  const replace=await post(tid,{...data,import_revision:fresh.import_revision});
+  assert.equal(replace.status,200,replace.raw);
+  assert.equal((await start()).status,409);
+  const [updated]=db.matchPapers.list(tid);
+  assert.ok(updated.revised);
+  assert.ok(db.matchPapers.approve(tid,{...updated,recheck:true}).ok);
+  assert.equal((await start()).status,200);
+  assert.equal(db.getTournament(tid).status,"ongoing");
+  sql.close();
 });
 
 test("原本照合付きの2種目目のダブルスの相方だけIDが未照合でも、新規作成せず全体を戻す", async () => {
@@ -417,6 +468,7 @@ test("原本照合付きの2種目目のダブルスの相方だけIDが未照�
   const pair = {...final,player1_name:players[0].name+" / "+players[1].name,player2_name:players[2].name+" / 未照合 相方"};
   const data = {verify_draw:true, brackets:[{event:MS,matches:[final]},{event:MD,matches:[pair]}]};
   const save = async () => {
+    for(const part of data.brackets)part.paper_draw=require("./_paper-fixture")(part.event,part.matches);
     const plan = await post(tid, {...data,dry_run:true});
     return post(tid,{...data,import_revision:plan.json.import_revision});
   };

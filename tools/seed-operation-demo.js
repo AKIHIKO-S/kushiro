@@ -63,10 +63,32 @@ function seed(db) {
         matches.push(m);
       }
     }
-    const result = db.importBracket(t.id, { format:"tabletennis-bracket-v1", event, matches, bracket_size:count, auto_create_players:false });
+    // デモの照合表は試合配列を参照せず、架空名簿から決勝側を起点に組み立てる。
+    const rows=[];
+    for (let n=1,r=Math.log2(count);n<count;n*=2,r--) {
+      for(let k=1;k<=n;k++) rows.push({
+        code:r+"-"+k,round:["決勝","準決勝","準々決勝"][Math.log2(n)] || r+"回戦",
+        inputs:[2*k-1,2*k].map(no=>r===1?{no,...seats[no-1]}:(r-1)+"-"+no+"勝者"),
+        next:n===1?"決勝終了":(r+1)+"-"+Math.ceil(k/2)+"枠"+(k%2?1:2)
+      });
+    }
+    const data={format:"tabletennis-bracket-v1",event,matches,bracket_size:count,auto_create_players:false,
+      verify_draw:true,paper_draw:{event,rows}};
+    const result = db.importBracket(t.id,{...data,import_revision:db.planBracketImport(t.id,data).import_revision});
     if (result.error) throw new Error(result.error);
   }
-  if (!existing) db.updateTournament(t.id, { status:"ongoing" });
+  db.migrateBracketSheets(t.id);
+  const originals=db.matchPapers.list(t.id);
+  if (originals.length!==5) throw new Error("種目が不足しています");
+  for (const c of originals) {
+    if (!c.ready || c.entries!==(doubles.includes(c.event)?16:32)) throw new Error("原本の枠数または進出先が一致しません");
+    const r=db.matchPapers.approve(t.id,c);
+    if (r.error) throw new Error(r.error);
+  }
+  if (!existing) {
+    const started=db.updateTournament(t.id,{status:"ongoing"});
+    if (started.error) throw new Error(started.error);
+  }
   const courts = [12,4,8,16,2,9,15,19,5,7,11,13,17,21,23,1,14,20];
   const calls = db.getOperationState(t.id).callable.filter(m=>!m.is_blocked);
   const initial = calls.filter(m=>!doubles.includes(m.event) || m.bracket_pos<4);
@@ -76,14 +98,6 @@ function seed(db) {
   for (const {table,match} of plan) {
     if (!match) throw new Error("呼出できる対戦が足りません");
     const r = db.callMatch(match.id, table, null, { auto_assign_referee:false });
-    if (r.error) throw new Error(r.error);
-  }
-  db.migrateBracketSheets(t.id);
-  const originals=db.matchPapers.list(t.id);
-  if (originals.length!==5) throw new Error("種目が不足しています");
-  for (const c of originals) {
-    if (!c.ready || c.entries!==(doubles.includes(c.event)?16:32)) throw new Error("原本の枠数または進出先が一致しません");
-    const r=db.matchPapers.approve(t.id,c);
     if (r.error) throw new Error(r.error);
   }
   const summary = db.getOperationState(t.id,true);

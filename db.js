@@ -3612,9 +3612,17 @@ function createTournament(data) {
   return getTournament(id);
 }
 
-function updateTournament(id, data) {
+function updateTournament(id,data) {
+  if (data.status==="ongoing") return sqlite.transaction(()=>saveTournament(id,data)).immediate();
+  return saveTournament(id,data);
+}
+function saveTournament(id, data) {
   const existing = stmts.getTournament.get(id);
   if (!existing) return null;
+  if (data.status==="ongoing" && existing.status!=="ongoing") {
+    const error=matchPapers.startError(id);
+    if (error) return {error};
+  }
   if (data.status === "completed" && existing.status !== "completed") {
     const error = matchPapers.closeError(id);
     if (error) return { error };
@@ -6104,6 +6112,9 @@ function generateBracket(tournamentId, event, options) {
   });
   txn();
 
+  // 内部生成だけを識別する。既に取り込んだ紙の記録は再生成で消さない。
+  if (!asDrawn) sqlite.prepare("INSERT OR IGNORE INTO draw_references(tid,event,hashes) VALUES(?,?,NULL)").run(tournamentId,event || "");
+  else sqlite.prepare("DELETE FROM draw_references WHERE tid=? AND event=? AND hashes IS NULL").run(tournamentId,event || "");
   // ─── 選手番号 (大会固有) を割り当て ───
   // 紙のトーナメント表と同じ「BYEを除く通し番号」: 左山の上から 1,2,3,... と振り、
   // 右山へ続けて N まで(紙の 1〜38 / 39〜72 方式)。BYE枠は欠番にせず番号を消費しない。
@@ -16488,6 +16499,7 @@ function importBracket(tournamentId, data, opts = {}) {
     const answerOf = i => answers[i]?.event === (parts[i].event || "") ? answers[i] : {};
     const excluded = new Set();
     const verify = parts.some(p => p.verify_draw === true);
+    if (verify && parts.some(p => p.verify_draw !== true)) return {error:"全種目に原本照合表を付けてください"};
     if (opts.require_review || data.import_revision !== undefined || verify) {
       const review = planBracketImport(tournamentId, data);
       const stop = error => ({ error, needs_entry_review: true, review });
@@ -16526,15 +16538,18 @@ function importBracket(tournamentId, data, opts = {}) {
       }
       const r = _importOneBracket(tournamentId, part, { links: answerOf(i).links });
       if (r.error) return parts.length === 1 ? r : { ...r, error: "「" + part.event + "」" + r.error + " 全種目の変更を取り消しました。" };
+      if (part.matches || part.placement==="as_drawn")
+        sqlite.prepare("DELETE FROM draw_references WHERE tid=? AND event=? AND hashes IS NULL").run(tournamentId,part.event);
       if (part.event) markSheetDirty(tournamentId, part.event);
       imported.push(parts[0] === data ? r : { event: part.event, ...r });
     }
     if (verify) {
       // 実際に保存した枠を発券時と同じ判定で照合する。不一致なら全種目を戻す。
-      const checks = new Map(matchPapers.list(tournamentId).map(c => [c.event, c]));
+      // 解除した旧版は比較対象にしない。新版は保存後に再固定するまで開始できない。
+      const checks = new Map(matchPapers.list(tournamentId,true).map(c => [c.event, c]));
       for (const part of parts.filter(p => p.verify_draw === true)) {
         const check = checks.get(part.event);
-        if (check?.ready && check.rows.length === part.matches.length) continue;
+        if (check?.paperChecked && check.ready && check.rows.length === part.matches.length) continue;
         const row = check?.rows.find(m => m.issues.length);
         const reason = row ? row.code + " " + row.issues[0] : check?.problems[0] || "原本の試合数と一致しません";
         return {error: "「" + part.event + "」" + reason + "。どの種目も保存していません。"};
@@ -16544,6 +16559,7 @@ function importBracket(tournamentId, data, opts = {}) {
   });
 }
 function _importOneBracket(tournamentId, data, opts) {
+  if (data.paper_draw!==undefined && data.verify_draw!==true) return {error:"原本照合を有効にしてください"};
   // 紙との照合後は初戦前でも保護する。結果の上書き許可は原本の固定解除を兼ねない。
   if (data.event && _bracketLocked(tournamentId, data.event)) {
     return { error: "「" + data.event + "」は固定中です。原本を確認し、固定を解除してから取り込んでください。", locked: true };
@@ -16551,8 +16567,10 @@ function _importOneBracket(tournamentId, data, opts) {
   if (data.verify_draw === true) {
     const draw = require("./lib/original-draw")(data);
     if (draw.error) return draw;
+    if (!draw.hashes) return {error:"別読取の原本照合表を付けてください"};
     // 大会前の原本照合で選手を増やしたり、既に行われた試合を置換したりしない。
     const r = importFromMatches(tournamentId, {...data, auto_create_players:false, force:false}, opts);
+    if (!r.error && !opts.dry_run) matchPapers.saveReference(tournamentId,data.event,draw.hashes);
     if (!r.error) r.draw = { entries: draw.entries, later: draw.later, matches: draw.matches };
     return r;
   }
@@ -16782,6 +16800,24 @@ function importFromMatches(tournamentId, data, opts) {
   for (const m of data.matches) {
     const r = m.bracket_round ?? 1, pos = m.bracket_pos ?? 0;
     const target = positions.get((r + 1) + "-" + Math.floor(pos / 2));
+    // 空欄から両者棄権を推定しない。進出先の対戦・勝者が書かれていれば原本確認に戻す。
+    if (m.result?.both_absent === true) {
+      const result=m.result, field="player"+(pos%2+1)+"_";
+      if (m.needs_review || result.winner_name || result.winner_id || result.winner_slot || result.walkover ||
+          result.winner_sets || result.loser_sets || result.sets?.length ||
+          [m.player1_name,m.player2_name].some(n=>typeof n!=="string" || !n.trim() || n==="BYE"))
+        return {error:"両者棄権には対戦者2名を指定し、勝者・ゲーム数は空欄にしてください"};
+      if (target && (target.result || target.needs_review || target[field+"bracket_number"] ||
+          target[field+"entrant_id"] || target[field+"player_no"] || target[field+"partner_player_no"] ||
+          (target[field+"name"] && target[field+"name"]!=="BYE")))
+        return {error:"両者棄権の進出先に選手や結果が指定されています"};
+      // 次戦に相手の名前を先に書いた結果表でも、別の山の勝者と矛盾すれば自動進出させない。
+      const other=positions.get(r+"-"+(pos^1)), opponent=target?.["player"+(2-pos%2)+"_name"];
+      if (other && opponent && opponent!=="BYE" &&
+          (other.needs_review || !other.result?.winner_name ||
+           normalizeName(other.result.winner_name)!==normalizeName(opponent)))
+        return {error:"両者棄権の次に進出する選手と、もう一方の試合の勝者を確認してください"};
+    }
     if ((m.next_match_id !== undefined && (m.next_match_id !== (target?.id ?? null) || (target && !m.next_match_id))) ||
         (target && m.next_slot != null && m.next_slot !== pos % 2 + 1)) {
       return { error: "原本の進出先または進出枠が対戦位置と一致しません（" + r + "-" + pos + "）" };
@@ -16858,8 +16894,10 @@ function _writeMatches(tournamentId, data, plan, unitAt) {
 
   // (round, pos) → id マップ
   const idByPos = {};
+  const orderByRound = new Map();
   data.matches.forEach(m => {
     idByPos[`${m.bracket_round || 1}-${m.bracket_pos || 0}`] = uid();
+    if (/^[1-6]回戦$/.test(m.round)) orderByRound.set(m.bracket_round,getRoundOrder(m.round));
   });
 
   let newPlayers = 0;
@@ -16949,13 +16987,14 @@ function _writeMatches(tournamentId, data, plan, unitAt) {
       const p1 = seatAt(m, 1), p2 = seatAt(m, 2);
       const bothReady = p1.name && p2.name && p1.name !== "BYE" && p2.name !== "BYE";
       const roundName = m.round || roundNameForBracket(r, totalRounds);
+      const prior = orderByRound.get(r-1);
 
       const matchNoNum = m.match_no || (p + 1);
       opStmts.insertFullMatch.run({
         id, tournament_id: tournamentId,
         event: data.event,
         round: roundName,
-        round_order: getRoundOrder(roundName),
+        round_order: roundName==="スーパーシード戦" && prior ? prior-0.5 : getRoundOrder(roundName),
         match_no: matchNoNum,
         match_label: (m.bracket_round || r) + "-" + matchNoNum,
         winner_id: null, loser_id: null,
@@ -17010,12 +17049,19 @@ function _writeMatches(tournamentId, data, plan, unitAt) {
       });
       sqlite.prepare("UPDATE matches SET review_state='pending', review_note=? WHERE id=?").run(note, id);
     });
-    // 結果ありの試合を反映（finish→自動advance）
-    data.matches.forEach(m => {
-      if (needsResultReview(m)) return;   // 要確認は確定しない
-      if (!m.result || !m.result.winner_name) return;
-      if (importedWinnerSlot(m) === null) return;
+    // 行の順番に依存せず、両者棄権の次戦は通常の進出処理だけで一度だけ確定する。
+    for (const m of [...data.matches].sort((a,b)=>(a.bracket_round||1)-(b.bracket_round||1))) {
+      if (needsResultReview(m) || !m.result) continue;
       const id = idByPos[`${m.bracket_round || 1}-${m.bracket_pos || 0}`];
+      const saved=stmts.getMatch.get(id);
+      if (m.result.both_absent===true) {
+        if (saved.status==="completed" || [1,2].some(s=>saved["player"+s+"_entrant_id"]!==seatAt(m,s).entrantId))
+          return {error:"両者棄権の対戦者と前の試合の進出者が一致しません"};
+        finishMatchInternal(id,{both_absent:true,sets:[]});
+        withResult++;
+        continue;
+      }
+      if (!m.result.winner_name || importedWinnerSlot(m)===null || saved.status==="completed") continue;
       // 勝者がどちらか判定 (名前で)
       finishMatchInternal(id, {
         winner_slot: importedWinnerSlot(m),
@@ -17025,9 +17071,10 @@ function _writeMatches(tournamentId, data, plan, unitAt) {
         walkover: !!m.result.walkover,   // 棄権(不戦勝): 戦績・Eloには入れず、出場にだけ数える
       });
       withResult++;
-    });
+    }
   });
-  txn();
+  const failure=txn();
+  if (failure?.error) return failure;
 
   // BYE(シード)の取りこぼしを最終的に解消: 残った「実選手 vs BYE」を自動繰り上げ
   // (round1 ループで拾えない位置のBYEや、bracket_round未指定データでも確実に進める)
