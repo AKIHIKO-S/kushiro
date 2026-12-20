@@ -30,6 +30,16 @@ test("② 受付終了のフォームは3段にしない", () => {
   const closed = ef.buildEntryFormHTML(T, EV, { submit_url: "https://example.invalid/api/forms/submit", capacity: { events: [], closed_reason: "締切を過ぎました。" } });
   assert.match(closed, /const TT_WIZARD = false;/);
   assert.match(closed, /const TT_ONE = false;/);
+  assert.doesNotMatch(closed, /id="entry-name-note-title"/);
+});
+
+test("受付中は選手欄の前に手入力の注意と別タブの公式参加ガイドを表示する", () => {
+  const note = open.match(/<section class="entry-name-note"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(note);
+  assert.ok(open.indexOf(note) < open.indexOf('<div id="eventsContainer">'));
+  assert.match(note, /候補が出ない場合や、候補に本人がいない場合/);
+  assert.match(note, /漢字・ふりがなが違う場合も、必ず正しい表記に手入力で修正/);
+  assert.match(note, /href="https:\/\/www\.kushirotta\.jp\/guide\/entry#players" target="_blank" rel="noopener noreferrer"/);
 });
 
 test("③④⑤ 送信前の確認画面は従来どおり出す。送信成功後は固定バーを隠す", () => {

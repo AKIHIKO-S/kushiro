@@ -732,6 +732,12 @@ function buildEntryFormHTML(tournament, events, opts) {
   }
   .btn-del:hover { background: #fbe9e9; border-color: var(--red); }
   .events-lead { font-size: 13px; color: #57534e; line-height: 1.75; margin: 0 0 14px; }
+  .entry-name-note { margin: 0 0 16px; padding: 12px 14px 4px; border: 2px solid var(--st-red);
+    border-radius: 4px; background: #fff1ef; color: #421c23; font-size: 15px; line-height: 1.65; }
+  .entry-name-note h3 { margin: 0 0 4px; color: var(--st-red); font-size: 16px; }
+  .entry-name-note p { margin: 0; }
+  .entry-name-note a { display: inline-flex; align-items: center; min-height: 44px; color: var(--st-navy);
+    font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
   /* 団体戦の人数の決まり(何人まで必須で、どこからが任意か)を欄のすぐ下に置く */
   .member-hint { font-size: 12px; color: var(--ink-2); line-height: 1.7; margin-top: 8px; }
 
@@ -1644,6 +1650,12 @@ ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
 <div class="form-section">
   <h2><span class="en" aria-hidden="true">EVENTS</span>出場種目</h2>
   ${events.length > 3 ? '<p class="events-lead">出場する種目をタップして開き、選手を記入してください。出ない種目はそのままで構いません。</p>' : ''}
+  ${closedReason ? "" : `<section class="entry-name-note" aria-labelledby="entry-name-note-title">
+    <h3 id="entry-name-note-title">重要：選手の氏名とふりがなを確認</h3>
+    <p>候補が出ない場合や、候補に本人がいない場合は、氏名とふりがなを手入力してください。</p>
+    <p><strong>自動入力された漢字・ふりがなが違う場合も、必ず正しい表記に手入力で修正してください。</strong></p>
+    <a href="https://www.kushirotta.jp/guide/entry#players" target="_blank" rel="noopener noreferrer" aria-label="大会参加ガイド（新しいタブで開く）">大会参加ガイドを見る</a>
+  </section>`}
   <div id="eventsContainer"></div>
 </div>
 
