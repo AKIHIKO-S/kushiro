@@ -325,6 +325,10 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 .cb-minimap .cb-hq {padding:3px;font-size:12px}
 .cb-minimap:not(.cb-hq-left,.cb-hq-right) .cb-hq {width:32%;margin:auto}
 .cb-minimap .cb-keys {overflow:auto;grid-template-columns:repeat(var(--cb-cols),minmax(30px,1fr))}
+/* 375pxでも44番台から1番台まで表示し、ボタンの高さを保つ。 */
+@container court-map (max-width:390px) {
+  .cb-minimap .cb-keys {gap:3px;grid-template-columns:repeat(var(--cb-cols),minmax(24px,1fr))}
+}
 .cb-board .cb-spot {border:1px solid var(--cb-line)}
 .cb-board .cb-focus {background:white;color:#132a49;padding:0}
 .cb-board .cb-focus-top {background:#14294b;color:white;padding:10px 12px;gap:5px 10px}

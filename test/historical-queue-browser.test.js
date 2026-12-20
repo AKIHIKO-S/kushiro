@@ -11,7 +11,8 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   const {chromium}=require(process.env.KTTA_PLAYWRIGHT_MODULE);
   const server=app.listen(0,"127.0.0.1");
   await once(server,"listening");
-  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  // 画面の更新配信が残っていても、テスト用サーバーの終了を待ち続けない。
+  t.after(()=>new Promise(resolve=>{ server.close(resolve); server.closeAllConnections(); }));
   const base="http://127.0.0.1:"+server.address().port;
   const browser=await chromium.launch({executablePath:process.env.KTTA_TEST_CHROME});
   t.after(()=>browser.close());

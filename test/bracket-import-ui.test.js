@@ -277,7 +277,12 @@ test("ファイルの中の同じ名前の項目は使わない。読み取れ�
   const r = await s.ui.run(tid, list(TABLE, { dry_run: true, entry_review: [{ event: MS, key: "x" }] }));
   assert.equal(r.total_matches > 0, true, "確認だけで終わらず、取り込む");
   assert.deepEqual(s.sent.map(x => [!!x.dry_run, "entry_review" in x]), [[true, false], [false, false]]);
-  const broken = await screen(tid, { reply: (x) => (x.dry_run ? db.planBracketImport(tid, x) : {}) }).ui.run(tid, list(TABLE));
+  const next = screen(tid, { reply: (x) => (x.dry_run ? db.planBracketImport(tid, x) : {}) });
+  const pending = next.ui.run(tid, list(TABLE));
+  await settle();
+  assert.match(next.top().textContent, /現在の対戦表 3試合/);
+  await press(next.top(), "この内容で取り込む");
+  const broken = await pending;
   assert.match(broken.error, /確かめてください/);
 });
 
@@ -289,4 +294,23 @@ test("管理画面の取り込みは、どこからもこの確認を通る", ()
   const html = fs.readFileSync(path.join(ADMIN, "index.html"), "utf8");
   const at = (name) => html.indexOf('"/admin/' + name);
   assert.ok(at("bracket-import.js") > 0 && at("bracket-import.js") < at("entry-desk.js"), "使う画面より先に読み込む");
+});
+
+test("申込がない複数種目でも確認を開き、先に別端末で変更した表を見直してから保存する", async () => {
+  const tid = tournament([]), s = screen(tid);
+  const second = list([["見本 一"], ["見本 二"]], {event: "女子シングルス"});
+  const r = s.ui.run(tid, {brackets:[list(TABLE), second], import_revision:"古いファイルの値", excluded_events:[MS]});
+  await settle();
+  const bg = s.top();
+  assert.match(bg.textContent, /現在の対戦表 0試合/);
+  assert.ok(db.importBracket(tid, second).success);
+  await press(bg, "この内容で取り込む");
+  assert.ok(bg.isConnected);
+  assert.match(bg.textContent, /内容が変わりました/);
+  assert.match(bg.textContent, /現在の対戦表 1試合/);
+  assert.equal(db.exportBracket(tid, MS), null);
+  await press(bg, "この内容で取り込む");
+  assert.ok((await r).imported.every(x=>x.success));
+  assert.equal(s.sent[0].import_revision, undefined);
+  assert.notEqual(s.sent[1].import_revision, s.sent[2].import_revision);
 });

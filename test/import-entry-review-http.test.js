@@ -180,7 +180,7 @@ test("複数種目: 1つでも確かめることが残っていれば、どの�
   assert.equal(state(tid), before);
   const events = no.json.review.events;
   assert.deepEqual(events.map(e => [e.event, e.needs_review]), [[WS, false], [MS, true]]);
-  const r = await post(tid, { ...all, entry_review: events.map(e => ({ event: e.event, key: e.key })) });
+  const r = await post(tid, { ...all, import_revision: no.json.review.import_revision, entry_review: events.map(e => ({ event: e.event, key: e.key })) });
   assert.equal(r.status, 200, r.raw);
   assert.ok(r.json.imported.every(x => x.success));
   assert.equal(inBracket(tid, WS).size, 2);
@@ -191,9 +191,9 @@ test("複数種目: 後ろの種目の選び方が使えないときも、前の
   const { tid } = five();
   apply(tid, "架空クラブ", ["見本 花", "見本 月"].map(n => single(n, "架空クラブ", WS)));
   const all = { format: "tabletennis-tournament-v1", brackets: [list(WS, [["見本 花"], ["見本 月"]]), list(MS, TABLE)] };
-  const events = (await post(tid, { ...all, dry_run: true })).json.events;
+  const { events, import_revision } = (await post(tid, { ...all, dry_run: true })).json;
   const before = state(tid);
-  const r = await post(tid, { ...all, entry_review: [{ event: WS, key: events[0].key }, { event: MS, key: events[1].key, links: { 0: "知らないID" } }] });
+  const r = await post(tid, { ...all, import_revision, entry_review: [{ event: WS, key: events[0].key }, { event: MS, key: events[1].key, links: { 0: "知らないID" } }] });
   assert.equal(r.status, 400, r.raw);
   assert.equal(r.json.needs_entry_review, true);
   assert.equal(state(tid), before);
@@ -275,7 +275,9 @@ test("空白・全半角違いの重複は止め、明示された別ブロッ�
   const bad = await post(tid, { brackets: [first, block(MS + "A")] });
   assert.equal(bad.status, 400);
   assert.equal(db.getEntrants(tid).length, 0);
-  const good = await post(tid, { brackets: [first, block(MS + " Ｂ")] });
+  const data = { brackets: [first, block(MS + " Ｂ")] };
+  const plan = await post(tid, {...data, dry_run: true});
+  const good = await post(tid, {...data, import_revision: plan.json.import_revision});
   assert.equal(good.status, 200);
   assert.ok(good.json.imported.every(r => r.success));
   assert.equal(db.getEntrants(tid).length, 4);
@@ -321,4 +323,111 @@ test("ダブルスの相方も所属が異なる同名選手に紐づけない",
   const e = db.getEntrants(tid).find(x => x.partner_name === other.name);
   assert.ok(!e.partner_player_id);
   assert.equal(db.getPlayer(other.id).gender, "female");
+});
+
+test("複数種目のプレビュー後に別端末で一方を更新したら、全種目を保存せず再確認する", async () => {
+  const tid = open();
+  const data = { brackets: [list(MS, TABLE), list(WS, [["合成 紅"], ["合成 白"]])] };
+  const preview = async () => (await post(tid, { ...data, dry_run: true })).json;
+  const plan = await preview();
+  assert.match(plan.import_revision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(plan.events.map(e => e.existing_matches), [0, 0]);
+  assert.equal((await post(tid, data)).status, 409, "旧画面の確認なし保存は止める");
+  assert.equal((await post(tid, data.brackets[1])).status, 200);
+  const before = state(tid);
+  const stale = await post(tid, { ...data, import_revision: plan.import_revision });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.review.events[1].existing_matches, 1);
+  assert.equal(state(tid), before);
+  const latest = await preview();
+  const changed = await post(tid, { brackets: data.brackets.slice().reverse(), import_revision: latest.import_revision });
+  assert.equal(changed.status, 409);
+  assert.equal(state(tid), before);
+  const r = await post(tid, { ...data, import_revision: latest.import_revision });
+  assert.equal(r.status, 200, r.raw);
+  assert.ok(r.json.imported.every(x => x.success));
+  assert.equal((await post(tid, { ...data, import_revision: latest.import_revision })).status, 409);
+});
+
+test("後ろの種目で表の作成に失敗しても、先頭の種目と選手DBを一緒に元に戻す", async () => {
+  const tid = open();
+  const data = { brackets: [list(WS, [["仮名 赤"], ["仮名 青"]]), list(MS, TABLE)], auto_create_players: true };
+  data.brackets[1].players[1].seed = 1;
+  const before = state(tid);
+  const players = db.getPlayers().map(p => p.id);
+  const revision = (await post(tid, { ...data, dry_run: true })).json.import_revision;
+  const r = await post(tid, { ...data, import_revision: revision });
+  assert.equal(r.status, 400, r.raw);
+  assert.match(r.json.error, /男子シングルス/);
+  assert.equal(state(tid), before);
+  assert.deepEqual(db.getPlayers().map(p => p.id), players);
+});
+
+test("原本で進出先や進出枠が標準の配線と異なる表を勝手に組み直さない", async () => {
+  const tid = open();
+  const first = (id, pos) => ({ id, bracket_round: 1, bracket_pos: pos, next_match_id: "f", next_slot: pos + 1,
+    player1_name: "合成 甲" + pos, player2_name: "合成 乙" + pos, player1_bracket_number: pos*2+1, player2_bracket_number: pos*2+2 });
+  const a = first("a", 0), b = first("b", 1), f = { id: "f", bracket_pos: 0, bracket_round: 2, round: "決勝" };
+  for (const bad of [{next_slot: 2}, {next_match_id: "b"}, {next_match_id: null}, {id: "b"}]) {
+    const r = await post(tid, { event: MS, matches: [{...a,...bad},b,f] });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /進出|試合ID/);
+    assert.equal(db.getEntrants(tid).length, 0);
+  }
+  const r = await post(tid, { event: MS, matches: [b,a,f] });
+  assert.equal(r.status, 200, r.raw);
+});
+
+test("原本照合付きで準決勝と決勝を保存し、進出元の欠落・番号の重複・勝者の先取りは保存前に止める", async () => {
+  const tid = open();
+  const names = Array.from({length: 4}, (_,i) => "照合試験 枠" + (i+1));
+  const players = names.map(name => db.createPlayer({name, team: "照合試験"}));
+  const semi = p => {
+    const m = {bracket_round:1, bracket_pos:p, round:"準決勝"};
+    for (const s of [1,2]) {
+      const i = p*2+s-1;
+      Object.assign(m, {["player"+s+"_name"]: names[i], ["player"+s+"_team"]: "照合試験",
+        ["player"+s+"_bracket_number"]: i+1, ["player"+s+"_player_no"]:players[i].player_no});
+    }
+    return m;
+  };
+  const a = semi(0), b = semi(1), f = {bracket_round:2, bracket_pos:0, round:"決勝"};
+  const data = {event:MS, verify_draw:true, matches:[a,b,f], bracket_size:4};
+  const bad = [[a,b], [a,f], [a,b,{...f,player1_name:names[0]}], [a,{...b,player1_bracket_number:1},f],
+    [a,{...b,player1_bracket_number:null},f], [a,{...b,player1_player_no:players[0].player_no},f]];
+  for (const matches of bad) {
+    const r = await post(tid, {...data,matches,dry_run:true});
+    assert.ok(r.json.events[0].error,r.raw);
+  }
+  const plan = (await post(tid, {...data,dry_run:true})).json;
+  assert.deepEqual(plan.events[0].draw, {entries:4,later:0,matches:3});
+  assert.equal(db.getEntrants(tid).length, 0);
+  const r = await post(tid, {...data,import_revision:plan.import_revision});
+  assert.equal(r.status, 200, r.raw);
+  const [check] = db.matchPapers.list(tid);
+  assert.ok(check.ready);
+  assert.deepEqual(check.rows.map(m => m.players.map(p => p.no)), [[1,2],[3,4],[null,null]]);
+});
+
+test("原本照合付きの2種目目のダブルスの相方だけIDが未照合でも、新規作成せず全体を戻す", async () => {
+  const tid = open(), team = "原本照合用";
+  const players = ["一","二","三","四"].map(n => db.createPlayer({name:"照合用 " + n,team}));
+  const final = {bracket_round:1, bracket_pos:0, round:"決勝", player1_team:team,player2_team:team,
+    player1_bracket_number:1,player2_bracket_number:2,player1_name:players[0].name,player2_name:players[1].name};
+  const pair = {...final,player1_name:players[0].name+" / "+players[1].name,player2_name:players[2].name+" / 未照合 相方"};
+  const data = {verify_draw:true, brackets:[{event:MS,matches:[final]},{event:MD,matches:[pair]}]};
+  const save = async () => {
+    const plan = await post(tid, {...data,dry_run:true});
+    return post(tid,{...data,import_revision:plan.json.import_revision});
+  };
+  const before = state(tid);
+  const bad = await save();
+  assert.equal(bad.status, 400,bad.raw);
+  assert.match(bad.json.error,/男子ダブルス.*選手ID/);
+  assert.equal(state(tid),before);
+  pair.player2_name = players[2].name+" / "+players[3].name;
+  const good = await save();
+  assert.equal(good.status, 200,good.raw);
+  assert.equal(good.json.imported.length, 2);
+  assert.ok(db.matchPapers.list(tid).every(c => c.ready));
 });

@@ -12078,7 +12078,7 @@ const O = {
          "上の『リンクを再発行』で全コート分が一括更新されます（コート単位の個別発行は不要）。"),
        h("div", { className: "flex gap-2", style: { alignItems: "center", flexWrap: "wrap", margin: "8px 0" } },
          h("label", { className: "text-xs", style: { fontWeight: 700 } }, "コート数"),
-         h("input", { id: "refQrCourts", type: "number", min: "1", max: "40", placeholder: "自動", className: "input", style: { width: "76px" } }),
+         h("input", { id: "refQrCourts", type: "number", min: "1", max: "44", placeholder: "自動", className: "input", style: { width: "76px" } }),
          h("button", { className: "btn btn-sm btn-ok", id: "loadCourtQR" }, "QRを表示"),
          h("button", { className: "btn btn-sm btn-ghost", id: "printCourtQR" }, "まとめて印刷")),
        h("div", { id: "courtQrInfo", className: "text-xs text-sub", style: { margin: "4px 0", lineHeight: 1.6 } }),
@@ -13876,7 +13876,8 @@ const O = {
  hq_position: document.getElementById("lyHq").value,
  numbering_origin: document.getElementById("lyOrigin").value,
  };
- await api.put(`/api/tournaments/${O.tournamentId}/court-layout`, data);
+ const saved = await api.put(`/api/tournaments/${O.tournamentId}/court-layout`, data);
+ if (!saved?.id) return toast(saved?.error || "台配置を保存できませんでした。最新の状態を確認してください。", "err");
  toast(`レイアウト保存: ${data.court_rows}×${data.court_cols}=${data.court_rows * data.court_cols}コート`, "ok");
  document.querySelector(".modal-bg")?.remove();
  O.reload();

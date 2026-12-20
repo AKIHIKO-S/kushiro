@@ -293,7 +293,7 @@
       if (!res) { note.textContent = "取り込みをやめました。何も変わっていません。"; return; }
       if (res.error) { note.textContent = "取り込めませんでした: " + res.error; return; }
       const counts = (r) => root.BracketImport.countsText(r.entry_counts);
-      const parts = Array.isArray(res.imported) ? res.imported.map(r => (r.event || "") + (r.error ? "(失敗: " + r.error + ")" : counts(r))) : [(obj.event || "") + counts(res)];
+      const parts = Array.isArray(res.imported) ? res.imported.map(r => (r.event || "") + (r.skipped ? "（取込対象外・変更なし）" : r.error ? "(失敗: " + r.error + ")" : counts(r))) : [(obj.event || "") + counts(res)];
       note.textContent = parts.length > 1 ? "取り込みました\n" + parts.join("\n") : "取り込みました: " + parts[0];
       toast("組合せを取り込みました", "ok");
     });

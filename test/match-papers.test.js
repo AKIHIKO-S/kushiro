@@ -28,7 +28,7 @@ function finish(p,slot,loser=1) {
   assert.ok(mp.scan(p.ticket).error);
   return r;
 }
-function create(count=8,overrides=()=>{}) {
+function create(count=8,overrides=()=>{},verify_draw=false) {
   const tid=db.createTournament({name:"検証用",court_count:4}).id;
   const matches=[];
   for (let r=1,n=count/2;n>=1;n/=2,r++) {
@@ -45,7 +45,13 @@ function create(count=8,overrides=()=>{}) {
     }
   }
   overrides(matches);
-  ok(db.importBracket(tid,{format:"tabletennis-bracket-v1",event:ev,matches,bracket_size:count,auto_create_players:false}));
+  const data={format:"tabletennis-bracket-v1",event:ev,matches,bracket_size:count,auto_create_players:false,verify_draw};
+  if (verify_draw) {
+    const plan=db.planBracketImport(tid,data);
+    assert.deepEqual(plan.events[0].draw,{entries:121,later:1,matches:120});
+    data.import_revision=plan.import_revision;
+  }
+  ok(db.importBracket(tid,data));
   db.updateTournament(tid,{status:"ongoing"});
   const games=()=>db.getMatchesByTournament(tid).sort((a,b)=>a.bracket_round-b.bracket_round || a.bracket_pos-b.bracket_pos);
   return {tid,games};
@@ -142,7 +148,7 @@ test("3回戦後のスーパーシード戦を独立させ、4回戦・4ブロ�
       if (m.bracket_round===5) m.round="4回戦";
     }
     for(let i=rows.length-1;i>=0;i--) if(rows[i].bracket_round<=3 && rows[i].bracket_pos<8/(2**rows[i].bracket_round)) rows.splice(i,1);
-  });
+  },true);
   fix(tid);
   const ss=games().find(m=>m.bracket_round===4 && m.bracket_pos===0);
   assert.ok(db.callMatch(ss.id,1,null,{force:true}).error);

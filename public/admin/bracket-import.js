@@ -27,7 +27,8 @@
         ev.needs_force ? "結果を入力した試合が" + ev.played_count + "件あります。" : ev.error));
       return { el, waiting: () => [], answer: () => ({ event: ev.event }), none: () => 0, absent: () => 0 };
     }
-    el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "、申込 " + ev.applicants + n));
+    el.append(h("p", { className: "bi-sub" }, "組合せ " + ev.total + n + "、申込 " + ev.applicants + n + "、現在の対戦表 " + (ev.existing_matches || 0) + "試合"));
+    if (ev.draw) el.append(h("p", { className: "bi-sub" }, "原本 " + ev.draw.entries + "枠、途中から登場 " + ev.draw.later + "枠、決勝まで " + ev.draw.matches + "試合"));
     if (ev.entry_events) {
       el.append(h("p", { className: "bi-warn" }, h("b", {}, "この種目名の申込はありません。"), "申込があるのは「" + ev.entry_events.join("」「")
         + "」です。種目名が申込と違うと、申込とは別の種目になります。"));
@@ -180,6 +181,7 @@
           h("b", {}, "申込は消えません。"), "氏名、所属、参加料、連絡先も申込のままです。",
           "取り込んだあとは、その種目の申込の変更や取り消しができなくなります。"), unsetNote(list), ...sections.map(s => s.el));
         show();
+        if (list.every(e => e.error)) { go.disabled = true; status.textContent = "取り込める種目がありません。"; }
       };
       const go = h("button", { type: "button", className: "btn" }, "この内容で取り込む");
       go.addEventListener("click", async () => {
@@ -212,24 +214,28 @@
   // 組合せを取り込む。戻り値はサーバーの結果({error} を含む)。運営がやめたときは null(何も変わっていない)。
   // ask: 申込のない大会でも、取り込む前に確認を出す画面が渡す(文の頭に付ける)
   async function run(tournamentId, data, ask) {
+    let checked;
     const post = async (extra) => {
       let r;
       try {
         // 読み込んだファイルに同じ名前の項目があっても使わない
         r = await T.api.post("/api/tournaments/" + encodeURIComponent(tournamentId) + "/bracket/import",
-          { ...data, dry_run: undefined, entry_review: undefined, ...extra });
+          { ...data, dry_run: undefined, entry_review: undefined, import_revision: checked?.import_revision,
+            excluded_events: checked?.events.filter(e => e.error).map(e => e.event), ...extra });
       } catch (_) { return { error: "通信できませんでした。つながることを確かめて、もう一度押してください", offline: true }; }
+      if (r?.needs_entry_review && r.review) checked = r.review;
       // 途中のサーバーのエラー画面など、JSONでない返事は {} になる。取り込めたことにしない
       return r && (r.success || r.error) ? r : { error: "サーバーの返事を読み取れませんでした。画面を開き直して、トーナメント表を確かめてください" };
     };
     const plan = await post({ dry_run: true });
     if (plan.error) return plan;
     const failed = plan.events.filter(e => e.error);
-    if (failed.length === plan.events.length) {
+    if (failed.length === plan.events.length || (failed.length && (data.verify_draw || data.brackets?.some(p => p.verify_draw)))) {
       return { error: failed.length === 1 ? failed[0].error : failed.map(e => e.event + ": " + e.error).join(" / ") || "取り込む種目がありません" };
     }
     const replace = data.regenerate !== false;
-    if (plan.has_entries || plan.needs_review) return review(plan.events, replace, (entry_review) => post({ entry_review }));
+    checked = plan;
+    if (plan.has_entries || plan.needs_review || plan.events.length > 1 || plan.events.some(e => e.draw || (!ask && e.existing_matches))) return review(plan.events, replace, (entry_review) => post({ entry_review }));
     if (ask && !root.confirm(ask + "\n" + (replace ? "今ある同じ種目のトーナメント表は消えて、この組合せに入れ替わります。" : "今あるトーナメント表は残したまま、この組合せを足します。")
       + "\nこの大会に申込はないので、申込への影響はありません。")) return null;
     return post();

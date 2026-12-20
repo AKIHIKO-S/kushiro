@@ -6112,9 +6112,9 @@ app.get("/api/admin/tournaments/:id/referee-court-qr", requireAdmin, async (req,
   if (!links) return res.status(400).json({ error: "審判入力が有効ではありません（先に「有効にする」を押してください）" });
   const t = db.getTournament(req.params.id);
   const base = refBaseUrl(req);
-  // 枚数: 指定 > court_count > グリッド。多すぎる無駄を避けるため上限40。
-  const want = parseInt(req.query.courts) || (t && t.court_count) || links.count;
-  const n = Math.max(1, Math.min(want, links.count, 40));
+  // 標準の44台会場では41〜44番台の審判票も発行する。
+  const want = parseInt(req.query.courts) || links.count;
+  const n = Math.max(1, Math.min(want, links.count, 44));
   const courts = [];
   for (const l of links.links.slice(0, n)) {
     const url = base + "/ref#tid=" + encodeURIComponent(links.tournament_id) + "&court=" + l.court + "&ct=" + l.key;
@@ -6333,8 +6333,7 @@ app.post("/api/tournaments/:id/bracket/import", requireAdmin, blockOngoingBracke
     return res.status(plan.error ? 400 : 200).json(plan);
   }
   const r = db.importBracket(req.params.id, req.body || {}, { require_review: true });
-  if (r.error) return res.status(400).json(r);
-  if (_ev) db.markSheetDirty(req.params.id, _ev);   // 旧経路の取込(共存フック)
+  if (r.error) return res.status(r.stale_import ? 409 : 400).json(r);
   res.json(_ev ? { ...r, bracket_rev: db.bracketRev(req.params.id, _ev) } : r);
 });
 
@@ -6524,6 +6523,7 @@ app.post("/api/tournaments/:id/bracket/sheet/patch", requireAdmin, (req, res) =>
 
 app.put("/api/tournaments/:id/court-layout", requireAdmin, (req, res) => {
   const r = db.setCourtLayout(req.params.id, req.body || {});
+  if (r?.error) return res.status(409).json(r);
   if (!r) return res.status(404).json({ error: "大会が見つかりません" });
   res.json(r);
 });

@@ -370,12 +370,16 @@ test("(l) /api/admin/qr: 機密URL用QRは管理キー必須・SVGをJSONで返�
 });
 
 test("(m) コート別 審判QR: 審判入力ON時に各コートのローカルQR+到達可能なURL(localhost→LAN置換)を返す", async () => {
-  const t = await adminPost("/api/tournaments", { name: "QR大会", date: "2027-01-01" });
+  const t = await adminPost("/api/tournaments", { name: "QR大会", date: "2027-01-01", court_count: 44 });
   // 審判入力OFFのうちは400(先に有効化が必要)
   const off = await fetch(BASE + `/api/admin/tournaments/${t.id}/referee-court-qr`, { headers: akhead });
   assert.strictEqual(off.status, 400, "審判入力OFFは400");
   // 有効化(トークン自動発行)
   await adminPut(`/api/admin/tournaments/${t.id}/referee-input`, { enabled: true });
+  const full = await fetch(BASE + `/api/admin/tournaments/${t.id}/referee-court-qr`, { headers: akhead }).then(r => r.json());
+  assert.equal(full.count, 44);
+  assert.deepEqual(full.courts.map(c => c.court), Array.from({length: 44}, (_, i) => i + 1));
+  assert.ok(full.courts.every(c => c.qr.includes("<svg")));
   const r = await fetch(BASE + `/api/admin/tournaments/${t.id}/referee-court-qr?courts=3`, { headers: akhead }).then(r => r.json());
   assert.strictEqual(r.count, 3, "指定枚数=3");
   assert.strictEqual((r.courts || []).length, 3, "3コート分");

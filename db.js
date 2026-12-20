@@ -3619,6 +3619,10 @@ function updateTournament(id, data) {
     const error = matchPapers.closeError(id);
     if (error) return { error };
   }
+  if (data.court_count != null) {
+    const blocked = courtReductionError(existing, courtCapacity({ ...existing, court_count: data.court_count }));
+    if (blocked) return blocked;
+  }
   stmts.updateTournament.run({
     id,
     name: data.name ?? existing.name,
@@ -8448,8 +8452,7 @@ function callMatch(matchId, tableNo, refereeId, opts) {
       AND (table_no=? OR instr(',' || extra_tables || ',', ',' || ? || ',') > 0)
   `);
   const inUse = no => occupied.get(m.tournament_id, matchId, no, String(no));
-  const rows=t.court_rows||4, cols=t.court_cols||11;
-  const available=rows===4 && cols===11 && t.court_count>0 ? t.court_count : rows*cols;
+  const available = courtCapacity(t);
   // 古い端末で保存した呼出でも、現在の台配置にない台へは割り当てない。
   const validTable = n => Number.isInteger(n) && n > 0 && n <= available;
   if (!validTable(tableNo)) return { error:"現在の台配置から呼出先を選び直してください" };
@@ -8915,8 +8918,8 @@ function getOperationState(tournamentId, desk = false) {
   // 既定レイアウト(4×11=44)のままで court_count が 44 以外なら、court_count から実コート数の
   // グリッドを導出する(小規模大会の観戦ライブで空き44台が並ぶ不具合の解消)。
   // ※ admin のレイアウト編集で明示設定したレイアウトは rows/cols が既定と異なるため尊重される。
-  const _cc = parseInt(tournament.court_count) || 0;
-  const autoLayout = rows === 4 && cols === 11 && _cc > 0 && _cc !== 44;
+  const _cc = courtCapacity(tournament);
+  const autoLayout = _cc !== rows * cols;
   if (autoLayout) {
     cols = _cc <= 11 ? _cc : Math.ceil(_cc / Math.ceil(_cc / 11));  // 1行最大11、超えたら均等折返し
     rows = Math.ceil(_cc / cols);
@@ -16429,7 +16432,7 @@ function _bracketParts(data) {
   if (!(data.format === "tabletennis-tournament-v1" || Array.isArray(data.brackets))) return [data];
   return (data.brackets || []).flatMap(b => {
     const part = { ...b };
-    for (const k of ["auto_link_to_players", "regenerate", "auto_create_players", "placement"]) if (data[k] !== undefined) part[k] = data[k];
+    for (const k of ["auto_link_to_players", "regenerate", "auto_create_players", "placement", "verify_draw"]) if (data[k] !== undefined) part[k] = data[k];
     return _bracketParts(part);
   });
 }
@@ -16455,48 +16458,103 @@ function planBracketImport(tournamentId, data) {
   const applied = _bracketEntryStmts.events.all(tournamentId).map(r => r.event);
   // 表の種目名が申込の種目名と違うと、申込とは別の種目になる。書き違いに気づけるよう、残りの種目名を添える。
   const others = applied.filter(ev => !names.has(ev));
+  // 原本の内容と対象種目の現在の配置・結果・選手照合を一緒に比較する。
+  // 申込がない大会でも、別端末が取り込んだ表を古い確認画面から上書きさせない。
+  const revision = crypto.createHash("sha256").update(JSON.stringify([tournamentId, applied]));
+  const matches = sqlite.prepare("SELECT * FROM matches WHERE tournament_id=? AND event=? ORDER BY id");
+  const seats = sqlite.prepare(`SELECT id, name, team, player_id, partner_name, partner_team, partner_player_id,
+    seed, entry_round, bracket_number, bracket_side, status FROM entrants WHERE tournament_id=? AND event=? ORDER BY id`);
   const events = parts.map(part => {
-    const r = { event: part.event || "", ..._importOneBracket(tournamentId, part, { dry_run: true }) };
+    const event = part.event || "";
+    const current = matches.all(tournamentId, event);
+    const r = { event, existing_matches: current.length, ..._importOneBracket(tournamentId, part, { dry_run: true }) };
     if (!r.error && !r.applicants && !r.open.length && others.length) Object.assign(r, { entry_events: others, needs_review: true });
+    const { dry_run, entry_review, import_revision, excluded_events, ...source } = part;
+    revision.update(JSON.stringify([source, current, seats.all(tournamentId, event), r.key, r.error]));
     return r;
   });
-  return { success: true, has_entries: applied.length > 0, needs_review: events.some(e => e.needs_review), events };
+  return { success: true, import_revision: revision.digest("hex"), has_entries: applied.length > 0, needs_review: events.some(e => e.needs_review), events };
 }
 
-// インポート: 形式自動判別
-// data.entry_review: 一覧で確かめた内容 [{event, key, links:{表の番号: 出場者ID}}](planBracketImport の events と同じ並び)
-// opts.require_review: 確かめていない申込があれば、何も書かずに一覧を返す(画面・APIからの取り込みで使う)
-function importBracket(tournamentId, data, opts) {
+// 同じトランザクション内で版を確かめ、選択した全種目と新規選手を一緒に保存する。
+function importBracket(tournamentId, data, opts = {}) {
   if (!data) return { error: "データが空です" };
   const conflict = bracketImportConflict(data);
   if (conflict) return conflict;
   const parts = _bracketParts(data);
-  const answers = Array.isArray(data.entry_review) ? data.entry_review : [];
-  const answerOf = (i) => (answers[i] && answers[i].event === (parts[i].event || "") ? answers[i] : {});
-  if (opts && opts.require_review) {
-    const review = planBracketImport(tournamentId, data);
-    const stop = (error) => ({ error, needs_entry_review: true, review });
-    if (review.events.some((e, i) => e.needs_review && answerOf(i).key !== e.key)) {
-      return stop(answers.length ? "確認したあとに、組合せか申込の内容が変わりました。もう一度確かめてください。"
-        : "組合せと申込が合わないところがあります。取り込む前に確かめてください。");
+  if (!parts.length) return { error: "取り込む種目がありません" };
+  return _allOrNothing(() => {
+    const answers = Array.isArray(data.entry_review) ? data.entry_review : [];
+    const answerOf = i => answers[i]?.event === (parts[i].event || "") ? answers[i] : {};
+    const excluded = new Set();
+    const verify = parts.some(p => p.verify_draw === true);
+    if (opts.require_review || data.import_revision !== undefined || verify) {
+      const review = planBracketImport(tournamentId, data);
+      const stop = error => ({ error, needs_entry_review: true, review });
+      if (data.import_revision !== undefined && data.import_revision !== review.import_revision) {
+        return { ...stop("確認したあとに、組合せか申込の内容が変わりました。もう一度確かめてください。"), stale_import: true };
+      }
+      if (review.events.some((e, i) => e.needs_review && answerOf(i).key !== e.key)) {
+        return stop(answers.length ? "確認したあとに、組合せか申込の内容が変わりました。もう一度確かめてください。"
+          : "組合せと申込が合わないところがあります。取り込む前に確かめてください。");
+      }
+      if ((parts.length > 1 || verify) && !data.import_revision) {
+        return { ...stop("取込の前に、対象種目と現在の組合せを確認してください。"), stale_import: true };
+      }
+      const failed = review.events.filter(e => e.error);
+      if (failed.length) {
+        if (verify || failed.length === parts.length || !data.import_revision ||
+            JSON.stringify(data.excluded_events) !== JSON.stringify(failed.map(e => e.event))) {
+          return { ...failed[0], error: (parts.length > 1 ? "「" + failed[0].event + "」" : "") + failed[0].error };
+        }
+        for (const e of failed) excluded.add(e.event);
+      } else if (data.excluded_events?.length) {
+        return stop("除外する種目が変わりました。もう一度確かめてください。");
+      }
+      for (const [i, part] of parts.entries()) {
+        const links = answerOf(i).links;
+        if (!links || excluded.has(part.event)) continue;
+        const check = _importOneBracket(tournamentId, part, { dry_run: true, links });
+        if (check.bad_links) return stop(check.error);
+      }
     }
-    // 選んだ対応は、書き込む前に全部の種目で確かめる(前の種目だけ取り込まれて止まる、を避ける)
-    const bad = parts.map((part, i) => _importOneBracket(tournamentId, part, { dry_run: true, links: answerOf(i).links })).find(r => r.bad_links);
-    if (bad) return stop(bad.error);
-  }
-  const results = parts.map((part, i) => {
-    const r = _importOneBracket(tournamentId, part, { links: answerOf(i).links });
-    if (r && !r.error && part.event) markSheetDirty(tournamentId, part.event);   // 共存フック(案B・下記)
-    return r;
+    const imported = [];
+    for (const [i, part] of parts.entries()) {
+      if (excluded.has(part.event || "")) {
+        imported.push({ event: part.event, skipped: true, error: "確認時に取込対象から除外しました" });
+        continue;
+      }
+      const r = _importOneBracket(tournamentId, part, { links: answerOf(i).links });
+      if (r.error) return parts.length === 1 ? r : { ...r, error: "「" + part.event + "」" + r.error + " 全種目の変更を取り消しました。" };
+      if (part.event) markSheetDirty(tournamentId, part.event);
+      imported.push(parts[0] === data ? r : { event: part.event, ...r });
+    }
+    if (verify) {
+      // 実際に保存した枠を発券時と同じ判定で照合する。不一致なら全種目を戻す。
+      const checks = new Map(matchPapers.list(tournamentId).map(c => [c.event, c]));
+      for (const part of parts.filter(p => p.verify_draw === true)) {
+        const check = checks.get(part.event);
+        if (check?.ready && check.rows.length === part.matches.length) continue;
+        const row = check?.rows.find(m => m.issues.length);
+        const reason = row ? row.code + " " + row.issues[0] : check?.problems[0] || "原本の試合数と一致しません";
+        return {error: "「" + part.event + "」" + reason + "。どの種目も保存していません。"};
+      }
+    }
+    return parts[0] === data ? imported[0] : { success: true, imported };
   });
-  // ── 全大会形式 (複数ブラケット) ──
-  if (parts[0] !== data) return { success: true, imported: results.map((r, i) => ({ event: parts[i].event, ...r })) };
-  return results[0];
 }
 function _importOneBracket(tournamentId, data, opts) {
   // 紙との照合後は初戦前でも保護する。結果の上書き許可は原本の固定解除を兼ねない。
   if (data.event && _bracketLocked(tournamentId, data.event)) {
     return { error: "「" + data.event + "」は固定中です。原本を確認し、固定を解除してから取り込んでください。", locked: true };
+  }
+  if (data.verify_draw === true) {
+    const draw = require("./lib/original-draw")(data);
+    if (draw.error) return draw;
+    // 大会前の原本照合で選手を増やしたり、既に行われた試合を置換したりしない。
+    const r = importFromMatches(tournamentId, {...data, auto_create_players:false, force:false}, opts);
+    if (!r.error) r.draw = { entries: draw.entries, later: draw.later, matches: draw.matches };
+    return r;
   }
   // ── シード選手リスト形式 ──
   if (data.format === "tabletennis-seed-list-v1" ||
@@ -16696,7 +16754,7 @@ function importFromMatches(tournamentId, data, opts) {
     return { error: "matches が必要です" };
   }
   // シードで1回戦が疎になる場合も、最も外側の枠と回戦から必要な大きさを確定する。
-  const positions = new Set(), numbers = new Map();
+  const positions = new Map(), numbers = new Map(), matchIds = new Set();
   let size = 2;
   for (const m of data.matches) {
     const r = m.bracket_round ?? 1, pos = m.bracket_pos ?? 0;
@@ -16704,7 +16762,11 @@ function importFromMatches(tournamentId, data, opts) {
       return { error: "回戦または対戦位置が不正です" };
     const key = r + "-" + pos;
     if (positions.has(key)) return { error: "回戦と対戦位置が重複しています（" + key + "）" };
-    positions.add(key);
+    positions.set(key, m);
+    if (m.id != null) {
+      if (matchIds.has(m.id)) return { error: "原本の試合IDが重複しています" };
+      matchIds.add(m.id);
+    }
     size = Math.max(size, 2 ** (r + Math.ceil(Math.log2(pos + 1))));
     for (const slot of ["player1", "player2"]) {
       const no = Number(m[slot + "_bracket_number"] || 0);
@@ -16714,6 +16776,15 @@ function importFromMatches(tournamentId, data, opts) {
       const name = _playerNameKey(m[slot + "_name"] || "");
       if (numbers.has(numberKey) && numbers.get(numberKey) !== name) return { error: "原本の枠番号が重複しています（" + no + "）" };
       numbers.set(numberKey, name);
+    }
+  }
+  // 保存時は回戦と対戦位置から配線し直す。明記された進出先を黙って変えない。
+  for (const m of data.matches) {
+    const r = m.bracket_round ?? 1, pos = m.bracket_pos ?? 0;
+    const target = positions.get((r + 1) + "-" + Math.floor(pos / 2));
+    if ((m.next_match_id !== undefined && (m.next_match_id !== (target?.id ?? null) || (target && !m.next_match_id))) ||
+        (target && m.next_slot != null && m.next_slot !== pos % 2 + 1)) {
+      return { error: "原本の進出先または進出枠が対戦位置と一致しません（" + r + "-" + pos + "）" };
     }
   }
   if (data.bracket_size && (data.bracket_size < size || !Number.isInteger(Math.log2(data.bracket_size))))
@@ -16730,6 +16801,16 @@ function importFromMatches(tournamentId, data, opts) {
     return slots.people;
   }, opts.links);
   if (plan.error) return plan;
+  if (data.verify_draw === true) {
+    for (const [i, unit] of plan.units.entries()) {
+      const e = plan.entries.get(i);
+      if (unit.notes.length || unit.people.some((p,j) => {
+        if (!e || !p.pid) return false;
+        const partner = j ? e.partner_player_id : e.player_id;
+        return partner && resolvePlayerId(partner) !== p.pid;
+      })) return {error: "組合せの" + (i+1) + "件目の選手番号と氏名・申込を照合してください"};
+    }
+  }
   if (opts.dry_run) return plan.review;
   return _allOrNothing(() => _writeMatches(tournamentId, data, plan, unitAt));
 }
@@ -17188,12 +17269,36 @@ function setOperationSettings(tournamentId, settings) {
   return stmts.getTournament.get(tournamentId);
 }
 
+// 既定の4行11列は大会ごとの実台数を優先する。観戦盤面、呼出、審判票で統一する。
+function courtCapacity(t) {
+  const rows = t.court_rows || 4, cols = t.court_cols || 11;
+  const n = Number(t.court_count);
+  if (rows === 4 && cols === 11 && Number.isSafeInteger(n) && n > 0) return Math.min(n, 20 * 30);
+  return rows * cols;
+}
+
+function courtReductionError(t, count) {
+  if (count >= courtCapacity(t)) return null;
+  const active = sqlite.prepare("SELECT table_no, extra_tables FROM matches WHERE tournament_id=? AND status='on_table'").all(t.id);
+  for (const m of active) {
+    const busy = [m.table_no, ...(m.extra_tables || "").split(",").map(Number)].find(no => no > count);
+    if (busy) return { error: busy + "番台は使用中です。試合を終了するか呼出を取り消してから台数を変更してください。" };
+  }
+  for (const no of courtIndex(t.id).nextRefs.keys()) {
+    if (no > count) return { error: no + "番台は審判が待機中です。待機を解除してから台数を変更してください。" };
+  }
+  return null;
+}
+
 // 台レイアウトを更新
 function setCourtLayout(tournamentId, layout) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return null;
   const rows = parseInt(layout.court_rows) || t.court_rows || 4;
   const cols = parseInt(layout.court_cols) || t.court_cols || 11;
+  if (rows < 1 || rows > 20 || cols < 1 || cols > 30) return { error: "行数は1〜20、列数は1〜30で指定してください。" };
+  const blocked = courtReductionError(t, rows * cols);
+  if (blocked) return blocked;
   const hq = layout.hq_position || t.hq_position || "bottom";
   const origin = layout.numbering_origin || t.numbering_origin || "bottom-right";
   // court_count もレイアウトに同期する。列既定値が 4×11 のため「明示的に44コートを保存」と
@@ -18209,7 +18314,7 @@ function refereeCourtKey(refereeToken, courtNo) {
 function getRefereeCourtLinks(tournamentId) {
   const t = getTournament(tournamentId);
   if (!t || !t.referee_input_enabled || !t.referee_token) return null;
-  const n = (t.court_rows || 4) * (t.court_cols || 11);
+  const n = courtCapacity(t);
   const links = [];
   for (let c = 1; c <= n; c++) links.push({ court: c, key: refereeCourtKey(t.referee_token, c) });
   return { tournament_id: t.id, tournament_name: t.name, count: n, links };
@@ -18219,7 +18324,7 @@ function resolveRefereeCourt(tournamentId, courtNo, key) {
   const t = getTournament(tournamentId);
   if (!t || !t.referee_input_enabled || !t.referee_token) return null;
   courtNo = parseInt(courtNo) || 0;
-  if (courtNo < 1 || !key) return null;
+  if (courtNo < 1 || courtNo > courtCapacity(t) || !key) return null;
   if (refereeCourtKey(t.referee_token, courtNo) !== key) return null;
   return { tournament: t, court: courtNo };
 }
