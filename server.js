@@ -1611,10 +1611,10 @@ app.post("/api/auth/applicant/recover", requireSameOrigin, applicantRecoveryIpLi
   }
   next();
 }, applicantRecoveryEmailLimit, (req, res) => {
-  if (!mailer.isEnabled()) return res.status(503).json({ error: "現在、再発行メールを送信できません。大会事務局へお問い合わせください。" });
+  if (!mailer.isEnabled()) return res.status(503).json({ error: "現在、再発行メールを送信できません。控えメールを確認するか、時間をおいて再度お試しください。" });
   const { tournament_id: id, team_name: team, email } = req.body;
   // 照合前に同じ応答を返し、申込の有無・件数・再発行番号を画面に出さない。
-  res.status(202).json({ ok: true, message: "登録情報と一致した場合、申込番号をメールでお送りします。届かない場合は迷惑メールフォルダーを確認し、大会事務局へお問い合わせください。" });
+  res.status(202).json({ ok: true, message: "登録情報と一致した場合、申込番号をメールでお送りします。届かない場合は、迷惑メールフォルダーと、申込時の大会・メールアドレス・団体名をご確認ください。" });
   setImmediate(async () => {
     try {
       const deliveries = db.issueApplicantRecoveryNumbers(id, team, normalizeEmail(email));

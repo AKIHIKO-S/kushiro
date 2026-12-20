@@ -84,6 +84,8 @@ test("再発行の送信結果を厳密に判定し、公開応答から登録�
       assert.deepEqual(Object.keys(body).sort(), ["message", "ok"]);
       assert.equal(body.ok, true, "公開のokは照合・配送成功ではなく要求受付だけを表す");
       assert.match(body.message, /登録情報と一致した場合/);
+      assert.match(body.message, /迷惑メールフォルダー.*大会・メールアドレス・団体名/);
+      assert.doesNotMatch(body.message, /お問い合わせ|事務局/);
     }
     // 合成store/transportは即時完了する。応答後のsetImmediateとPromise継続まで待つ。
     await new Promise(resolve => setImmediate(resolve));

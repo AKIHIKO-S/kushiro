@@ -4822,7 +4822,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
 
   <div class="card" id="lookupCard">
     <label for="tokenInput"><strong>申込番号</strong></label>
-    <p id="tokenHelp">控えメール本文の「申込番号」欄に記載されています。</p>
+    <p id="tokenHelp">控えメール本文の「申込番号」欄に記載されています。分からない場合は、下の「申込番号を忘れた方」からメールで受け取れます。</p>
     <form id="lookupForm" class="lookup">
       <input id="tokenInput" type="text" inputmode="latin" autocomplete="off" autocapitalize="characters" spellcheck="false"
         placeholder="例: ABCDEFGHJKMN" aria-describedby="tokenHelp" />
