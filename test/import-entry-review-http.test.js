@@ -247,3 +247,78 @@ test("結果入力済みの種目は、一覧の前に知らせる。管理者�
   assert.ok([401, 403].includes(anon.status), String(anon.status));
   assert.ok(!/架空 四郎/.test(anon.raw));
 });
+
+test("同一種目の複数表は先頭の別種目も含めて保存せず、既存の試合と申込を保持する", async () => {
+  const { tid } = five();
+  const existing = list(MS, NAMES.map(name => [name]));
+  assert.equal((await post(tid, existing)).status, 200);
+  const before = state(tid);
+  const first = list(WS, [["例示 星"], ["例示 月"]]);
+  const second = list(MS, NAMES.slice().reverse().map(name => [name]));
+  for (const brackets of [[first, existing, second], [first, { brackets: [existing, second] }]]) {
+    const data = { format: "tabletennis-tournament-v1", brackets, regenerate: true };
+    for (const dry_run of [true, false]) {
+      const r = await post(tid, { ...data, dry_run });
+      assert.equal(r.status, 400);
+      assert.match(r.json.error, /男子シングルス.*重複/);
+      assert.equal(state(tid), before);
+    }
+    assert.match(db.importBracket(tid, data).error, /重複/);
+    assert.equal(state(tid), before);
+  }
+});
+
+test("空白・全半角違いの重複は止め、明示された別ブロックは区別する", async () => {
+  const tid = open();
+  const block = event => list(event, [["架空 雪"], ["架空 霧"]]);
+  const first = block(MS + " Ａ");
+  const bad = await post(tid, { brackets: [first, block(MS + "A")] });
+  assert.equal(bad.status, 400);
+  assert.equal(db.getEntrants(tid).length, 0);
+  const good = await post(tid, { brackets: [first, block(MS + " Ｂ")] });
+  assert.equal(good.status, 200);
+  assert.ok(good.json.imported.every(r => r.success));
+  assert.equal(db.getEntrants(tid).length, 4);
+});
+
+test("固定した原本は結果入力前でも、シード一覧と対戦表の再取込で上書きしない", async () => {
+  const tid = open();
+  const data = list(MS, [["確認 星"], ["確認 月"]]);
+  assert.equal((await post(tid, data)).status, 200);
+  db.setBracketLock(tid, MS, true);
+  const before = state(tid);
+  for (const input of [data, db.exportBracket(tid, MS)]) {
+    const plan = await post(tid, { ...input, dry_run: true });
+    assert.equal(plan.json.events[0].locked, true);
+    assert.equal((await post(tid, input)).status, 400);
+    assert.equal(state(tid), before);
+  }
+  db.setBracketLock(tid, MS, false);
+  assert.equal((await post(tid, data)).status, 200);
+});
+
+test("選手一覧取込で所属違いの同名候補を誤って紐づけず、新しいIDも増やさない", async () => {
+  const tid = open();
+  const p = db.createPlayer({ name: "例示 碧", team: "別団体", gender: "female", _allowAnyName: true });
+  const originalCount = db.getPlayers().length;
+  const data = list(MS, [["例示 碧"], ["確認 朝"]]);
+  assert.equal((await post(tid, data)).status, 200);
+  const e = db.getEntrants(tid).find(x => x.name === p.name);
+  assert.ok(!e.player_id);
+  assert.equal(db.getPlayer(p.id).gender, "female");
+  assert.equal(db.getPlayers().length, originalCount + 1);
+});
+
+test("ダブルスの相方も所属が異なる同名選手に紐づけない", async () => {
+  const tid = open();
+  const other = db.createPlayer({ name: "例示 光", team: "別団体", gender: "female", _allowAnyName: true });
+  const data = list(MD, [["例示 朝"], ["例示 夕"]]);
+  data.players[0].partner_name = other.name;
+  data.players[0].partner_team = "架空クラブ";
+  data.players[1].partner_name = "例示 星";
+  const r = await post(tid, data);
+  assert.equal(r.status, 200, r.raw);
+  const e = db.getEntrants(tid).find(x => x.partner_name === other.name);
+  assert.ok(!e.partner_player_id);
+  assert.equal(db.getPlayer(other.id).gender, "female");
+});

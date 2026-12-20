@@ -11,8 +11,8 @@ after(() => { for (const e of ["", "-wal", "-shm"]) try { fs.rmSync(process.env.
 
 const EV = "一般男子シングルス";
 let _seq = 0;
-function setup() {
-  // 選手DB: rating と成績を仕込む
+// 同じ選手を複数の大会に出す。大会ごとに同姓同名の別人を増やさない。
+function preparePlayers() {
   const mk = (name, team, rating, achs) => {
     const p = db.createPlayer({ name, team, gender: "male", _allowAnyName: true });
     db.updatePlayer(p.id, { rating });
@@ -23,6 +23,9 @@ function setup() {
   mk("鈴木 一郎", "B", 1700, [{ place: 1, year: new Date().getFullYear() }]); // 中R＋直近優勝
   mk("佐藤 次郎", "C", 1750, []);                          // 中R(成績なし)
   mk("田中 三郎", "D", 1550, []);                          // 低R
+}
+preparePlayers();
+function setup() {
   // 大会＋entrants(選手名で照合)
   const t = db.createTournament({ name: "シード提案" + (++_seq), date: "2027-09-09" });
   db.updateEntrySettings(t.id, { entries_open: 1, event_config: [{ name: EV, type: "singles", fee: 0 }] });
@@ -73,4 +76,25 @@ test("opts無しの setEntrantSeed は根拠を上書きしない(後方互換)"
   const e = db.getEntrants(t.id, EV)[0];
   const r = db.setEntrantSeed(e.id, 3);
   assert.ok(r.ok && r.seed === 3, "従来どおり seed 設定");
+});
+
+test("シード提案は同姓同名の所属一致より確認済みIDを優先し、IDがなく候補を絞れない場合は順位を付けない", () => {
+  const t = setup();
+  const entrant = db.getEntrants(t.id, EV).find(e => e.team === "Z");
+  const make = (team, rating) => {
+    const p = db.createPlayer({ name: entrant.name, team, gender: "male", _allowAnyName: true });
+    db.updatePlayer(p.id, { rating });
+    return p.id;
+  };
+  const linked = make("架空の転校先", 1810);
+  const other = make("Z", 1410);
+  const suggest = () => db.suggestSeeds(t.id, EV, { by: "elo" }).suggestions.find(s => s.entrant_id === entrant.id);
+  db.linkEntrantToPlayer(entrant.id, linked, false);
+  assert.strictEqual(suggest().player_id, linked);
+  assert.strictEqual(suggest().rating, 1810);
+  db.linkEntrantToPlayer(entrant.id, null, false);
+  assert.strictEqual(suggest().player_id, other);
+  make("Z", 1310);
+  assert.strictEqual(suggest().suggested_seed, 0);
+  assert.strictEqual(suggest().player_id, null);
 });

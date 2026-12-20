@@ -14932,6 +14932,29 @@ function setEntrantSeed(entrantId, seed, opts) {
   return { ok: true, id: entrantId, seed: sd };
 }
 
+// 氏名が見つからない（新規登録可）場合と、同名だが本人が確定しない場合を区別する。
+// 番号や申込で全員を確定できるときは、選手一覧を読まない。
+function _seedPlayerLookup() {
+  const byName = new Map();
+  let loaded = false;
+  function add(person) {
+    const name = _normName(person.name);
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(person);
+  }
+  function find(name, team) {
+    if (!loaded) {
+      stmts.getPlayersLite.all().forEach(add);
+      loaded = true;
+    }
+    const same = byName.get(_normName(name));
+    if (!same) return undefined;
+    const exact = team ? same.filter(p => p.team === team) : [];
+    return exact.length === 1 ? exact[0] : null;
+  }
+  return { find, add };
+}
+
 // シード自動提案: confirmed entrants を選手DB(Elo rating + 過去成績 achievements)に照合し、
 // 客観スコア順にシード候補を提案する。自動確定はせず、運営が根拠を見て人手で採否を決める前提。
 // by: 'elo' | 'achievements' | 'blend'(既定)。
@@ -14951,8 +14974,12 @@ function suggestSeeds(tournamentId, event, opts) {
   };
   const entrants = entrantStmts.listByEvent.all(tournamentId, event)
     .filter(e => (e.status || "confirmed") === "confirmed");
+  // 転校・改姓後も確認済みのIDを優先する。IDがない場合だけ氏名と所属で候補を絞る。
+  // 全員の戦績を含む一覧を出場者ごとに作り直さない。
+  const lookup = _seedPlayerLookup();
   const rows = entrants.map(e => {
-    const p = findPlayerByName(e.name || e.display_name, e.team);
+    const p = e.player_id ? stmts.getPlayer.get(resolvePlayerId(e.player_id))
+      : lookup.find(e.name || e.display_name, e.team);
     const rating = p ? (parseInt(p.rating) || 1500) : null;
     const ach = p ? achScoreOf(p.id) : 0;
     let score = null;
@@ -16406,8 +16433,23 @@ function _bracketParts(data) {
     return _bracketParts(part);
   });
 }
+// 種目単位の置換で先の表が消えないよう、全表を展開してから最初の書き込み前に止める。
+function bracketImportConflict(data) {
+  if (!Array.isArray(data?.brackets)) return null;
+  const seen = new Set();
+  for (const part of _bracketParts(data)) {
+    const event = String(part.event || "").trim();
+    const key = event.normalize("NFKC").replace(/\s/g, "");
+    if (!key) continue;
+    if (seen.has(key)) return { error: "「" + event + "」の種目名が重複しています。どの表も取り込んでいません。原本のブロック名を確認し、同じ種目は1つの表にまとめてください。" };
+    seen.add(key);
+  }
+  return null;
+}
 // 取り込む前の確認。何も書き込まず、種目ごとに申込との結びつきを返す。
 function planBracketImport(tournamentId, data) {
+  const conflict = bracketImportConflict(data);
+  if (conflict) return conflict;
   const parts = _bracketParts(data || {});
   const names = new Set(parts.map(p => p.event));
   const applied = _bracketEntryStmts.events.all(tournamentId).map(r => r.event);
@@ -16426,6 +16468,8 @@ function planBracketImport(tournamentId, data) {
 // opts.require_review: 確かめていない申込があれば、何も書かずに一覧を返す(画面・APIからの取り込みで使う)
 function importBracket(tournamentId, data, opts) {
   if (!data) return { error: "データが空です" };
+  const conflict = bracketImportConflict(data);
+  if (conflict) return conflict;
   const parts = _bracketParts(data);
   const answers = Array.isArray(data.entry_review) ? data.entry_review : [];
   const answerOf = (i) => (answers[i] && answers[i].event === (parts[i].event || "") ? answers[i] : {});
@@ -16450,6 +16494,10 @@ function importBracket(tournamentId, data, opts) {
   return results[0];
 }
 function _importOneBracket(tournamentId, data, opts) {
+  // 紙との照合後は初戦前でも保護する。結果の上書き許可は原本の固定解除を兼ねない。
+  if (data.event && _bracketLocked(tournamentId, data.event)) {
+    return { error: "「" + data.event + "」は固定中です。原本を確認し、固定を解除してから取り込んでください。", locked: true };
+  }
   // ── シード選手リスト形式 ──
   if (data.format === "tabletennis-seed-list-v1" ||
       (Array.isArray(data.players) && !data.matches)) return importFromSeedList(tournamentId, data, opts);
@@ -16530,6 +16578,7 @@ function _writeSeedList(tournamentId, data, rows, plan) {
   // false 明示時のみ無効化。
   const autoLink = data.auto_link_to_players !== false;
   const isTeamEvt = _isTeamEventName(data.event);
+  const lookup = _seedPlayerLookup();
 
   rows.forEach(({ p, entrantData, names }, u) => {
     // 申込に結びついた人は、申込の出場者をそのまま使う(変えるのは表の中の場所だけ)。
@@ -16550,9 +16599,9 @@ function _writeSeedList(tournamentId, data, rows, plan) {
           sqlite.prepare("UPDATE players SET gender=? WHERE id=? AND COALESCE(gender,'')<>?").run(_eg, pid, _eg);
       };
       const byNo = (name) => { const no = _numberFor(plan.units[u], name); return no ? stmts.getPlayer.get(no.pid) : null; };
-      let linked = byNo(names.name) || findPlayerByName(names.name, entrantData.team);   // 選手番号があれば、氏名で探すより先
+      let linked = byNo(names.name) || lookup.find(names.name, entrantData.team);   // 選手番号があれば、氏名で探すより先
       // マスタに無ければ自動作成 (バリデーションで弾かれたらスキップ)
-      if (!linked && names.name && !names.is_doubles) {
+      if (linked === undefined && names.name && !names.is_doubles) {
         try {
           linked = createPlayer({
             name: names.name,
@@ -16561,6 +16610,7 @@ function _writeSeedList(tournamentId, data, rows, plan) {
             category: entrantData.category,
             furigana: names.furigana || lookupFurigana(names.surname || names.name),
           });
+          lookup.add(linked);
         } catch (e) {
           // INVALID_NAME: チーム名/ラベル等の場合はマスタ作成スキップ (entrant のみ作成)
           if (e.code !== "INVALID_NAME") throw e;
@@ -16573,8 +16623,8 @@ function _writeSeedList(tournamentId, data, rows, plan) {
       }
       // ダブルスのパートナーも自動連携
       if (names.partner_name) {
-        let linkedP = byNo(names.partner_name) || findPlayerByName(names.partner_name, entrantData.partner_team || entrantData.team);
-        if (!linkedP) {
+        let linkedP = byNo(names.partner_name) || lookup.find(names.partner_name, entrantData.partner_team || entrantData.team);
+        if (linkedP === undefined) {
           try {
             linkedP = createPlayer({
               name: names.partner_name,
@@ -16583,6 +16633,7 @@ function _writeSeedList(tournamentId, data, rows, plan) {
               category: entrantData.category,
               furigana: names.partner_furigana || lookupFurigana(names.partner_surname || names.partner_name),
             });
+            lookup.add(linkedP);
           } catch (e) {
             if (e.code !== "INVALID_NAME") throw e;
           }
@@ -18384,7 +18435,7 @@ module.exports = {
   findEntrantDataIssues, fixEntrant, bulkFixEntrantInference,
   updateEntrySettings, getOpenTournaments, getUsedEventsCatalog,
   // ブラケット JSON I/O
-  exportBracket, exportAllBrackets, importBracket, planBracketImport, swapBracketSlots, setBracketSlot,
+  exportBracket, exportAllBrackets, importBracket, planBracketImport, bracketImportConflict, swapBracketSlots, setBracketSlot,
   swapBracketMatches, relinkBracketMatch, setBracketSlotFromPlayer, placeEntrantInSlot, setEntrantMemberFromPlayer,
   // 割当表正本(案B) P1: シート⇔木の変換層 / P2: 移行 / P3: 下書き・編集・確定・共存フック
   sheetHashOf, synthesizeSheetFromMatches, canonicalStructHash, materializeSheet,
