@@ -177,7 +177,8 @@ window.KTTATeamLedger = function(root) {
         hint([x.division&&x.division+"部",x.rank&&x.rank+"位",x.previous&&"前回"+x.previous+"部"+x.priorRank+"位",x.proposal&&"原則"+x.proposal+"部",
           "ID照合 "+x.linked+"/"+x.size,x.retained!=null?"継続 "+x.retained+"人":""].filter(Boolean).join("　")),
         table(["構成","勝敗","勝率"],[["前回",record(x.before),rate(x.before)],["今回",record(x.after),rate(x.after)]]),
-        h("a",{href:"/admin/kushiro.html?tournament="+encodeURIComponent(x.tid)+"&from=%23players"},"リーグ編成を確認")));
+        h("a",{href:"/admin/kushiro.html?tournament="+encodeURIComponent(x.tid)+"&from=%23players"},"リーグ編成を確認"),
+        x.preview && h("a",{href:"/admin/kushiro.html?tournament="+encodeURIComponent(x.tid)+"&from=%23players&strength=1&squad="+encodeURIComponent(x.token)},"D案の戦力比較を見る")));
       if(!sub.league.length) body.append(hint("該当するリーグ記録はありません。"));
     } else if(tab===7) {
       body.append(title("所属期間・全年度"),table(["選手","開始","終了"],r.transfers.map(p=>[p.name,p.start||"不明",p.end||"在籍中"])));

@@ -80,3 +80,12 @@ button.drop,article>b.drop{background:#c0efda}
  .kl-game small,.kl-game button{grid-column:1/-1}
  .kl-row select{max-width:100%}
 }
+
+.filters select{display:none}
+@media(max-width:800px){
+ .strength .filters button{display:none}
+ .strength .filters select{display:block;width:100%}
+ .strength .filters,.strength input[type=search]{width:100%;margin:0}
+ .strength .kl-row:has(button){justify-content:space-between;font-size:12px;gap:3px}
+ .strength .kl-row:has(button) button{font-size:12px;padding-inline:6px}
+}
