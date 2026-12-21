@@ -7164,6 +7164,8 @@ function drawSingleBracket(tournamentId, event, opts) {
   const sep = opts.separate_by === "region" ? "region" : opts.separate_by === "none" ? "none" : "team";
   const { leaves, warnings, r1_same_club: r1SameClub } = computeDrawLeaves(drawEntrants, size, rng, { separateBy: sep, blockSizes, kushiroOrder: isOpenEventEarly });
   if (autoSeedNotes.length) warnings.unshift("シード番号を自動補完(登場回戦の指定を保つため): " + autoSeedNotes.join("・"));
+  // チーム台帳での机上比較には同じ配置結果を使い、記録・進行を変えない。
+  if (opts.preview && opts.teamLedger) return { leaves, warnings, r1_same_club:r1SameClub, blockSizes };
   const seededCount = drawEntrants.filter(e => (parseInt(e.seed) || 0) >= 1).length;
   const byeCount = size - entrants.length;
   const cell = (e) => e ? { name: e.display_name || e.name, team: e.team || "", seed: (parseInt(e.seed) || 0) || null }
@@ -12507,7 +12509,7 @@ function getEntryStatisticsSource(tournamentId, { includeDetails = true, resolve
       ? { fee: savedEntryFee(e), configuredFee: null, displayFee: null }
       : entryExportAmounts(e, exportKind, members, cfgBy[e.event], feeRules);
     const { fee, configuredFee, displayFee } = amounts;
-    return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",group_id:groupKeys.get(groupName),group_name:groupName,
+    return {id:e.id,tournament_id:t.id,event:e.event||"",kind,status:e.status||"confirmed",division:e.division||e.category||"",submission_id:e.submission_id||"",has_submission_team:!!subs.get(e.submission_id),group_id:groupKeys.get(groupName),group_name:groupName,
       applied_at:e.applied_at||"",saved_fee:fee,estimated_fee:fee===null?displayFee:null,
       people,checks:checksFor&&!excluded?checksFor(e,exportKind,fee,configuredFee):[],
       version:includeDetails?crypto.createHash("sha256").update(JSON.stringify({entry:e,people})).digest("hex"):""};
@@ -18479,9 +18481,11 @@ try {
 
 const getRecordHistory = require("./lib/record-history").installRecordHistory(sqlite);
 
+const teamLedger = require("./lib/team-ledger").create(sqlite, {normalizeTeam, resolvePlayerId, getEntryStatisticsTournaments, getEntryStatisticsSource, drawSingleBracket, get kushiro(){ return module.exports.kushiro; }});
 const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash, setPendingResult, getPendingResult });
 
 module.exports = {
+  teamLedger,
   // 試演専用DBの拡張は途中で止まっても台割と名簿が元に戻るよう一括で扱う。
   seedOperationDemo: () => _allOrNothing(() => require("./tools/seed-operation-demo")(module.exports)),
   matchPapers,

@@ -208,7 +208,7 @@
     // 狭い画面では名簿を探す間だけ整備用の操作を畳む。従来の一覧への切替は残す。
     const mobileTools = h("details", { className: "pl-mobile-tools" }, h("summary", {}, "追加・管理"));
     const listEl = h("aside", { className: "pl-list", "aria-label": "選手一覧" },
-      h("div", { className: "rail-head" }, h("h2", {}, "選手一覧"), hits, mobileTools), rosterForm, rosterEl);
+      h("div", { className: "rail-head" }, h("h2", {}, "選手一覧"), hits, h("button",{type:"button",className:"pl-team-mobile",onClick:()=>A.setPlayerMode("teams")},"チームDB"), mobileTools), rosterForm, rosterEl);
     const detailEl = h("article", { className: "pl-detail", "aria-label": "選手情報" });
     const mainEl = h("div", { className: "pl-main", "data-pane": "list" }, listEl, detailEl);
     const toolbar = h("div", { className: "pl-toolbar" });

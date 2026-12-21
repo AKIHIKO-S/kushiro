@@ -20,6 +20,7 @@ const E = "/api/entrants/[^/]+";
 const ENTRY_MODE_API = [
   [new RegExp(`^${T}/kushiro/standings[.]xlsx$`), ["GET"]],
   [new RegExp(`^${T}/kushiro$`), ["GET", "POST"]],
+  [/^\/api\/admin\/team-ledger$/, ["GET", "HEAD"]],
   [/^\/api\/admin\/entry-statistics(\/[^/]+\/(settings|export\.xlsx|group\/[^/]+\/export\.xlsx|corrections(\.xlsx|\/read)?))?$/],
   // 認証(監督・選手・審判の入口は閉じる)と本体の保守
   [/^\/api\/auth\/session$/],

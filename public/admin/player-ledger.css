@@ -776,3 +776,66 @@
   #playerLedger .identity .meta-line { row-gap:0 }
   #playerLedger .identity .meta-line .ed-association+span { flex-basis:50% }
 }
+
+/* 個人台帳と同じ見出し・罫線で、所属と編成の切り替えを区別する。 */
+#teamLedger{--ink:#14294a;--line:#cdd7e2;max-width:1080px;margin:auto;color:var(--ink);font-size:15px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#teamLedger[aria-busy=true]{opacity:.72;pointer-events:none}
+#teamLedger :is(h2,h3,p){margin:0}
+#teamLedger :is(button,a,input,select){font:inherit;color:inherit;min-height:44px;max-width:100%;padding:8px 12px;background:white;border:1px solid #a9b9cb;border-radius:4px}
+#teamLedger :is(button,a){font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+#teamLedger button:disabled{opacity:.5;cursor:default}
+#teamLedger :focus-visible{outline:3px solid #b95900;outline-offset:2px}
+#teamLedger :is(select,input){font-size:16px}
+#teamLedger input{width:100%}
+#teamLedger .tl-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0}
+#teamLedger .tl-row>:first-child{margin-right:4px}
+#teamLedger .tl-row>h2{margin-right:auto}
+#teamLedger .tl-list button,.tl-bar{width:100%;justify-content:space-between!important;text-align:left}
+#teamLedger .tl-list button,#teamLedger .tl-bar{border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:54px;gap:10px}
+#teamLedger .tl-list span{font-weight:400;flex-shrink:0}
+#teamLedger .tl-head{background:var(--ink);color:white;padding:16px 20px}
+#teamLedger .tl-head small{color:#d3e2f2}
+#teamLedger .tl-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 18px;margin-top:10px}
+#teamLedger .tl-summary strong{font-size:clamp(24px,4vw,36px)}
+#teamLedger .tl-summary b{font-size:23px;color:#98e6cb}
+#teamLedger .tl-mode{display:grid;grid-template-columns:1fr 1fr;margin:12px 0 6px}
+#teamLedger [aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+#teamLedger .tl-note,#teamLedger small{font-weight:400;display:block;color:#46566b;font-size:13px;line-height:1.6}
+#teamLedger nav{border-bottom:2px solid var(--ink);padding-bottom:8px}
+#teamLedger nav button{border:0;padding:7px}
+#teamLedger h3{font-size:18px;margin:18px 0 8px}
+#teamLedger table{width:100%;border-collapse:collapse;margin:10px 0 18px;table-layout:auto}
+#teamLedger :is(th,td){text-align:right;border-bottom:1px solid var(--line);padding:10px 8px;white-space:nowrap}
+#teamLedger th{background:#eaf0f7;font-size:13px}
+#teamLedger :is(th,td):first-child{text-align:left;white-space:normal}
+#teamLedger td button{border:none;color:#135b92;text-decoration:underline;text-underline-offset:3px;text-align:left;padding:0}
+#teamLedger meter{flex:1;min-width:24px;height:18px;accent-color:#22654e}
+#teamLedger article{padding:14px 0;border-bottom:1px solid var(--line)}
+#teamLedger .tl-match{display:grid;grid-template-columns:1fr 52px 1fr;align-items:center;gap:8px;margin:6px 0}
+#teamLedger .tl-match div:nth-child(2){text-align:center}
+#teamLedger .tl-body{scroll-margin-top:120px}
+@media(max-width:790px){
+ #tab-players .player-mode{gap:4px}
+ #tab-players .player-mode button{padding:6px;font-size:13px;min-height:44px}
+ #teamLedger{font-size:14px}
+ #teamLedger .tl-head{padding:12px}
+ #teamLedger .tl-row{gap:4px}
+ #teamLedger :is(th,td){padding:8px 3px;font-size:13px}
+ #teamLedger nav.tl-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #teamLedger nav button{padding:4px;font-size:13px}
+ #teamLedger .tl-mode button{padding:6px}
+ #teamLedger .tl-match{gap:4px}
+}
+
+#teamLedger>.tl-row>select{width:auto;flex:1;min-width:0}
+#teamLedger select{min-height:44px!important}
+#tab-players .pl-team-mobile{display:none}
+@media(max-width:790px){
+ #tab-players .card:has(#teamLedger:not([hidden]))>.card-head{display:none}
+ #tab-players .pl-team-mobile{display:inline-flex;color:var(--navy);font-size:13px;align-items:center;min-height:44px;white-space:nowrap}
+ #tab-players .rail-head:has(details[open]) .pl-team-mobile{display:none}
+ #teamLedger .tl-row button{padding-inline:7px}
+ #teamLedger nav.tl-row{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #teamLedger nav.tl-row button{padding-inline:2px}
+ #teamLedger nav.tl-row button:last-child{grid-column:1/-1}
+}

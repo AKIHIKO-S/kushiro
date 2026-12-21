@@ -6308,12 +6308,14 @@ Object.assign(A, {
 
  // 選手タブの表示切替: 台帳表示(既定)/従来の一覧(整備ツール・ID発行など)
  setPlayerMode(mode) {
-   A.playerMode = mode === "legacy" ? "legacy" : "ledger";
+   A.playerMode = ["legacy","teams"].includes(mode) ? mode : "ledger";
    const ledger = A.playerMode === "ledger";
    document.getElementById("playerLedger").hidden = !ledger;
-   document.getElementById("playerLegacy").hidden = ledger;
+   document.getElementById("playerLegacy").hidden = A.playerMode !== "legacy";
+   document.getElementById("teamLedger").hidden = A.playerMode !== "teams";
+   document.getElementById("plModeTeams").setAttribute("aria-pressed",String(A.playerMode==="teams"));
    document.getElementById("plModeLedger").setAttribute("aria-pressed", String(ledger));
-   document.getElementById("plModeLegacy").setAttribute("aria-pressed", String(!ledger));
+   document.getElementById("plModeLegacy").setAttribute("aria-pressed", String(A.playerMode==="legacy"));
    A.renderPlayers();
  },
  renderPlayers() {
@@ -6322,8 +6324,22 @@ Object.assign(A, {
  if (!A._playerModeBound) {
    A._playerModeBound = true;
    const lg = document.getElementById("plModeLedger"), lc = document.getElementById("plModeLegacy");
+   document.getElementById("plModeTeams")?.addEventListener("click",()=>A.setPlayerMode("teams"));
    if (lg) lg.addEventListener("click", () => A.setPlayerMode("ledger"));
    if (lc) lc.addEventListener("click", () => A.setPlayerMode("legacy"));
+ }
+ if (A.playerMode==="teams") {
+   const root=document.getElementById("teamLedger");
+   if (A.teamLedger) return A.teamLedger.refresh();
+   if (!A.loadingTeams) {
+     root.textContent="チームを読み込んでいます…";
+     A.loadingTeams=import(document.getElementById("plModeTeams").dataset.module).then(()=>{
+       A.teamLedger=window.KTTATeamLedger(root);
+       return A.teamLedger.refresh();
+     }).catch(()=>{root.textContent="チームDBを開けませんでした。もう一度チームDBを押してください。";})
+       .finally(()=>{A.loadingTeams=null;});
+   }
+   return;
  }
  if ((A.playerMode || "ledger") === "ledger" && window.KTTAPlayerLedger && document.getElementById("playerLedger")) {
    const host = document.getElementById("playerLedger");

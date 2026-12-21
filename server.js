@@ -4598,6 +4598,18 @@ app.post("/api/entrants/:id/resolve-branch", requireAdmin, (req, res) => {
 });
 
 // 申込統計は管理者専用。フォームの連絡先を統計レスポンスへ含めない。
+app.get("/api/admin/team-ledger", requireAdmin, async (req,res,next)=>{
+  res.set("Cache-Control","private, no-store");
+  try {
+    const report = await db.teamLedger(req.query);
+    if (report.error) return res.status(400).json(report);
+    if (req.query.format && (report.summary || report.candidates)) {
+      const { exportTeam } = require("./lib/team-report");
+      return await exportTeam(res, report, req.query.format);
+    }
+    res.json(report);
+  } catch (error) { next(error); }
+});
 const entryStatistics = require("./lib/entry-statistics");
 app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
   res.set("Cache-Control","no-store");
@@ -6831,7 +6843,7 @@ function _serveVersionedHtml(file, cacheControl = "no-cache") {
       // js/css に加え、ほぼ不変のアイコン(svg/png/webp)・サブディレクトリ(/shared/assets/...)も版付与し
       // immutable 化に乗せる(毎回再検証の往復を消す)。href/src の ?v= 既存分は付け替える。
       const out = html.replaceAll("__KTTA_RELEASE_VERSION__", release)
-        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|match-paper|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
+        .replace(/(\/shared\/[A-Za-z0-9_.\-/]+\.(?:js|css|svg|png|webp)|\/admin\/(?:admin-app|admin-core|admin-login|operation-desk|match-paper|bracket-import|entry-desk|entry-statistics|session-guard|login-security|participation|player-ledger|team-ledger|kushiro)\.(?:js|css))(\?v=[^"']*)?/g, `$1?v=${ASSET_VER}`);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (isProtectedShell(shell)) res.setHeader("Content-Security-Policy", shellCsp(shell, out));
       // no-referrer ではデモ起動フォームの Origin まで null になる。管理画面から外部への参照元は引き続き送らない。

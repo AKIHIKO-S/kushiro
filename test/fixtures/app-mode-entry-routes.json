@@ -20,6 +20,7 @@
  "GET /api/admin/qr",
  "GET /api/admin/record-history/:kind/:id",
  "GET /api/admin/snapshots",
+ "GET /api/admin/team-ledger",
  "GET /api/app-mode",
  "GET /api/applicant/edit-view",
  "GET /api/applicant/me",
