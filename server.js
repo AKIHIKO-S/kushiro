@@ -6893,7 +6893,9 @@ app.get("/entry/status", (req, res) => {
   // PII を表示するため第三者埋込を許さない(X-Frame-Options:SAMEORIGIN はミドルウェアが付与)。
   const id = String(req.query.tournament || "");
   const tournamentId = /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : "";
-  res.send(entryForm.buildApplicantStatusHTML(tournamentId, tournamentId ? [] : db.getOpenTournaments()));
+  res.send(entryForm.buildApplicantStatusHTML(tournamentId, tournamentId ? [] : db.getOpenTournaments(), {
+    recoveryOpen: req.query.recover === "1",
+  }));
 });
 
 // ── 公開申込フォーム /entry/:id ───────────────────────

@@ -94,7 +94,17 @@ test("再発行は大会・団体・登録メールで照合し、番号を登�
 
   const status = await fetch(base + "/entry/status?tournament=" + first);
   assert.equal(status.status, 200, "受付終了後も大会別の修正ページを開ける");
-  assert.match(await status.text(), /申込番号を忘れた方/);
+  const statusHtml = await status.text();
+  assert.match(statusHtml, /<details id="entry-recovery" class="entry-recovery">/);
+  const recovery = await fetch(base + "/entry/status?tournament=" + first + "&recover=1");
+  assert.equal(recovery.status, 200);
+  assert.equal(recovery.headers.get("x-robots-tag"), "noindex, nofollow");
+  const recoveryHtml = await recovery.text();
+  assert.match(recoveryHtml, /<details id="entry-recovery" class="entry-recovery" open>/);
+  assert.ok(recoveryHtml.includes('name="tournament_id" value="' + first + '"'));
+  assert.match(recoveryHtml, /大会は選択済みです。/);
+  assert.doesNotMatch(recoveryHtml, /id="recoveryTournament"/);
+  assert.equal(mails.length, 2, "画面を開くだけではメールを送信しない");
   const tokenResponse = await fetch(base + "/api/auth/applicant/session", { method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: numbers[0], tournament_id: first }) });

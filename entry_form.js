@@ -4637,7 +4637,7 @@ function buildEntryLandingHTML(tournaments) {
 // ─────────────────────────────────────────────────────────────
 // 申込者本人の閲覧ページ。申込番号はURLに含めず、同一オリジンでHttpOnlyセッションへ交換する。
 // ─────────────────────────────────────────────────────────────
-function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
+function buildApplicantStatusHTML(tournamentId = "", openTournaments = [], { recoveryOpen = false } = {}) {
   const recoveryTournamentField = tournamentId
     ? '<input type="hidden" name="tournament_id" value="' + escapeHtml(tournamentId) + '">'
     : '<label for="recoveryTournament">大会</label><select name="tournament_id" id="recoveryTournament" required>' +
@@ -4828,9 +4828,9 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = []) {
         placeholder="例: ABCDEFGHJKMN" aria-describedby="tokenHelp" />
       <button class="btn" type="submit">申込内容を表示</button>
     </form>
-    <details class="entry-recovery">
+    <details id="entry-recovery" class="entry-recovery"${recoveryOpen ? " open" : ""}>
       <summary>申込番号を忘れた方</summary>
-      <p class="sub" id="recoveryHelp">申込に登録したメールアドレスと団体名を入力してください。登録済みのメールアドレスに申込番号をお送りします。${tournamentId ? "" : "受付終了した大会は、大会別の確認・修正リンクからお手続きください。"}</p>
+      <p class="sub" id="recoveryHelp">${recoveryOpen && tournamentId ? "大会は選択済みです。" : ""}申込に登録したメールアドレスと団体名を入力してください。登録済みのメールアドレスに申込番号をお送りします。${tournamentId ? "" : "受付終了した大会は、大会別の確認・修正リンクからお手続きください。"}</p>
       <form id="recoveryForm" method="post" action="/api/auth/applicant/recover" aria-describedby="recoveryHelp">
         ${recoveryTournamentField}
         <label for="recoveryEmail">登録したメールアドレス</label>
