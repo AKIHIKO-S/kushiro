@@ -4456,7 +4456,7 @@ try {
   if (TT_ONE) ttOneBuild(); else if (!ttWizBuild()) ttBuildRail();
   ttFormSync();
   ${opts.analytics_relay ? `if (TT_ONE) {
-    try { ttEntryMetrics = connectEntryAnalytics(${escapeJs(opts.analytics_relay)}, document.getElementById("entryForm")); }
+    try { ttEntryMetrics = connectEntryAnalytics(${escapeJs(opts.analytics_relay)}, document.getElementById("entryForm"), TOURNAMENT_ID); }
     catch (_) { /* 計測の可否は申込処理に影響させない。 */ }
   }` : ""}
   ttRestorePending();

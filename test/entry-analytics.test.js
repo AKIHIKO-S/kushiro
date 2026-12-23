@@ -4,15 +4,15 @@ const { runInNewContext } = require("node:vm");
 const { once } = require("node:events");
 const { ENTRY_ANALYTICS_RELAY, connectEntryAnalytics } = require("../lib/entry-analytics");
 
-test("申込フォームは検証済みの別オリジンのフレームに固定イベント名のみ渡す", () => {
+for (const protocol of ["ktta_entry_ready", "ktta_entry_ready_v2"]) test(`申込フォームの計測は ${protocol} に対応し入力値を渡さない`, () => {
   const sent = [], handlers = new Map(), inputs = new Map();
   const target = "https://www.kushirotta.jp";
   const frame = { setAttribute:(key,value) => { frame[key]=value; }, contentWindow:{ postMessage:(...args) => sent.push(args) } };
   const window = { addEventListener:(k,f) => handlers.set(k,f), removeEventListener:k => handlers.delete(k) };
   const form = { addEventListener:(k,f) => inputs.set(k,f) };
-  const context = { URL, window, form, navigator:{}, relay:ENTRY_ANALYTICS_RELAY,
+  const context = { URL, window, form, navigator:{}, relay:ENTRY_ANALYTICS_RELAY, tournamentId:"test-tournament-42",
     document:{ createElement:() => frame, body:{ append() {} } } };
-  const init = `(${connectEntryAnalytics.toString()})(relay,form)`;
+  const init = `(${connectEntryAnalytics.toString()})(relay,form,tournamentId)`;
   const metrics = runInNewContext(init, context);
   assert.equal(frame.sandbox, "allow-scripts allow-same-origin");
   assert.equal(frame.referrerPolicy, "no-referrer");
@@ -20,11 +20,14 @@ test("申込フォームは検証済みの別オリジンのフレームに固�
   inputs.get("input")({ isTrusted:true, target:{ matches:() => true, value:"synthetic@example.invalid" } });
   metrics.start();
   const ready = handlers.get("message");
-  ready({ origin:target, source:{}, data:"ktta_entry_ready" });
+  ready({ origin:target, source:{}, data:protocol });
   assert.deepEqual(sent,[]);
-  ready({ origin:target, source:frame.contentWindow, data:"ktta_entry_ready" });
+  ready({ origin:target, source:frame.contentWindow, data:protocol });
+  if (protocol.endsWith("_v2")) assert.equal(handlers.has("message"), false);
   metrics.complete(); metrics.complete(); metrics.reset(); metrics.start(); metrics.complete();
-  assert.deepEqual(sent,["view","start","complete","start","complete"].map(k => ["ktta_entry_" + k,target]));
+  const events = ["view","start","complete","start","complete"].map(k => "ktta_entry_" + k);
+  const expected = events.map(event => [protocol.endsWith("_v2") ? { event, tournament_id:context.tournamentId } : event,target]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)),expected);
   context.navigator.globalPrivacyControl = true;
   assert.equal(runInNewContext(init, context), null);
 });
@@ -49,6 +52,7 @@ test("本番の公開申込のみ計測用フレームを許可し、管理・�
   });
   const open = await get("/entry/" + tid);
   assert.ok(open.body.includes(ENTRY_ANALYTICS_RELAY));
+  assert.match(open.body,/connectEntryAnalytics\([^\n]+TOURNAMENT_ID\)/);
   assert.match(open.headers["content-security-policy"], /frame-src .*https:\/\/www\.kushirotta\.jp/);
   assert.doesNotMatch(open.headers["content-security-policy"], /google/);
   const invite = db.operatorAccounts.issue("fixture-analytics@example.invalid");
