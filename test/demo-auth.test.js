@@ -1,3 +1,4 @@
+// 本番の運営者から観戦試演への引き継ぎを検証する。有効な引き継ぎが一度だけ使えることを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

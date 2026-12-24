@@ -1,3 +1,4 @@
+// 大会運営の台管理を検証する。呼出、掛け持ち、試合の進行、デモ大会の取込が対象。
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");

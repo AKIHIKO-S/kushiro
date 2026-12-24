@@ -15,6 +15,7 @@ const percentage = new Intl.NumberFormat("ja-JP", {
   style: "percent", signDisplay: "exceptZero", minimumFractionDigits: 1, maximumFractionDigits: 1,
 });
 
+// 大会・チームの共通検索欄。選んだ項目のIDを申込統計本体に返す。
 function SearchPicker({label, placeholder, options, selectedKey, onSelect, disabled, portal}) {
   return (
     <ComboBox className="picker" fullWidth allowsEmptyCollection menuTrigger="input" defaultItems={options}
@@ -86,6 +87,7 @@ function compareRows(a, b, sort) {
   return (sort.direction === "descending" ? -order : order) || byName;
 }
 
+// チーム別の実績と前年比を比較する。集計APIから受け取った値を表示・並べ替えに使う。
 function Comparison({groups, summary, selectedGroup, unit, years, onGroup, groupHeading, initialSort, onSort}) {
   const [sort, setSort] = useState(initialSort || {column: "current", direction: "descending"});
   function changeSort(next) {
@@ -141,6 +143,7 @@ function Comparison({groups, summary, selectedGroup, unit, years, onGroup, group
   );
 }
 
+// 既存の管理画面から検索と比較表だけを呼び出せるようにする。スタイルはこの部品内に閉じる。
 function mount(host, Component, props) {
   const shadow = host.attachShadow({mode: "open"});
   const style = document.createElement("style");

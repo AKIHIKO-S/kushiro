@@ -1,3 +1,4 @@
+# 受付メールの送信記録を定期的に退避する起動間隔。
 [Unit]
 Description=Check for updated KTTA entry mail acceptance every five minutes
 

@@ -1,3 +1,4 @@
+// ブロック代表戦とスーパーシードの表示・登録回戦を検証する。原本の種目・回戦名も保持する。
 const {test,after}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path");

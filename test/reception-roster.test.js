@@ -1,3 +1,4 @@
+// 所属別・選手別・種目別の受付名簿を検証する。別所属のダブルスが二重に請求されないことを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const XLSX = require("xlsx-js-style");

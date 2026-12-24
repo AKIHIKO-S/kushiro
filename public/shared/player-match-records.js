@@ -1,3 +1,4 @@
+// 選手の過去戦績を絞り込む共通処理。画面と出力で大会・種目・対戦相手を同じ条件で探せるようにする。
 "use strict";
 
 function playerMatchReportTitle(name) {

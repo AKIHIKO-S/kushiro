@@ -1,3 +1,4 @@
+// ダブルスの試合を代表者と相方の両方の戦績で読めることを検証する。
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

@@ -1,3 +1,4 @@
+// パスキー未登録時の案内と、ログイン設定の表示条件を検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

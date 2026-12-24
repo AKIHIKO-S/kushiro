@@ -1,3 +1,4 @@
+// 観戦試演への転送を検証する。対象のホストと接続条件がそろう場合だけ専用環境に送る。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const load = () => import("../deploy/spectator-trial/proxy.mjs");

@@ -952,6 +952,7 @@
 
   // 行を押すと右から大きな詳細パネルが滑り込む。同じ行をもう一度押す・閉じる・Esc で滑り出る。
   // 左の台帳はパネルぶんだけ幅を絞って見え続ける(PC)。スマホは全幅のパネル。
+  // 申込の詳細は各団体の行を開いたときに取得する。受付一覧の読み込みと分けて画面表示を軽くする。
   function openSub(sid, trigger) {
     const r = S.data.rows.find(x => x.submission_id === sid);
     if (!r) return;
@@ -1061,6 +1062,7 @@
         h("b", {}, person.name),
         h("span", { class: "ed-person__team" }, [person.event, person.team].filter(Boolean).join("・"))))));
   }
+  // 申込と選手DBで氏名表記が違う場合の照合欄。採用する氏名を選んでから確定する。
   function nameDifferences(row) {
     if (!row.name_differences?.length) return null;
     return h("details", { class: "ed-fold", open: true },

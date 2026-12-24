@@ -1,3 +1,4 @@
+# 申込控え・運営通知の退避を監視する単発サービス。
 [Unit]
 Description=KTTA monitor for R2 entry mail acceptance backup
 Wants=network-online.target

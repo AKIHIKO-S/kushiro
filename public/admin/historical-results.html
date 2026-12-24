@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- 管理者向け過去結果画面。原本と照合しながら対戦結果・選手ID・出場枠を確認する。 -->
 <html lang="ja">
 <head>
   <meta charset="utf-8">
@@ -490,6 +491,7 @@
       leaveInline();
       return true;
     }
+    // 回戦一覧から選んだ試合を同じ画面で編集し、一覧の操作位置を保つ。
     function placeInline(id) {
       inlineEditor=id;
       $("batchInlineEditor").append($(id));
@@ -565,6 +567,7 @@
       $("bracketReviewSave").disabled=true;
       $("bracketReviewStatus").textContent="";
     }
+    // 組合せ表の取込で確認が残った対戦を、原本を見ながら再入力する。
     function openBracketReview(m) {
       bracketMatch=m;
       $("bracketReviewForm").reset();
@@ -794,6 +797,7 @@
     // ID照合と同時に登録する対戦を、保存前の確認で1試合ずつ示す。
     const decidedLine=r=>`${r.round_label}　${r.kind==="walkover"?"不戦勝":"勝"} ${r.winner}／${r.kind==="walkover"?"不戦敗":"敗"} ${r.loser}`+
       (r.sets?`　${r.sets.join("－")}`:"");
+    // 大会内の一括照合を保存する前に、影響する枠と対戦を表示する。
     async function openBulkIdentity(url,data,input,trigger,replaceOrCreate=false) {
       if(identityBusy())return;
       const number=input.value.trim();
@@ -881,6 +885,7 @@
       } finally {bulkIdentitySaving=false;$("bulkIdentityBack").disabled=false;}
     };
     $("bulkIdentityDialog").addEventListener("cancel",e=>{if(bulkIdentitySaving)e.preventDefault();});
+    // 選手候補は表示用の所属名を使い、選択した値には6桁の選手IDを使う。
     function fillIdentityChoices(select,rows,caption) {
       select.people=rows;
       select.replaceChildren(new Option(caption,""));
@@ -911,6 +916,7 @@
       $("savedReviewPlan").hidden=true;$("savedReviewCommit").hidden=true;$("savedReviewCommit").disabled=true;
       $("savedReviewAttest").checked=false;$("savedReviewStatus").textContent="";
     }
+    // 登録済みの試合を確認・訂正する画面。選手IDだけを変える場合は勝敗とゲーム数の入力を表示しない。
     async function openSavedReview(m, targetSide, identityOnly=false,trigger) {
       if(!leaveForNavigation())return;
       returnRow=rememberRow(trigger);
@@ -1311,6 +1317,7 @@
         if(savedReviewRequest===review)updateSavedReviewCommit();
       }
     };
+    // 種目を切り替えたときに、その種目の出場枠・対戦・未照合欄を読み直す。
     function openEvent(value) {
       const url=new URL(location.href);url.searchParams.delete("view");
       if(value)url.searchParams.set("event",value);else url.searchParams.delete("event");

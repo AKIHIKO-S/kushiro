@@ -1,3 +1,4 @@
+/* リーグ編成ページ専用の表示。部ごとの盤面、比較台帳、警告、順位入力の体裁をそろえる。 */
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;color:#152943;background:#f5f6f8;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN",sans-serif;font-variant-numeric:tabular-nums}

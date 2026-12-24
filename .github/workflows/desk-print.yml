@@ -1,3 +1,4 @@
+# MacとWindowsで本部の対戦票を仮想印刷し、練習票と連続呼出がPDFに出るかを検査する。
 name: 本部の対戦票を仮想印刷
 on:
   workflow_dispatch:

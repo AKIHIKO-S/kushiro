@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- 会場観戦の専用画面。サーバーから届く対戦の進行状況を台配置と一覧に表示する。 -->
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
@@ -489,6 +490,7 @@ const { h, api, clear, fmtDate } = TT;
 // 大会依存の意味を持つ値ではなく、あくまで描画負荷の安全弁 (超過分は「他N件」に集約)。
 const LV_NEXT_RENDER_CAP = 200;
 
+// 観戦専用ページの状態をまとめる。選択した大会の進行、会場の台配置、対戦詳細の表示を扱う。
 const LV = {
   tournamentId: null,
   state: null,
@@ -831,6 +833,7 @@ const LV = {
     if (_winY) requestAnimationFrame(() => { window.scrollTo(0, _winY); });
   },
 
+  // 進行中、呼出予定、結果の表示を切り替える。会場の台配置は別の表示枠で更新する。
   renderMatchTabs(s) {
     const wrap = h("div", {});
     const tabsBar = h("div", { className: "lv-tabs" },
@@ -1023,6 +1026,7 @@ const LV = {
   },
 
   // コートクリック / 試合クリックで詳細モーダル
+  // 会場の台を選んだときに、その台で進行中の対戦の詳細を開く。
   showCourtDetail(table) {
     if (!table.match) return;
     LV.showMatchDetail(table.match);

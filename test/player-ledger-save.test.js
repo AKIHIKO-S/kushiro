@@ -1,3 +1,4 @@
+// 所属歴の編集で、主所属と同じ時期の別所属を別々に扱うことを検証する。
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");

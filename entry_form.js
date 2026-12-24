@@ -4,6 +4,7 @@
 // ═══════════════════════════════════════════════════════
 
 // 共通ユーティリティ (lib/) を取り込み。escapeHtml/escapeJs/escapeJsId/eventName は entry_form 既存実装と同一。
+// 公開フォームと申込確認・修正画面のHTMLをサーバーで生成する。テンプレート内の renderEvents は種目別の入力欄、ttSug は選手候補、ttImportExcel は名簿取込を担当する。
 const { escapeHtml, escapeJs, escapeJsId, jsonForScript } = require("./lib/text");
 const { eventName: _eventName } = require("./lib/events");
 const { isMiddleSchoolEntry } = require("./lib/entry-player-link");
@@ -2379,6 +2380,7 @@ function ttFeePartsOf(entries, optionsSum) {
   return parts;
 }
 
+// 入力中の参加費を種目・申込数に合わせて表示する。受付で使用する確定額はサーバーから受け取る。
 function recalcTotal() {
   let total = 0;
   const subs = {};   // 種目名 → 小計(合計の補足に使う。合計と同じ rowFee の合算)
@@ -2839,6 +2841,7 @@ function ttSetEntryRetry(lookup) {
   ttPendingEntry.notFound = false;
   ttSavePending();
 }
+// 応答が途切れて申込の成否が不明なとき、操作番号と入力を復元して同じ申込の保存状況を確認する。
 function ttRestorePending() {
   let saved;
   try { saved = JSON.parse(sessionStorage.getItem(TT_PENDING_KEY) || "null"); } catch (_) { return; }
@@ -3428,6 +3431,7 @@ function ttBulkCols(ev) {
 function ttBulkField(inp, key) {
   return inp.closest(".bk-fields, .bk-side").querySelector('[data-k="' + key + '"]');
 }
+// 複数選手をまとめて入力する欄を開く。確定した行だけを現在の種目のフォームに反映する。
 function ttBulkOpen(idx, trigger) {
   var ev = EVENTS[idx];
   var dbl = ev.type === "doubles";
@@ -4214,6 +4218,7 @@ function ttSugClose() {
   TT_SUG.cur = null;
   TT_SUG.items = []; TT_SUG.idx = -1;
 }
+// 入力欄の下に候補を表示する。支部の頭文字を含む所属はラベルにだけ使い、選択時の入力値には元の所属を使う。
 function ttSugRender(inp, kind, items) {
   if (!items.length) {
     var emptyEl = ttPlayerNameEl(inp);
@@ -4638,6 +4643,7 @@ function buildEntryLandingHTML(tournaments) {
 // ─────────────────────────────────────────────────────────────
 // 申込者本人の閲覧ページ。申込番号はURLに含めず、同一オリジンでHttpOnlyセッションへ交換する。
 // ─────────────────────────────────────────────────────────────
+// 申込番号で開く確認・修正画面を生成する。受付一覧とは別に、申込者本人向けの変更と再送を扱う。
 function buildApplicantStatusHTML(tournamentId = "", openTournaments = [], { recoveryOpen = false } = {}) {
   const recoveryTournamentField = tournamentId
     ? '<input type="hidden" name="tournament_id" value="' + escapeHtml(tournamentId) + '">'

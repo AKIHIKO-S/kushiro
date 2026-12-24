@@ -1,3 +1,4 @@
+// オーナー向けの監視を検証する。失敗の集中を記録し、通知に失敗した後も再試行できることを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

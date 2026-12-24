@@ -1,3 +1,4 @@
+// 監督用の通知は本人の端末から登録した購読だけに配信することを検証する。
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

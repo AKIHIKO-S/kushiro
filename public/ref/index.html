@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- 審判の結果入力画面。許可された台の対戦を表示し、本部での集計に勝者・ゲーム数を送る。 -->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
@@ -171,6 +172,7 @@
   }
   var root = document.getElementById("root");
   var toastEl = document.getElementById("toast");
+  // 手元で入力中の結果と、送信時の識別子を持つ。回線が切れた後の再送でも同じ結果を重複登録しないために使う。
   var pendingOpId = {};   // matchId -> op_id (リトライ時に同一IDで冪等送信)
   var selWinner = {};     // matchId -> 1|2 (確認中の選択)
   var lastMatches = [];

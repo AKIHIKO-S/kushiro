@@ -1,3 +1,4 @@
+// 大会・選手・申込などの記録履歴を閲覧する共通部品。誰がいつ記録・訂正したかを表示する。
 (function (root) {
   "use strict";
   const doc = root.document;

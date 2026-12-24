@@ -1,3 +1,4 @@
+// 申込集計のナビゲーションと、別の試演環境への入口を検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");

@@ -1,3 +1,4 @@
+// 配備時に見せる版番号の管理を検証する。通常更新とメジャー更新で進め方が異なる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

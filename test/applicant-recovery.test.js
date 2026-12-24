@@ -1,3 +1,4 @@
+// 申込番号の再送を検証する。登録済みの宛先への送信と、照合失敗時の扱いを確かめる。
 process.env.DB_PATH = ":memory:";
 process.env.ADMIN_KEY = "recovery-fixture";
 process.env.KTTA_APP_MODE = "entry";

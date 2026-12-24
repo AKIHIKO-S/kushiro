@@ -1,3 +1,4 @@
+/* 運営の台管理専用。会場の台配置、試合のカード、呼出候補を画面幅に合わせる。 */
 /* 会場でボタン位置と数字の桁を保つ。色だけに頼らず、待つ理由をその場に出す。 */
 .cb-board.od-desk {display:block;margin:8px 0 18px;--od-ink:#152b4c;--od-rule:#c9d5e3;--od-ok:#09684b;color:var(--od-ink);font-size:14px}
 .od-desk :is(h2,strong,b){font-weight:700;color:inherit}

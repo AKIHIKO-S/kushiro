@@ -1,3 +1,4 @@
+// Excel・PDFなどの配布名を検証する。大会の日付と日本時間での扱いが対象。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const files = require("../public/shared/download-names");

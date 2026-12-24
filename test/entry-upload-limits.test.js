@@ -1,3 +1,4 @@
+// 運営が受け付ける申込Excelの形式と容量を検証する。現行版と旧版の互換も確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const XLSX = require("xlsx");

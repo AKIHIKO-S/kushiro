@@ -1,3 +1,4 @@
+// 原本画像の赤線を勝者候補として読める条件を検証する。曖昧な線や位置からの誤判定も確かめる。
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");

@@ -1,3 +1,4 @@
+// プロセスが止まってもメール復元の記録が残るかを、テスト用の子プロセスで確認する。
 const assert = require("node:assert/strict");
 const smtp = require("nodemailer");
 const { messageId } = require("../../lib/entry-mail-recovery");

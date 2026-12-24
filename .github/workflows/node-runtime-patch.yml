@@ -1,3 +1,4 @@
+# 本番のNode.js更新をアプリの配備から分け、検査済みの版を指定して更新する。
 name: Node.js patch
 run-name: Node.js 22 / ${{ inputs.apply && '本番適用' || '更新確認' }}
 

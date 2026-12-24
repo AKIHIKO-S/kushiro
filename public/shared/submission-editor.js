@@ -253,6 +253,7 @@
     return { start: start, end: end, name: el.value.slice(start, end).trim() };
   }
 
+  // 申込の新規入力・変更で選手DBの候補を出す。表示用の所属、実際に入力する所属、選手IDを区別して持つ。
   function wirePlayerSuggestions(container, search, admin) {
     container._seSearchPlayers = search;
     if (!search || container._sePlayerSuggestions) return;
@@ -475,6 +476,7 @@
   }
 
   // 変えたところだけを editSubmission の形にする。何も変わっていなければ null。
+  // フォームを元の申込と比較し、修正用APIに送る差分を作る。
   function collect(container) {
     var view = container._seView, init = container._seInitial || {};
     var now = collectRaw(container);
@@ -576,6 +578,7 @@
     return any ? payload : null;
   }
 
+  // 通信が途切れた後も同じ修正を重複して確定しないよう、操作番号と再試行の状態を保持する。
   function createSaver(url, method, submissionId, revision) {
     var pending = null;
     var uncertain = "保存結果を確認できませんでした。入力は残っています。「保存を確認・再試行」を押すと、保存済みか先に確認します。";

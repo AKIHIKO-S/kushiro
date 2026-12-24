@@ -1,3 +1,4 @@
+// 申込修正で応答が途切れたときの画面を検証する。保存が分からない状態から同じ操作を再試行できるかを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

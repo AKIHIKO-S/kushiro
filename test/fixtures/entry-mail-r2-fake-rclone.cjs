@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// 退避と読み戻しの検証で、外部のR2を使わずにファイルをやり取りする代替プログラム。
 "use strict";
 
 const fs = require("node:fs");

@@ -1,3 +1,4 @@
+// 過去の結果を確定したときの試合進出とEloを検証する。終了済みの次戦の再処理を防ぐ条件が対象。
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");

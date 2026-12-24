@@ -1,3 +1,4 @@
+// 申込集計と大会運営の両方で、ロゴを表示しても右側の通知・アカウントに届くかを検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

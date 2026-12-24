@@ -1,3 +1,4 @@
+// くしろリーグの運営画面。全体配置、案の比較、警告、順位入力を同じ大会のデータから表示する。
 "use strict";
 window.openKushiro = tid => {
   const query=new URLSearchParams({tournament:tid,from:location.hash});
@@ -57,6 +58,7 @@ async function leaguePage(root) {
     const diff = t.old && t.at ? t.old.division-t.at : 0;
     return diff ? (diff>0?"↑ ":"↓ ")+Math.abs(diff)+"部" : t.at && t.old ? "残留" : "";
   };
+  // 選んだ編成案を編集状態に取り込む。下書きの復元時に保存済みの配置を再表示する。
   function loadPlan(plan,restore=false) {
     last = plan?.last || data.auto?.last || Math.max(1,Math.ceil(data.teams.length/5));
     teams = window.KushiroRules.suggest(data.teams,data.previous,last);
@@ -144,6 +146,7 @@ async function leaguePage(root) {
     render();
     note.textContent=dirty?"一手戻しました。未保存":"一手戻しました";
   }
+  // 選択中のチームの配置変更。別のチームを指定したときは、双方の配置を入れ替える。
   function move(to,other) {
     if(to===current.at || data.locked || busy)return;
     snapshot();
@@ -182,6 +185,7 @@ async function leaguePage(root) {
     el("a",{href:url,download:KTTAFiles.file("リーグ編成",data,"csv",slot+"案比較")}).click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
+  // 全体配置から、未配置・定員・編成の確認が必要なチームを抽出して要検討一覧に出す。
   function updateAlerts() {
     const report=window.KushiroRules.inspect(teams,last);
     for (const [i,t] of teams.entries()){
@@ -303,6 +307,7 @@ async function leaguePage(root) {
       current=t;move(to,other);
     };
   }
+  // 編成案を部ごとの列に表示する。チーム名から個別の資料と配置操作を開けるようにする。
   function renderBoard() {
     board.replaceChildren();
     if (view===3) return scores();
@@ -366,6 +371,7 @@ async function leaguePage(root) {
     }
     if(!board.querySelector("article,button"))board.append(small("該当するチームがありません"));
   }
+  // 部ごとの順位を入力・訂正する画面。保存した順位は次回編成の資料にもなる。
   function scores() {
     if (data.archive) {
       board.append(box("原本順位・閲覧専用",select([...groups().map(n=>[title(n),title(n)]),["未照合","順位未照合"]],block,v=>{block=v;renderBoard();})));
@@ -422,6 +428,7 @@ async function leaguePage(root) {
           save({action:"seed",rows});
       }));
   }
+  // 選手ID・直近の戦績・交代の情報をサーバーから取得し、戦力分析とD案の表示に使う。
   async function analyze(recalculate=false) {
     if(busy || data.locked || (dirty && !confirm("未保存の変更を破棄して戦力案を表示しますか？")))return;
     busy=true;

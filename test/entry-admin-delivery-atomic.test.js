@@ -1,3 +1,4 @@
+// 担当者が申込修正とメール再送を扱う際、宛先の食い違いを保留して重複配送を防げるかを検証する。
 const { test, before, after, mock } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

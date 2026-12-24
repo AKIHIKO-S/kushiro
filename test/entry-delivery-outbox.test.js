@@ -1,3 +1,4 @@
+// 受付を別の保管先にも控える処理の検証。控えの作成条件と未記録分を回収できる範囲を確かめる。
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

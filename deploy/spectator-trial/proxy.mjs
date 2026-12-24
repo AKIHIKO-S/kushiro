@@ -1,3 +1,4 @@
+// 観戦試演の入口。試演用ホストの要求を専用サービスに転送し、応答を試演のドメインで返す。
 const ORIGIN = "https://ktta.kushirotta.jp/__ktta_spectator_trial/";
 export default {
   async fetch(request, env) {

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 検査したアプリの版で動くサーバーにのみNode.js更新を適用し、起動確認に失敗した場合は前の版に戻す。
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077

@@ -226,6 +226,7 @@
       Object.assign(S, { mode, pendingEdit:edit, day:null, focusId:"", group:"all", filter:"", extended:false });
       load();
     }
+    // 年度一覧では大会の明細へ、単独大会では選んだチームの推移と内訳へ切り替える。
     function openGroup(group) {
       if (annual()) {
         S.tab = "overview";
@@ -677,6 +678,7 @@
         table(S.day + "日目の累積（全体）", ["年度・大会", METRICS[S.metric][0], "金額不明件数"], selected.map(s => [s.name, s.point ? (number(s.point[S.metric]) ? int(s.point[S.metric]) + unit() : "未確定") : "この日の記録なし", s.point ? int(s.point.unknown_fee_entries) : "記録なし"])),
         text("受付推移は全体を表示します。空欄・未確認の日を0件として補完しません。"));
     }
+    // 申込と選手の明細などを、該当欄を開いたときに取得する。統計の初期表示で全明細を読み込まない。
     function lazyPanel(part, label, readRows, create, className) {
       const heading = h("summary", {});
       const body = h("div", {});
@@ -841,6 +843,7 @@
         linkOnly ? searchPanel : text("金額は申込単位です。ダブルス・団体でも1申込に1つの保存額を設定します。"), form].filter(Boolean));
       (linkOnly ? searchPanel.querySelector("input") : inputs.name || inputs.team).focus();
     }
+    // 統計の修正用Excelを出し入れする。編集を適用する前に、元の申込との差分を確認できるようにする。
     function correctionTools() {
       const file = h("input", { type: "file", accept: ".xlsx", "aria-label": "修正用Excelを選ぶ", onchange: async e => {
         const source = e.target.files[0]; if (!source) return;

@@ -1,3 +1,4 @@
+// 大会DBの作成時に、関係するファイルを所有者だけが読める状態にすることを検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

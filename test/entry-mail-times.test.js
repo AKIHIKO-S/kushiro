@@ -1,3 +1,4 @@
+// 受付とメールの時刻が、通知では日本時間の年月日・時分秒で読めることを検証する。
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");

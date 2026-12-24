@@ -1,3 +1,4 @@
+// 申込控えと個人別徴収額のPDFを検証する。金額・名簿・添付ファイル名の根拠を確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

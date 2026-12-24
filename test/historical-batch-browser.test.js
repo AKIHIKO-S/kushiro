@@ -1,3 +1,4 @@
+// 過去結果の回戦まとめ入力で、勝者・種別を選んで確認後に保存する操作を検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

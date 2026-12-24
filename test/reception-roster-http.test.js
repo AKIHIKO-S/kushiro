@@ -1,3 +1,4 @@
+// 受付で使う確定名簿のExcelをHTTP経由で検証する。閲覧権限、保存禁止、印刷版との集計一致が対象。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

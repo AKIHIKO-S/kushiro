@@ -1,3 +1,4 @@
+// ホスト版のログインとパスキーの適用範囲を検証する。一般業務と復旧・権限付与の条件を区別する。
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

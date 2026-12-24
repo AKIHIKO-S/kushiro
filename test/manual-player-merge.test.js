@@ -1,3 +1,4 @@
+// 選手DBの手動統合を検証する。旧姓、現在の氏名、過去の選手ID、取り消しを確認する。
 process.env.DB_PATH = ":memory:";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");

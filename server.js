@@ -4,6 +4,8 @@
 //   /admin   → 管理画面
 //   /api/*   → REST API
 // ═══════════════════════════════════════════════════════
+// HTTPの入口を担当する。公開・申込者・審判・管理者の権限に応じて受付を分け、保存と集計は db.js に委ねる。
+// サービスを調べるときは、まず動詞とURLでルートを探し、呼び出しているDB処理までたどる。
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
@@ -595,6 +597,7 @@ function sessionHas(req, ...types) {
   setPrincipal(req, s.principal_type, s.principal_id, s.scope);
   return true;
 }
+// 別のサイトに置いたフォームなどから、このアプリの操作を実行されないよう送信元を確かめる。
 function requireSameOrigin(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   const origin = req.get("Origin");
@@ -1844,6 +1847,7 @@ app.options("/api/public/tournaments/:id/submit-team-entry", (req, res) => {
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.sendStatus(204);
 });
+// 新規受付の控えと運営通知を、保存済みの送信予約から配送する。申込の保存結果とは別に扱う。
 async function deliverEntryMail(submissionId = null) {
   if (!mailer.isEnabled()) return;
   await Promise.all(db.claimEntryMail(submissionId).map(async job => {
@@ -3065,6 +3069,7 @@ app.delete("/api/match-records/:id", requireLedgerOwner, (req, res) => {
 });
 
 // 過去大会の結果照合。公開サイトからは到達させず、追加した対戦も別途確認するまで非公開。
+// 過去結果の管理API。全体の進捗、種目ごとの原本枠、ID照合と試合訂正を扱う入口。
 app.get("/api/admin/historical-ledgers", requireAdmin, async (req, res) => {
   res.set("Cache-Control","no-store");
   try {
@@ -4598,6 +4603,7 @@ app.post("/api/entrants/:id/resolve-branch", requireAdmin, (req, res) => {
 });
 
 // 申込統計は管理者専用。フォームの連絡先を統計レスポンスへ含めない。
+// チームDBの管理API。出場時点の所属と選手の所属歴を使ったチーム戦力を返し、帳票にも利用する。
 app.get("/api/admin/team-ledger", requireAdmin, async (req,res,next)=>{
   res.set("Cache-Control","private, no-store");
   try {
@@ -4611,6 +4617,7 @@ app.get("/api/admin/team-ledger", requireAdmin, async (req,res,next)=>{
   } catch (error) { next(error); }
 });
 const entryStatistics = require("./lib/entry-statistics");
+// 申込実績・参加費・前年比を管理者に返す。帳票の取得と原資料に基づく修正は下の専用ルートで扱う。
 app.get("/api/admin/entry-statistics", requireAdmin, (req,res)=>{
   res.set("Cache-Control","no-store");
   const r = req.query.scope === "annual"
@@ -5636,6 +5643,7 @@ app.post("/api/owner/restore-upload", requireSnapshotOwner, requireCriticalOwner
   if (r.restart_required) _restartAfterResponse(res, "upload:" + name);
 });
 
+// 観戦ページ用の台割と対戦状況。公開設定を確認してから配信する。
 app.get("/api/public/tournaments/:id/live", requirePublicTournament, (req, res) => {
   res.set("X-KTTA-Time", String(Date.now()));
   const entry = getCachedLiveJSON(req.params.id);

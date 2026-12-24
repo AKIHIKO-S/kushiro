@@ -1,3 +1,4 @@
+// チームDBの集計を検証する。合同ペア、同じチーム同士の試合、不戦、所属表記が対象。
 "use strict";
 const { test }=require("node:test");
 const assert=require("node:assert/strict");

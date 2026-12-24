@@ -1,3 +1,4 @@
+// メール受理済みの記録を遠隔から復元する処理の検証。重複を取り込まず、古い記録で巻き戻さない。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

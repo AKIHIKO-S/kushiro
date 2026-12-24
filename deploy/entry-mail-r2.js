@@ -1,3 +1,4 @@
+// メール受理済みの記録を大会DBとは別に遠隔へ退避し、復元後に二重送信を避けるため読み戻せるようにする。
 "use strict";
 
 const { execFileSync } = require("node:child_process");

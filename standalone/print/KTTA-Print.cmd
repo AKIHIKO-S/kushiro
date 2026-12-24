@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
+REM Windowsの本部端末で、既定プリンターを確認してから対戦票の自動印刷画面を開く。
 if not defined LOCALAPPDATA goto missing
 set "chrome=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
 if not exist "%chrome%" set "chrome=%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"

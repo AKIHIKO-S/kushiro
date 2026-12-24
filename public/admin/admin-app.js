@@ -1,3 +1,5 @@
+// admin-core.js が用意した管理画面に大会設定・受付・選手DBを追加する。
+// 大会当日の呼出・結果入力は後半の O、出場名簿は EnT、組合せ表の枠編集は TMgmt が受け持つ。
 Object.assign(A, {
  openOperations(id) {
    history.pushState(null, "", "#operations/" + encodeURIComponent(id));
@@ -1087,6 +1089,7 @@ Object.assign(A, {
  if (!skipHash && location.hash.slice(1) !== ("t/" + id)) location.hash = "t/" + id;
  },
 
+ // 大会の管理画面。申込設定から名簿、組合せ、試合進行へ進む入口をまとめる。
  renderTournamentDetail(t) {
  const panel = document.getElementById("tab-tournament-detail");
  clear(panel);
@@ -1907,6 +1910,7 @@ Object.assign(A, {
    load();
  },
 
+ // 電話・紙などで受けた申込を受付台帳へ入れる。選手の入力は申込修正と共通の部品を使う。
  async openManualSubmission(t, onDone) {
    const path = `/api/tournaments/${t.id}/desk/manual`;
    const view = await api.get(path);
@@ -2989,6 +2993,7 @@ Object.assign(A, {
    openModal("取込の品質確認", body, foot);
  },
 
+ // Excelの読取結果を確かめる画面。氏名・回戦・対戦の組を確認した後に本登録する。
  showImportPreview(preview, tournamentId, usedParser) {
  const matches = preview.matches || [];
  const players = preview.players || [];
@@ -5270,6 +5275,7 @@ Object.assign(A, {
  },
 
  // ─── 試合行（既存試合） ────────────────────────
+ // 大会詳細で登録済みの対戦を読む行。訂正は試合の種別に応じた別の入力画面に渡す。
  renderMatchRow(m) {
  const setsStr = (m.sets || []).map(s => Array.isArray(s) ? `${s[0]}-${s[1]}` : "-").join(" / ");
  return h("div", { className: "match-list-item" },
@@ -6318,6 +6324,7 @@ Object.assign(A, {
    document.getElementById("plModeLegacy").setAttribute("aria-pressed", String(A.playerMode==="legacy"));
    A.renderPlayers();
  },
+ // 選手DBタブ。個人台帳、チームDB、選手の追加・整備へ進めるようにする。
  renderPlayers() {
  if (!A.loadedLists.has("players")) return;
  // 表示切替ボタン: 配布HTMLにイベント属性を置かず、ここで一度だけ結ぶ(CSPの許可範囲を広げない)
@@ -8484,6 +8491,7 @@ Object.assign(A, {
 // ═══════════════════════════════════════════════════════
 // 進行管理 (Operations) モジュール
 // ═══════════════════════════════════════════════════════
+// 大会当日の進行管理。サーバーの台割と進行状態から、呼出、審判、結果入力、印刷を操作する。
 const O = {
  tournamentId: null,
  state: null,
@@ -8843,6 +8851,7 @@ const O = {
    return "/api/tournaments/" + encodeURIComponent(O.tournamentId) + "/operations" + query;
  },
 
+ // 進行画面の再読込。取得中に大会や台管理の表示先が切り替わった場合に、古い応答で表示を戻さない。
  async reload(silent,deskRequest) {
  if (!O.tournamentId || !O._selection) return;
  const request = O._request = Symbol();
@@ -9809,6 +9818,7 @@ const O = {
  },
 
  // 配置図と一覧で承認待ち・団体戦・台割専用の分岐を揃える。
+ // 台の配置と対戦中・空台を並べる。空台から対戦を選ぶ操作は呼出候補の選択に引き渡す。
  renderCourtGrid() {
    const enter = m => m.pending ? O.openApproveResult(m) : TT.matchPaper?.quickResult ? TT.matchPaper.quickResult(m) : O.openResultInput(m);
    const base = TT.courtBoard.render(O.state, {
@@ -11056,6 +11066,7 @@ const O = {
  // for_mac.xls のマクロ(KUJI2)の本質を移植。シードは申込管理で指定した番号順に標準位置へ固定し、
  // 残りを抽選。同じ draw_seed で同じ並びを再現できる。結果は既存ブラケットとして凍結→手修正/Excel可。
 // ── 抽選ウィザード(個人戦): 事前検査→分散→プレビュー(dry_run)→担当コード→確定/出力/取消 ──
+ // 抽選条件を確認する画面。種目を指定し、サーバー側の抽選・記録処理に渡す。
  async openDrawBracket(event) {
  const ev = (O._eventConfig() || []).find(c => c && c.name === event);
  if (ev && ev.type === "team") return toast("団体種目は「リーグ生成」を使ってください", "err");
@@ -11297,6 +11308,7 @@ const O = {
  },
 
  // ── シード自動提案: 選手DB(Elo+過去成績)から客観スコア順に提案→人手で採否・順位を調整して一括set ──
+ // 過去の戦績や選手の情報に基づくシード候補を表示し、運営が採用する枠を選べるようにする。
  async openSeedSuggest(event) {
  const ev = (O._eventConfig() || []).find(c => c && c.name === event);
  if (ev && ev.type === "team") return toast("団体種目は対象外です", "err");
@@ -11455,6 +11467,7 @@ const O = {
  // ── 団体戦(tie)の結果入力 ──
  // 各個別試合の勝者(home/away)を入力 → チームスコアを集計。フォーマット未設定なら直接スコア入力。
  // winner_slot + winner_sets/loser_sets(=勝った試合数) + tie_results(内訳) を通常 /finish に送る。
+ // 団体戦専用の結果入力。個別試合の勝敗とチーム全体の結果を一緒に扱う。
  openTeamResultInput(m, ev, opts) {
  opts = opts || {};
  const isCorrect = !!opts.correct;          // 完了済みの訂正(=/correct へ送る・既存値を復元)
@@ -11656,6 +11669,7 @@ const O = {
  // ── 結果入力 ──
  // モード: simple (セット数のみ・基本) / detail (各セット点数・任意)
  // 基本5セット制 (3-x で勝利)、3セット制も切替可能
+ // 個人戦の勝者とゲーム数を入力する入口。団体戦には対戦内訳を入力する画面を使う。
  openResultInput(m) {
  // 団体戦(tie)は専用の結果入力へ分岐 (個別試合の勝者集計→チームスコア)。
  const teamEv = O._teamEventCfg(m);
@@ -13993,6 +14007,7 @@ const O = {
 // ═══════════════════════════════════════════════════════
 // 出場選手 (Entrants) 管理モジュール
 // ═══════════════════════════════════════════════════════
+// 出場名簿の専用画面。大会に出る選手、ペア、出場所属、選手DBとの連携を扱う。
 const EnT = {
  tournamentId: null,
  entrants: [],
@@ -14645,6 +14660,7 @@ const EnT = {
 // ── トーナメント管理タブ (TMgmt) ───────────────────────────────
 // 進行管理と選手DBの間。大会/種目を選び、左=エクセル風グリッド(編集)/右=表ツリー(確認)。
 // 表示は O.renderPaperBracket を再利用(旧 renderVisualBracket は撤去済み)、編集は割当表(表を編集)へ誘導。
+// 組合せ表を枠番号で編集する専用画面。出場選手の配置、枠の入れ替え、配置の確認と保存を扱う。
 const TMgmt = {
   tournamentId: null,
   event: null,

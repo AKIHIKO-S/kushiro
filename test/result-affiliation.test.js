@@ -1,3 +1,4 @@
+// 大会開催日を基準に選手の所属を更新する処理を検証する。進学、後日登録の古い試合、再出場を比較する。
 "use strict";
 const {test,after}=require("node:test");
 const assert=require("node:assert/strict");

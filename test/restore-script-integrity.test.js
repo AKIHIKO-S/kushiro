@@ -1,3 +1,4 @@
+// バックアップを復元しても原本を変更せず、メールの送信枠の扱いを安全に引き継ぐことを検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

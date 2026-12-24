@@ -1,3 +1,4 @@
+// くしろリーグ戦力案を検証する。部の移動、対象期間、名簿のID、各部の定員が対象。
 "use strict";
 const {test}=require("node:test");
 const assert=require("node:assert/strict");

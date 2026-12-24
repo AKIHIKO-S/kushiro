@@ -1,3 +1,4 @@
+// 配備直後の稼働確認を検証する。HTTPの成功に加えて、応答本文が正常であることを条件にする。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");

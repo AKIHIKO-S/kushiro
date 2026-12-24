@@ -1,3 +1,4 @@
+// 送信枠に達して待機したメールが、枠の回復後に未送信宛先へだけ配送されることを結合試験する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");

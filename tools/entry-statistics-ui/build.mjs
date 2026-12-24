@@ -1,3 +1,4 @@
+// 集計の検索・前年比の画面を配布ファイルにまとめる。public/admin/entry-statistics-ui.js はこの処理で生成する。
 import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {build} from "esbuild";

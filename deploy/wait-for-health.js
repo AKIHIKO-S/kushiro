@@ -1,3 +1,4 @@
+// 配備や再起動の後、HTTP応答とDBの稼働を確認できるまで期限付きで待つ。
 const { setTimeout: wait } = require("node:timers/promises");
 
 async function waitForHealth(port, { timeout = 60_000, interval = 1000 } = {}) {

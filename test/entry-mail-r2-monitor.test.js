@@ -1,3 +1,4 @@
+// メールの退避監視を検証する。成功の記録、停止や失敗の検知、通知の扱いを確かめる。
 "use strict";
 
 const { once } = require("node:events");

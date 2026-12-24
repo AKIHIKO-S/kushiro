@@ -1,3 +1,4 @@
+// 過去結果のID照合欄をブラウザーで検証する。本人の検索・既存IDの訂正・無名枠の登録を扱う。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

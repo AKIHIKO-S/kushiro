@@ -1,3 +1,4 @@
+// 照合後に表示済みの個人明細を再読込し、氏名と所属に加えて回戦や不戦勝の表示がそろうことを検証する。
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");

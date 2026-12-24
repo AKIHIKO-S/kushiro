@@ -20,6 +20,7 @@ from . import api
 from .grid import sheet_names
 
 
+# Excelの解析方法と対象シートを選ぶ。標準出力は呼び出し元が読むJSONに統一する。
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="bracket_parser", add_help=True)
     ap.add_argument("file", help="組合せ表 .xlsx パス")

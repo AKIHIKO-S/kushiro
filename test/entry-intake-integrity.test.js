@@ -1,3 +1,4 @@
+// 申込の締切と受付状態を検証する。公開一覧・受付台帳・送信で同じ判断になるかを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

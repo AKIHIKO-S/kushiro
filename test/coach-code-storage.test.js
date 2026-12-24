@@ -1,3 +1,4 @@
+// 監督用コードの旧形式からの移行と、DB復元後の再発行条件を検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

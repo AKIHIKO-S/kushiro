@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- 大会の結果・組合せと関連情報を閲覧する画面。観戦中の台割には live の専用画面を使う。 -->
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
@@ -3981,6 +3982,7 @@ const CO = {
  },
 };
 
+// 閲覧一覧の中の大会進行。公開の台割を読み、進行通知の接続状態に応じて再取得する。
 const L = {
  tournamentId: null,
  state: null,

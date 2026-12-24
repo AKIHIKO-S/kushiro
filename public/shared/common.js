@@ -977,6 +977,7 @@
     const base = _branchBase(raw);
     return base ? base + "支部" : "";
   }
+  // 候補一覧の所属名に登録支部の頭文字を添える。表示用の名前は名簿や選手DBへの保存に使わない。
   function playerTeamLabel(player) {
     const [initial] = String(player.branch || "").trim();
     return player.team_label || (player.team && initial ? initial + "：" + player.team : player.team || "");

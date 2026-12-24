@@ -1,3 +1,4 @@
+// オフラインに残せる画面と部品を検証する。静的な配布ファイルと取得した申込・管理データを区別する。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

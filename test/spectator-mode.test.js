@@ -1,3 +1,4 @@
+// 観戦画面と大会運営の表示切替を検証する。観戦の共有・詳細を閉じる操作も対象。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const mode = require("../app-mode");

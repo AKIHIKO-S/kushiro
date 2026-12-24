@@ -1,3 +1,4 @@
+// 公開フォームの送信制限を検証する。制限を受けた場合も入力を残し、解除後に手動で再試行できるようにする。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");

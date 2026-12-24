@@ -1,3 +1,4 @@
+// 過去結果の台帳。原本の出場枠・対戦候補と登録済み試合を突き合わせ、原本確認、ID照合、勝敗の保存を扱う。
 const Database = require("better-sqlite3");
 const crypto = require("crypto");
 const {teamKey:identityTeam,affiliationMatch,rosterEvidence}=require("./lib/historical-affiliation");
@@ -91,6 +92,7 @@ function priorResult(source, advancingSlot) {
 
 const { historicalRoundView } = require("./lib/historical-rounds");
 
+// 既存の大会DBでも原本枠と対戦候補を再現できるよう、不足している台帳用の列を起動時に補う。
 function ensureReviewSchema(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS historical_round_settings (
@@ -157,6 +159,7 @@ function ensureReviewSchema(sql) {
 
 }
 
+// 主アプリと同じDB接続を受け取れるようにし、試合と出場枠を同じ処理の中で更新できるようにする。
 function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team)=>team || "") {
   const sql = connection || new Database(dbPath);
   sql.pragma("busy_timeout = 5000");
@@ -247,6 +250,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     } catch { return null; }
   }
   const sameEntrant=(first,second)=>!!first && first===second;
+  // 組合せ表由来の確認待ちを訂正する。確定済みの台帳を別途直す操作は saveMatchReview が受け持つ。
   function saveBracketReentry(tid,event,id,data,actor) {
     return sql.transaction(()=>{
       const find=sql.prepare("SELECT * FROM matches WHERE id=? AND tournament_id=? AND event=?");
@@ -364,6 +368,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     return Object.fromEntries(sides.map((side,i)=>[side,groups[i]]));
   }
 
+  // 大会内の一括照合。原本の氏名・当時所属から本人を確認し、別IDとの競合がある種目を適用対象から外す。
   function bulkIdentity(tid,event,matchId,data,actor,recordOp) {
     return sql.transaction(()=>{
       const t=tournament.get(tid);
@@ -482,6 +487,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     }
   }
 
+  // 訂正画面に出す試合情報。原本の対戦者、現在の照合先、選べる回戦と出場枠を並べる。
   function getMatchReview(tid,event,id) {
     const m=reviewMatch.get(id,tid,event);
     const editable=canEdit(m);
@@ -505,6 +511,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
         })]))};
   }
 
+  // 登録済み対戦の選手IDだけを直す経路。確認時と保存時で対象が変わっていないことを照合する。
   function saveMatchIdentity(tid,event,id,data,actor,recordOp) {
     return sql.transaction(()=>{
       const m=reviewMatch.get(id,tid,event);
@@ -562,6 +569,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     }).immediate();
   }
 
+  // 勝敗・ゲーム数・回戦・対戦者の訂正。原本の枠と前後の対戦を確認してから同じ単位で保存する。
   function saveMatchReview(tid,event,id,data,actor,recordOp,newPlayer) {
     return sql.transaction(()=>{
       const m=reviewMatch.get(id,tid,event);
@@ -1021,6 +1029,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
       event_labels:Object.fromEntries(events.map(row=>[row.event,view.eventInfo(row.event).label])) };
   }
 
+  // 種目ごとの画面データを組み立てる。確定済み結果と、未登録・訂正待ちの対戦を分けて返す。
   function getLedger(tid, event) {
     const t = tournament.get(tid);
     if (!t) return error("大会が見つかりません");
@@ -1143,6 +1152,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     };
   }
 
+  // 取込原本の出場枠と対戦候補を保存する。勝者の確定は、後続の原本確認・結果入力で行う。
   function seedRoster(tid, event, roster, candidates = [], superSeedAfter = 3) {
     if (!Number.isInteger(superSeedAfter) || superSeedAfter<1 || superSeedAfter>5)
       return error("スーパーシード戦の直前の回戦を1〜5で指定してください");
@@ -1336,6 +1346,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     return "";
   }
 
+  // 確定した後半の結果を手掛かりに前の回戦を照合する。相手や原本の勝敗が確かめられる試合だけを候補に積む。
   function advancementPlan(ledger, anchor) {
     if (anchor.kind !== "played") return [];
     const order=rankOf(anchor.round,ledger.super_seed_after);
@@ -1469,6 +1480,7 @@ function createHistoricalReviewStore(dbPath, connection, currentTeam = (_id,team
     return [p.round,p.winner,p.loser,p.kind,p.winnerSets,p.loserSets,p.evidence];
   }
 
+  // 回戦まとめ入力。先に全行を検査し、プレビューで確認した対戦が保存時にも同じ内容か照合する。
   function addMatchBatch(tid,event,data,actor) {
     if (!Array.isArray(data.batch) || data.batch.length<1 || data.batch.length>128) return error("一度に1〜128試合を指定してください");
     if (data.preview!==true && data.source_confirmed!==true) return error("保存する対戦を原本で確認してください");

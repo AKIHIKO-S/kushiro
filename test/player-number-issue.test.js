@@ -1,3 +1,4 @@
+// 未付与の選手への6桁IDの発行を検証する。既に使われた番号の再利用を防ぐ条件が対象。
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");

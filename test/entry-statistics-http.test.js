@@ -1,3 +1,4 @@
+// 申込統計・Excelの権限と修正の往復をHTTP経由で検証する。
 process.env.DB_PATH=':memory:';process.env.KTTA_APP_MODE='entry';process.env.ADMIN_KEY='statistics-http-fixture';
 const{test}=require('node:test');const assert=require('node:assert/strict');const{once}=require('node:events');const XLSX=require('xlsx-js-style');const db=require('../db');const{app}=require('../server');
 test('申込集計モードの統計・Excel修正は管理者専用で、同じ原票を往復する',async t=>{

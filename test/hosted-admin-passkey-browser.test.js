@@ -1,3 +1,4 @@
+// パスキーの登録から上級操作での本人確認までを、ブラウザーで検証する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

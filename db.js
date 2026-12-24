@@ -1,6 +1,8 @@
 // ═══════════════════════════════════════════════════════
 // 卓球大会DB - SQLite layer (標準形式 match records)
 // ═══════════════════════════════════════════════════════
+// データの保存と集計を担当する。テーブル定義と版の移行に続き、選手・組合せ・試合進行・申込・過去結果・復元を扱う。
+// HTTPの入口と権限判定は server.js、画面の操作は public/ に置き、このファイルでは保存内容の整合性を守る。
 const Database = require("better-sqlite3");
 const path = require("path");
 const crypto = require("crypto");
@@ -1716,6 +1718,7 @@ function _appearanceMap() {
   return m;
 }
 
+// 管理用の選手一覧。氏名・ふりがな・番号・所属で検索できるようにし、出場回数は戦績から集計する。
 function getPlayers({ search, gender, category, team, sort, showTournamentTeam } = {}) {
   let rows = stmts.getPlayers.all();
   // 出場回数は試合データ由来の自動集計に一本化(手動列は表示・ソートに使わない・2026-07-18)。
@@ -5353,6 +5356,7 @@ function ensureDraftSheet(tournamentId, event, opts) {
 // 下書きへ編集操作を適用する(単一トランザクション・全席スナップショットundo・楽観ロック)。
 // ops: [{op:'place', pos, entrant_id} | {op:'clear', pos} | {op:'swap', a, b} | {op:'set_entry_round', pos, entry_round} | {op:'set_size', size}]
 // base_hash には編集開始時の sheet_hash を渡す(不一致=他端末が先に編集→409相当のconflict)。
+// 組合せ表の枠移動や差し替えを保存する。編集前の表を識別する値と照合し、他の端末が先に保存した変更を保護する。
 function applySheetOps(tournamentId, event, baseHash, ops, opts) {
   opts = opts || {};
   const draft = ensureDraftSheet(tournamentId, event);
@@ -8655,6 +8659,7 @@ function assignReferee(matchId, refereeId) {
 }
 
 // 呼べる試合一覧
+// 今呼べる候補の算出。前の対戦の進出、同時出場する種目、待機中の審判などの条件に従う。
 function getCallableMatches(tournamentId) {
   return opStmts.getPendingMatches.all(tournamentId).map(m => ({
     ...m, sets: JSON.parse(m.sets_json || "[]")
@@ -10856,6 +10861,7 @@ function _maskEmail(s) {
   return m ? m[1] + "***" + m[2] : "";
 }
 
+// 本部の手入力フォーム用データ。受付済みの申込を直す画面と同じ入力部品で扱える形にする。
 function getManualSubmissionView(tournamentId) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
@@ -11237,6 +11243,7 @@ function _entryEditRevision(submissionId) {
 }
 
 // 修正と操作番号を同時に確定。照会と再送では、締切や画面の版を検証し直す前に保存済みか調べる。
+// 後日修正の保存。対象の申込・変更できる項目・出場枠を確かめ、変更記録と通知の予約につなぐ。
 function editSubmission(submissionId, patch = {}, opts = {}) {
   const actor = opts.actor === "admin" ? "admin" : "applicant";
   const requestId = opts.requestId;
@@ -12306,6 +12313,7 @@ function entryExportChecks(t, rows, subs) {
   };
 }
 
+// 出場名簿・金額の書き出しに共通で使う受付データを集める。
 function getEntryExport(tournamentId) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
@@ -12526,6 +12534,7 @@ function getEntryStatisticsSource(tournamentId, { includeDetails = true, resolve
 }
 
 // 全行の版と対象大会を照合してから同じトランザクションで適用する。古いExcelによる上書きを防ぐ。
+// 申込統計の修正を保存する入口。元の申込行と照合してから変更し、画面とExcelで確認できる履歴を残す。
 function applyEntryStatisticsCorrections(tournamentId, changes, opts) {
   opts=opts||{};
   if(!Array.isArray(changes)||!changes.length||changes.length>2000)return {error:"修正対象を1〜2000件で指定してください",status:400};
@@ -13333,6 +13342,7 @@ function isNameEnteredInEvent(tournamentId, event, name, excludeSubmissionId) {
   return false;
 }
 
+// 公開フォームからの新規申込。出場者・定員・料金と受付状態を確かめ、申込原本と出場枠を保存する。
 function createTeamEntry(tournamentId, formData, opId, opts) {
   opts = opts || {};
   const t = stmts.getTournament.get(tournamentId);
@@ -14020,6 +14030,7 @@ function historicalTeamMatcher(tid,event,team) {
     AND event<>? AND disposition<>'absent' AND (player_id IS NOT NULL OR partner_player_id IS NOT NULL)`).all(tid,event));
   return p=>historicalAffiliation.affiliationMatch(p,team,t.date.slice(0,10),rows.all(p.id),event,t.name,others.get(p.id));
 }
+// 過去の出場枠の候補。元の氏名で探し、当時所属で候補を並べ、選ぶときに使う登録上の所属も返す。
 function historicalIdentityCandidates(slot, {
   pool = _loadPlayerMatchPool(),
   merged = sqlite.prepare("SELECT id,name,merged_into FROM players WHERE merged_into IS NOT NULL").all(),
@@ -14217,6 +14228,7 @@ function historicalPlayerRegistration() {
 function correctHistoricalSlotNumbers(tid,event,data) {
   return require("./lib/historical-slot-numbers").correctHistoricalSlotNumbers(sqlite,historicalReviewStore(),tid,event,data);
 }
+// 過去試合の訂正を台帳に渡す。選手の新規登録が必要な場合も、対戦の保存と同じ単位で扱う。
 function saveHistoricalMatchReview(tid,event,id,data,actor) {
   return historicalReviewStore().saveMatchReview(tid,event,id,data,actor,recordOp,historicalPlayerRegistration());
 }
@@ -18227,6 +18239,7 @@ function getTournamentByRefereeToken(token) {
   ).get(token) || null;
 }
 // 審判画面に返す最小情報 (現在台に入っている試合のみ・連絡先などPIIは含めない)
+// 審判画面で今扱える対戦を返す。大会全体の一覧か、指定した台に絞った表示に使う。
 function getRefereeView(tournamentId, courtNo) {
   const t = getTournament(tournamentId);
   if (!t) return null;

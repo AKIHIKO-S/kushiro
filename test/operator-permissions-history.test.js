@@ -1,3 +1,4 @@
+// 管理者・オーナーの操作範囲と記録履歴を検証し、記録者が認証済みの本人に対応するかを確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

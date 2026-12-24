@@ -1,3 +1,4 @@
+// 受付台帳からExcelに出した名簿・金額・保留情報を、元の申込と照合する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const XLSX = require("xlsx-js-style");

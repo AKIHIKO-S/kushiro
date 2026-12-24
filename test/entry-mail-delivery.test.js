@@ -1,3 +1,4 @@
+// 申込の保存とメールの配送を個別に確認する。失敗した宛先への再送と配送状況の反映も対象。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");

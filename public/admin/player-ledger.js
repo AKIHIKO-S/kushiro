@@ -135,6 +135,7 @@
 
   const ja = new Intl.Collator("ja");
   const reading = p => norm(p.furigana || p.name);
+  // 対戦回数の多い相手と、その相手への勝敗を個人スタッツから取り出す。
   function topOpponents(rows, players) {
     const byId = new Map();
     for (const g of rows) {
@@ -308,6 +309,7 @@
     }
     // 閉じたグループは見出しだけを作る。検索・並び替えを変えるまで展開数を保つ。
     const expanded = new Map();
+    // 選手一覧を作る。検索語と性別・支部などの絞り込みを反映し、対象の選手を個人明細で開く。
     function renderRoster() {
       const list = filtered();
       hits.textContent = list.length + " 名";
@@ -618,6 +620,7 @@
       }
       return h("div", {}, note, groups.map((rows, i) => ledgerBlock(rows, all.get(rows[0].tid), i === 0 || !!limited)));
     }
+    // 過去結果や選手情報を更新した後、開いている個人明細の戦績・所属表示を読み直す。
     function refreshRecords() {
       const box = detailEl.querySelector(".pl-records");
       if (box) box.replaceChildren(recordsNode());
@@ -671,6 +674,7 @@
         h("p", { className: "stats-note" }, "不戦・要確認・ID未照合の相手は除外。ダブルスは相手ごとに1回。",
           top.length === 5 ? "同数は直近の対戦を優先します。" : ""));
     }
+    // 個人の年度別・種目別・対戦相手別の成績を、選択中の条件で組み立てる。
     function overview(rec) {
       const g = periodGames();
       const byYear = groupBy(games().filter(x => x.year), x => x.year);

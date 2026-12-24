@@ -1,3 +1,4 @@
+// 出場枠の番号訂正を検証する。選手IDと勝敗が枠移動で別人に移らないことを確かめる。
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");

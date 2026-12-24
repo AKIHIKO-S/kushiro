@@ -1,3 +1,4 @@
+// 退避用タイマーと直近の退避結果を確認し、停止や失敗を運営の通知に渡す。
 "use strict";
 
 const { execFileSync } = require("node:child_process");

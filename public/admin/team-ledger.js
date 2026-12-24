@@ -32,6 +32,7 @@ window.KTTATeamLedger = function(root) {
     if (!data || data.error) throw new Error(data?.error||"再度ログインしてください");
     return data;
   }
+  // チーム名の検索と選択。選んだチームに合わせて明細位置と表示条件を更新する。
   function find() {
     const input=h("input",{type:"search","aria-label":"所属検索",placeholder:"チーム名・学校名で検索",value:filter});
     const list=h("div",{className:"tl-list"}),count=h("span",{"aria-live":"polite"});
@@ -61,6 +62,7 @@ window.KTTATeamLedger = function(root) {
       find();
     } catch { if(id===seq) root.replaceChildren(hint("読み込めませんでした。"),button("再試行",refresh)); }
   }
+  // 当時の出場所属と選手の所属歴を使う集計の表示を切り替える。
   function switchMode(m) {
     mode=m;selected=[];load();
   }

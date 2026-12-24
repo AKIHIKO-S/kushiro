@@ -1,3 +1,4 @@
+// 対戦票の自動印刷に使う起動ファイルの内容と、ダウンロードできる画面を検証する。
 "use strict";
 
 const { test }=require("node:test");

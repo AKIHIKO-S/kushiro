@@ -1,3 +1,4 @@
+# 送信記録の遠隔退避を実行する単発サービス。定期起動は同名のタイマーで設定する。
 [Unit]
 Description=KTTA R2 entry mail acceptance backup
 Wants=network-online.target

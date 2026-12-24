@@ -1,3 +1,4 @@
+# 観戦の試演環境を起動する。本番の大会DB・運営データとは別の保存先を使う。
 [Unit]
 Description=KTTA spectator presentation trial
 After=network.target

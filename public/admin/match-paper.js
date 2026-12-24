@@ -1,3 +1,4 @@
+// 台管理と対戦票の操作。原本照合の表示、票の印刷、QRからの結果入力を進行画面につなぐ。
 // 対戦票を持っていても、権限とサーバー上の現行の進出枠を照合してから結果を受け取る。
 (() => {
   "use strict";
@@ -67,6 +68,7 @@
     if (extra) grid.append(...extra);
     return grid;
   }
+  // 選手がQRを読んだときの報告画面。報告に必要な台・左右の枠・ゲーム数を使う。
   async function guest(gate,code) {
     const test=code==="test";
     const preparing=test && new URLSearchParams(location.search).get("printDesk")==="1";
@@ -231,6 +233,7 @@
     printer.paused=true;
     syncSwitch();
   }
+  // 自動印刷の端末で印刷待ちの対戦票を確認し、処理状況を本部側へ返す。
   async function poll(device,start=false) {
     const job=printer;
     if (!job || job.device!==device || job.busy) return;
@@ -418,6 +421,7 @@
       resultForm({...p,tid,tournament:O.state.tournament.name,event:m.event,referees:[m.referee_name,m.referee_partner_name].filter(Boolean)},false,m);
     } catch (e) {warn(e);O.reload(true);}
   }
+  // 運営が対戦票の選手とゲーム数を照合し、登録または訂正の内容を確定する欄を組み立てる。
   function resultForm(p,correct=false,source=null) {
     let required=p.required||3,decision=null,saving=false;
     const body=box("stack"),footer=box("buttons");
@@ -606,6 +610,7 @@
     const modal=openModal("ゲーム制の設定",box("stack",note("原本を固定した試合に適用します。回戦、種目、大会全体の順で設定を優先します。"),
       event,round,current,rule,note("発行済みの対戦票・承認待ち・確定済みの試合は変更されません。"),list),save,{trapFocus:true});
   }
+  // 呼び出した対戦の票を表示・再発行する操作を、試合の現在の状態に合わせて作る。
   function outputActions(tid,m,load) {
     const body={id:m.id,serial:m.serial,token:m.token};
     const check=btn("用紙を確認",async()=>{

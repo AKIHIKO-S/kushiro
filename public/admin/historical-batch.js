@@ -1,7 +1,9 @@
+// 過去結果のまとめ入力。未登録の対戦を探し、回戦内で勝者・ゲーム数を選んで確認する。
 (function (root) {
   "use strict";
   const fallbackOrder = ["予備戦","1回戦","2回戦","3回戦","スーパーシード戦","4回戦","5回戦","6回戦","準々決勝","準決勝","決勝"];
 
+  // よく使うゲーム数をボタンで選べるようにする。それ以外の数字は追加の入力欄で扱う。
   function gameCount(id,caption,{onSelect,disabled=false,max=9}={}) {
     const element=document.createElement("div"), label=document.createElement("div");
     const options=document.createElement("div"), more=document.createElement("details"), summary=document.createElement("summary");
@@ -57,6 +59,7 @@
     }};
   }
 
+  // 原本画像の赤線から勝者の候補を作る。色の判定は入力候補に限り、確定した結果として保存しない。
   function readRedHints(image, calibration, pairs) {
     const {width,height,data}=image;
     const {first,last,start,end}=calibration;
@@ -92,6 +95,7 @@
   }
 
   // 一覧の応答には氏名や選手番号を含めず、選んだ種目の台帳だけ開く。
+  // 大会や種目をまたいで、未登録の対戦とID未照合の出場枠を探せる一覧を開く。
   async function showQueue($,request) {
     const node=(tag,text)=>{
       const el=document.createElement(tag);
@@ -412,6 +416,7 @@
     loadPeople();
     window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
   }
+  // 選んだ回戦の入力状態を持つ。確認画面には保存できると判定した行と保留理由を表示する。
   function create({$,key,review,onSaved,correctOpponent,openIdentity,openSaved,openBracketReview,beforeNavigation}) {
     const storageKey="ktta.historical.batch:"+key;
     const draft=new Map(), errors=new Map(), imageHints=new Map();

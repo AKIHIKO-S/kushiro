@@ -1,3 +1,4 @@
+// 大会DBのバックアップを保護する処理の検証。指定したファイルと、書き出しが終わってから公開する条件を確認する。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

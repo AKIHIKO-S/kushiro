@@ -1,3 +1,4 @@
+// 受付CSVの検証。Excelで扱う氏名や所属を数式にせず、金額と件数は集計できる数値として出す。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

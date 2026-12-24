@@ -1,3 +1,4 @@
+// 画面に適用するブラウザーの実行制限を検証する。別名URLで開いた場合も実配信の内容と照合する。
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");

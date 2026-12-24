@@ -1,3 +1,4 @@
+// 個人のゲーム数・勝敗の集計を検証する。相方、スコア未記載、不戦勝を目的の違う指標に混ぜない。
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");

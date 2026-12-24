@@ -1,3 +1,4 @@
+// 会場や学校で回線を共有して申込むときの制限を検証する。確認・照合と本送信の枠を個別に確かめる。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

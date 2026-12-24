@@ -1,3 +1,4 @@
+/* 本部の対戦票、印刷端末の設定、QRを開いた結果入力の表示。 */
 .mp-ledger,.mp-stack,.mp-buttons {font-size:15px;line-height:1.5;color:#152b4c;font-variant-numeric:tabular-nums}
 .mp-ledger {border-top:3px solid currentColor}
 .mp-buttons,.mp-events,.mp-tools {display:flex;align-items:center;flex-wrap:wrap;gap:8px}

@@ -1,3 +1,4 @@
+// 公開フォームと受付画面をブラウザーで検証する。候補選択、重複確認、通信断からの再試行を扱う。
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");

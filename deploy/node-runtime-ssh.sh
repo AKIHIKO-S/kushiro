@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Node.jsの保守コマンドを、事前に照合した本番ホストだけで実行する。
 set -euo pipefail
 umask 077
 

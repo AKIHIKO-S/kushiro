@@ -1,3 +1,4 @@
+// 退避の監視テスト用。実宛先へ配信せず、通知を送る処理とその結果を観測する。
 "use strict";
 
 const assert = require("node:assert/strict");

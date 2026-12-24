@@ -1,3 +1,4 @@
+/* 申込統計の検索・比較表に、KTTAの既存色と文字サイズを適用する。 */
 @import "tailwindcss" source(none);
 @import "@heroui/styles";
 @source "./ui.jsx";

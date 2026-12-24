@@ -1,3 +1,4 @@
+// 送信後に応答が消えたとき、本人だけが同じ申込番号と保存内容を確認できるかを検証する。
 const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");

@@ -1,3 +1,4 @@
+# 退避処理が止まっていても検知できるよう、監視を退避用タイマーから独立して起動する。
 [Unit]
 Description=Check the KTTA R2 entry mail acceptance backup independently
 
