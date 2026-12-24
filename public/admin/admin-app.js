@@ -6425,7 +6425,7 @@ Object.assign(A, {
  const medalCount = p.total_achievements || (p.achievements ? p.achievements.length : 0) || 0;
  if (golds > 0) stats.push(h("span", { className: "pdb-stat medal" }, "優勝" + golds));
  else if (medalCount > 0) stats.push(h("span", { className: "pdb-stat medal" }, "入賞" + medalCount));
- const _bAccent = TT.branchColor(p.branch || p.team);   // 支部色は上端帯に(左縁アクセント線=AI-tell最頻禁止則を回避・大会カードと統一)
+ const _bAccent = TT.branchColor(p.branch);   // 支部色は上端帯に(左縁アクセント線=AI-tell最頻禁止則を回避・大会カードと統一)
  const idLabel = h("span", { className: "pdb-cat", style: { fontWeight: 800, fontVariantNumeric: "tabular-nums" } }, "選手ID " + (p.player_no || "未付与"));
  const editButton = h("button", { type: "button", onClick: () => A.editPlayer(p), title: "編集" }, "編集");
  return h("div", { className: "pdb-card " + gClass,
@@ -6433,15 +6433,15 @@ Object.assign(A, {
  onClick: () => A.editPlayer(p) },
  h("div", { className: "pdb-avatar" }, A._initials(p.name)),
  h("div", { className: "pdb-info" },
- h("div", { className: "pdb-name" }, p.name || "(無名)"),
+ h("div", { className: "pdb-name", style: { color: TT.officialBranch(p.branch)
+   ? "color-mix(in srgb, " + _bAccent.fg + " 65%, #0e1e37)" : "" } }, p.name || "(無名)"),
  p.furigana ? h("div", { className: "pdb-furi" }, p.furigana) : null,
  h("div", { className: "pdb-meta" },
  idLabel,
  h("span", { className: "pdb-cat" }, TT.catLabel(p.category)),
  (p.gender === "female" || p.gender === "male")
    ? h("span", { className: "pdb-sex" }, p.gender === "female" ? "女" : "男") : null,
- p.branch ? (function(){ const _bc = TT.branchColor(p.branch);
-   return h("span", { className: "pdb-branch", style: { background: _bc.bg, color: _bc.fg } }, TT.normalizeBranch(p.branch)); })() : null,
+ p.branch ? h("span", { className: "pdb-branch", style: { background: _bAccent.bg, color: _bAccent.fg } }, TT.normalizeBranch(p.branch)) : null,
  p.team || "未登録",
  (A.state.pushPlayers && A.state.pushPlayers.has(p.id)) ? h("span", { className: "pdb-push",
    title: "この選手はマイ番号(プッシュ通知)を登録済み。呼出時に通知が届きます。" }, "通知ON") : null,

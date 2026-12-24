@@ -160,6 +160,13 @@
   }
   const branchOf = p => TT.officialBranch(p.branch || p.team) || "支部なし";
   const displayedTeam = p => p.display_team || p.team;
+  // 支部色は登録済みの支部に限る。大会当時の所属名から支部を推測すると、同じ選手でも色が変わる。
+  function withBranchColor(element, raw) {
+    const branch = TT.officialBranch(raw);
+    if (branch) element.style.setProperty("--player-branch", TT.branchColor(branch).fg);
+    else element.style.removeProperty("--player-branch");
+    return element;
+  }
   const genderOf = p => p.gender === "male" ? "男子" : p.gender === "female" ? "女子" : "未設定";
   const byBranch = (a, b) => (a === "支部なし") - (b === "支部なし") || ja.compare(a, b);
   // 一覧をふりがな順にしてから渡す。出場数・レートが同じときもその順序を保つ。
@@ -305,13 +312,14 @@
       return list;
     }
     function personRow(p) {
-        const same = dup.get(nameKey(p.name)) || 0;
-        return h("button", { type: "button", className: "person", "data-person": p.id, "aria-current": p.id === st.sel ? "true" : null },
-          h("span", { className: "person-name" }, p.name, same > 1 ? h("small", {}, " 同姓同名 " + same + "名") : null),
-          h("span", { className: "person-team" }, [displayedTeam(p), p.branch].filter(Boolean).join("・") || "所属未登録"),
-          h("span", { className: "person-meta" }, "ID " + playerNumber(p), st.summaryError ? null : jttaMark(isOk(p.id))),
-          h("span", { className: "attends" }, st.view === "rating" ? "レート " + (p.rating ?? "未算出") : (p.appearances || 0) + "大会"),
-          h("span", { className: "pointer", "aria-hidden": "true" }));
+      const same = dup.get(nameKey(p.name)) || 0;
+      return withBranchColor(h("button", { type: "button", className: "person", "data-person": p.id, "aria-current": p.id === st.sel ? "true" : null },
+        h("span", { className: "person-name" }, p.name, same > 1 ? h("small", {}, " 同姓同名 " + same + "名") : null),
+        h("span", { className: "person-team" }, displayedTeam(p) || "所属未登録",
+          p.branch ? h("span", { className: "person-branch" }, TT.normalizeBranch(p.branch)) : null),
+        h("span", { className: "person-meta" }, "ID " + playerNumber(p), st.summaryError ? null : jttaMark(isOk(p.id))),
+        h("span", { className: "attends" }, st.view === "rating" ? "レート " + (p.rating ?? "未算出") : (p.appearances || 0) + "大会"),
+        h("span", { className: "pointer", "aria-hidden": "true" })), p.branch);
     }
     // 閉じたグループは見出しだけを作る。検索・並び替えを変えるまで展開数を保つ。
     const expanded = new Map();
@@ -337,8 +345,10 @@
         }
         if (initial) { fill(initial); remaining = Math.max(0, remaining - Math.min(initial, people.length)); }
         if (!label || (st.view === "accordion" && st.q.trim() && groups.length === 1)) return body;
+        const heading = h("span", {}, label);
+        if (st.view === "branch") withBranchColor(heading, label);
         const group = h("details", { className: "pl-group", open: initial ? "" : null },
-          h("summary", {}, h("span", {}, label), h("small", {}, people.length + "名")), body);
+          h("summary", {}, heading, h("small", {}, people.length + "名")), body);
         group.addEventListener("toggle", () => {
           if (!group.isConnected) return;
           if (!group.open) { expanded.set(label, 0); body.replaceChildren(); }
@@ -526,11 +536,12 @@
     function hero(rec) {
       const p = rec.full, t = totals(periodGames());
       const name = st.tab === "edit" ? p.name : periodName();
+      withBranchColor(pinned, p.branch);
       pinned.replaceChildren(h("strong", { "aria-hidden": "true" }, name || ""),
         h("span", { "aria-hidden": "true" }, t.wins + "勝 " + t.losses + "敗"));
       const site = TT.associationLink();
       if (site) pinned.append(site);
-      return h("section", { className: "identity" },
+      return withBranchColor(h("section", { className: "identity" },
         h("div", { className: "profile" },
           h("div", { className: "meta-line" },
             h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"), TT.associationLink(),
@@ -538,7 +549,7 @@
           h("div", { className: "name" }, h("h1", { tabindex: "-1" }, name || ""), h("span", {}, nameCaption(p, name))),
           h("div", { className: "team" }, h("strong", {}, displayedTeam(p) || "所属未登録"),
             p.display_team ? h("span", {}, slash(p.latest_tournament_team_date) + " 大会時") : null,
-            p.branch ? h("span", {}, p.branch) : null,
+            p.branch ? h("span", { className: "person-branch" }, TT.normalizeBranch(p.branch)) : null,
             p.category ? h("span", {}, ({ general: "一般", elementary: "小学生", junior: "中学生", high: "高校生", student: "学生" })[p.category] || p.category) : null,
             h("span", {}, t.appearances + "大会出場"))),
         h("div", { className: "season" },
@@ -547,7 +558,7 @@
           h("div", { className: "rate" },
             h("div", {}, "勝率 ", h("b", {}, t.games ? t.rate + "%" : "—"), h("small", {}, "(" + t.games + "試合中)")),
             h("div", { className: "track", "aria-hidden": "true" }, h("i", { style: { width: (t.games ? t.rate : 0) + "%" } })),
-            h("small", {}, "不戦 " + t.walkovers + "件・要確認 " + t.unresolved + "件を除く"))));
+            h("small", {}, "不戦 " + t.walkovers + "件・要確認 " + t.unresolved + "件を除く")))), p.branch);
     }
     function menu() {
       const tab = (key, label, ic) => h("button", { type: "button", "data-tab": key, "aria-current": st.tab === key ? "true" : null }, icon(ic), label);
@@ -669,7 +680,8 @@
           h("td", { className: "stats-rank" }, h("b", {}, t.rank)),
           h("th", { scope: "row" }, h("button", { type: "button", "aria-haspopup": "dialog",
             onClick: () => openSheet(() => showMeetings(t)) },
-            h("span", {}, opponentName(t)), p.team || sameName ? h("small", {}, p.team,
+            withBranchColor(h("span", {}, opponentName(t)), p.branch), p.team || p.branch || sameName ? h("small", {}, p.team,
+              p.branch ? h("span", {}, TT.normalizeBranch(p.branch)) : null,
               sameName ? h("span", { className: "stats-player-no" }, "ID ", p.player_no) : null) : null,
             h("span", { className: "ledger-sr" }, "との対戦履歴"))),
           h("td", { className: "stats-count" }, h("b", {}, t.games), "回"),
