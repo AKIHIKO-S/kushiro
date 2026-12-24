@@ -146,3 +146,42 @@ test("申込集計モードでも管理者は参照のみ、オーナーだけ�
   assert.equal(result.ok, true);
   assert.equal(db.getPlayer(a.id).identity_history[0].operator, "ops-owner");
 });
+
+test("改姓日を境に戦績・対戦相手・帳票の氏名を切り替え、統合の取消も反映する", () => {
+  const old = player("旧姓 試験者"), current = player("新姓 試験者"), rival = player("対戦 検証者");
+  for (const date of ["2026-03-31", "2026-04-01"]) {
+    const t = db.createTournament({ name: "合成大会", date });
+    db.createMatch({ tournament_id: t.id, event: "男子シングルス", round: "決勝",
+      winner_id: current.id, winner_name: current.name, loser_id: rival.id, loser_name: rival.name,
+      winner_sets: 3, loser_sets: 1 });
+  }
+  const { identity_change, preview } = prepare(old, current);
+  const r = db.mergePlayers(old.id, current.id, { identity_change, preview_signature: preview.preview_signature, same_person_confirmed: true });
+  assert.equal(r.ok, true);
+  const matches = db.getPlayerMatchesForEdit(old.id);
+  assert.deepEqual(matches.map(m => m.winner_display_name), [current.name, old.name]);
+  assert.deepEqual(matches.map(m => m.winner_name), [current.name, current.name]);
+  const { describePlayerMatch } = require("../public/shared/player-match-records");
+  assert.deepEqual(db.getPlayerMatchesForEdit(rival.id).map(m => describePlayerMatch(rival.id, m).opponent), [current.name, old.name]);
+  const { makeReport } = require("../lib/player-match-report");
+  const report = makeReport(r.survivor, [], matches, new Set(["name", "summary", "matches"]), old.name);
+  assert.equal(report.info[0], "氏名　" + old.name);
+  assert.equal(report.rows.length, 1);
+  assert.equal(db.unmergePlayers(r.merge_id).ok, true);
+  assert.ok(db.getPlayerMatchesForEdit(current.id).every(m => !m.winner_former_name));
+});
+
+test("改姓日不明のダブルスは原本に残る相方の旧姓だけを使う", () => {
+  const { recordNames } = require("../lib/player-record-names");
+  const { describePlayerMatch } = require("../public/shared/player-match-records");
+  const change = { kind: "surname_change", old_name: "旧姓 試験子", new_name: "新姓 試験子", changed_on: "" };
+  const sql = { prepare: () => ({ all: () => [{ survivor_id: "b", survivor_before_json: JSON.stringify({ identity_change: change }) }] }) };
+  const { match } = recordNames(sql, id => id);
+  const raw = { winner_id: "a", winner_name: "合成 一郎・旧姓　試験子", winner_partner_id: "b",
+    winner_partner_name: "旧姓　試験子", winner_display_partner_name: change.new_name, loser_id: "c", loser_name: "合成 二郎" };
+  const m = match(raw);
+  assert.equal(describePlayerMatch("a", m).partner, change.old_name);
+  assert.equal(describePlayerMatch("b", m).formerName, change.old_name);
+  assert.equal(describePlayerMatch("c", m).opponent, "合成 一郎・旧姓 試験子");
+  assert.equal(match({ ...raw, winner_partner_name: change.new_name }).winner_partner_former_name, undefined);
+});

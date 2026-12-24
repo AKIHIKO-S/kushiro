@@ -3018,10 +3018,12 @@ app.get("/api/players/:id/match-records", requireAdmin, (req, res) => {
       winner_name: m.winner_display_name ?? m.winner_name, winner_team: m.winner_display_team ?? m.winner_team,
       winner_main_name: m.winner_display_main_name ?? m.winner_main_name,
       winner_partner_name: m.winner_display_partner_name ?? m.winner_partner_name,
+      winner_former_name: m.winner_former_name, winner_partner_former_name: m.winner_partner_former_name,
       loser_id: m.loser_id, loser_partner_id: m.loser_partner_id, loser_sets: m.loser_sets,
       loser_name: m.loser_display_name ?? m.loser_name, loser_team: m.loser_display_team ?? m.loser_team,
       loser_main_name: m.loser_display_main_name ?? m.loser_main_name,
       loser_partner_name: m.loser_display_partner_name ?? m.loser_partner_name,
+      loser_former_name: m.loser_former_name, loser_partner_former_name: m.loser_partner_former_name,
     }));
     const {tournament_affiliations, ...teamDisplay}=db.getTournamentAffiliations(id,team);
     return res.json({ player: { id, player_no, name, furigana, team, branch, gender, category, ...teamDisplay },

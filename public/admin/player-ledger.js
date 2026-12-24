@@ -56,7 +56,7 @@
   function toGame(pid, m, i) {
     const d = root.describePlayerMatch(pid, m);
     const unresolved = !d.won && m.loser_id !== pid && m.loser_partner_id !== pid || !d.walkover && !m.winner_id;
-    const date = m.tournament_date || "";
+    const date = m.tournament_date || m.played_at || "";
     // ダブルスの連名は分割しない。相手側の照合済みIDを各1回だけ使う。
     const winners = [m.winner_id, m.winner_partner_id], losers = [m.loser_id, m.loser_partner_id];
     const [own, opponents] = d.won ? [winners, losers] : [losers, winners];
@@ -64,6 +64,7 @@
       id: String(m.id || m.match_id || (m.tournament_id + ":" + i)),
       tid: String(m.tournament_id || ""), manual: !!m.is_manual, date, year: fiscalYear(date),
       name: m.tournament_label || "大会名不明", event: m.event || "種目不明", round: m.round || "",
+      formerName: d.formerName, opponentFormerNames: d.opponentFormerNames,
       order: i, opponent: d.opponent, club: d.opponentTeam, pair: d.partner || "",
       paired: !!(d.partner || m.winner_partner_id || m.loser_partner_id || m.winner_partner_name || m.loser_partner_name),
       opponentIds: m.status === "completed" && !unresolved && !d.walkover && !opponents.includes(pid)
@@ -236,11 +237,16 @@
     const games = () => (cur() ? cur().games : []);
     const years = () => [...new Set(games().map(g => g.year).filter(Boolean))].sort((a, b) => b - a);
     const periodGames = () => games().filter(g => !st.year || String(g.year) === st.year);
+    const periodName = () => root.recordNameForPeriod(cur().full.name, periodGames().map(g => g.formerName));
+    const nameCaption = (p, name) => {
+      if (name === p.name) return p.furigana || "";
+      return name.split("／").includes(p.name) ? "" : "現在の氏名　" + p.name;
+    };
     const periodLabel = () => (st.year ? st.year + "年度" : "通算");
     function matching() {
       const q = norm(st.mq);
       return periodGames().filter(g => (!st.event || st.event === g.event) && (!st.outcome || st.outcome === g.result) &&
-        (!q || [g.name, g.event, g.round, g.opponent, g.club, g.pair].some(x => norm(x).includes(q))));
+        (!q || [g.name, g.event, g.round, g.opponent, g.club, g.pair, g.formerName].some(x => norm(x).includes(q))));
     }
 
     function modal(title, body, cls) {
@@ -519,7 +525,8 @@
     // ── 詳細 ──
     function hero(rec) {
       const p = rec.full, t = totals(periodGames());
-      pinned.replaceChildren(h("strong", { "aria-hidden": "true" }, p.name || ""),
+      const name = st.tab === "edit" ? p.name : periodName();
+      pinned.replaceChildren(h("strong", { "aria-hidden": "true" }, name || ""),
         h("span", { "aria-hidden": "true" }, t.wins + "勝 " + t.losses + "敗"));
       const site = TT.associationLink();
       if (site) pinned.append(site);
@@ -528,7 +535,7 @@
           h("div", { className: "meta-line" },
             h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"), TT.associationLink(),
             h("span", {}, "選手ID ", h("b", {}, playerNumber(p))), jttaMark(!!(rec.jtta && rec.jtta.verified))),
-          h("div", { className: "name" }, h("h1", { tabindex: "-1" }, p.name || ""), h("span", {}, p.furigana || "")),
+          h("div", { className: "name" }, h("h1", { tabindex: "-1" }, name || ""), h("span", {}, nameCaption(p, name))),
           h("div", { className: "team" }, h("strong", {}, displayedTeam(p) || "所属未登録"),
             p.display_team ? h("span", {}, slash(p.latest_tournament_team_date) + " 大会時") : null,
             p.branch ? h("span", {}, p.branch) : null,
@@ -588,11 +595,11 @@
     function ledgerBlock(rows, all, open) {
       const g0 = rows[0];
       const finish = bestFinish(all);
-      const player = (cur().full.name) || "";
+      const player = g => g.formerName || cur().full.name || "";
       const row = (g) => h("button", { type: "button", className: "match", "data-match": g.id, "data-result": g.result },
         h("span", { className: "ledger-outcome" }, RESULT[g.result]),
         h("span", { className: g.score ? "ledger-score" : "ledger-missing" }, scoreText(g)),
-        h("span", { className: "ledger-home" }, joinNames(splitPair(g.pair ? player + "・" + g.pair : player))),
+        h("span", { className: "ledger-home" }, joinNames(splitPair(g.pair ? player(g) + "・" + g.pair : player(g)))),
         h("span", { className: "ledger-vs" }, "vs"),
         h("strong", { className: "ledger-away" }, joinNames(splitPair(g.opponent))),
         h("span", { className: "ledger-club", title: g.club }, g.club),
@@ -637,17 +644,21 @@
     function record(t) {
       return h("span", { className: "stats-record" }, h("span", { className: "stats-win" }, h("b", {}, t.wins), "勝"), h("span", { className: "stats-loss" }, h("b", {}, t.losses), "敗"));
     }
+    function opponentName(t) {
+      return root.recordNameForPeriod(t.player.name, t.meetings.map(g => g.opponentFormerNames[t.player.id]));
+    }
     function showMeetings(t) {
+      const opponent = opponentName(t);
       const games = t.meetings.slice().sort((a, b) => b.date.localeCompare(a.date) || a.order - b.order);
       modal("対戦履歴", h("div", { className: "game stats-meetings" },
-        h("h3", {}, cur().full.name, " 対 ", t.player.name),
+        h("h3", {}, periodName(), " 対 ", opponent),
         h("p", {}, periodLabel(), "　", t.games + "回　", record(t), "　勝率 " + t.rate + "%"),
         h("dl", {}, games.map(g => h("div", {},
           h("dt", {}, [slash(g.date), g.name].filter(Boolean).join("　")),
           h("dd", {}, h("strong", { className: g.result === "w" ? "stats-win" : "stats-loss" }, RESULT[g.result]),
             "　", scoreText(g), h("small", {}, [g.event, g.round].filter(Boolean).join("　")),
             g.pair ? h("small", {}, "ペア　", g.pair) : null,
-            g.opponent !== t.player.name ? h("small", {}, "相手　", g.opponent) : null))))));
+            g.opponent !== opponent ? h("small", {}, "相手　", g.opponent) : null))))));
     }
     function opponentRanking(rows) {
       const top = topOpponents(rows, rosterById);
@@ -658,7 +669,7 @@
           h("td", { className: "stats-rank" }, h("b", {}, t.rank)),
           h("th", { scope: "row" }, h("button", { type: "button", "aria-haspopup": "dialog",
             onClick: () => openSheet(() => showMeetings(t)) },
-            h("span", {}, p.name), p.team || sameName ? h("small", {}, p.team,
+            h("span", {}, opponentName(t)), p.team || sameName ? h("small", {}, p.team,
               sameName ? h("span", { className: "stats-player-no" }, "ID ", p.player_no) : null) : null,
             h("span", { className: "ledger-sr" }, "との対戦履歴"))),
           h("td", { className: "stats-count" }, h("b", {}, t.games), "回"),
@@ -842,7 +853,7 @@
       modal("試合詳細", h("div", { className: "game" },
         h("time", {}, slash(g.date)), h("h3", {}, g.name), h("p", {}, g.event + "　" + g.round),
         h("div", { className: "big-score", "data-result": g.result }, h("b", {}, RESULT[g.result]), " " + scoreText(g)),
-        h("dl", {}, h("dt", {}, "本人" + (g.pair ? "・ペア" : "")), h("dd", {}, p.name + (g.pair ? "・" + g.pair : ""), h("small", {}, "本人の当時の所属　" + (g.team || "記録なし"))),
+        h("dl", {}, h("dt", {}, "本人" + (g.pair ? "・ペア" : "")), h("dd", {}, (g.formerName || p.name) + (g.pair ? "・" + g.pair : ""), h("small", {}, "本人の当時の所属　" + (g.team || "記録なし"))),
           h("dt", {}, "対戦相手"), h("dd", {}, g.opponent, h("small", {}, g.club)))));
     }
 
@@ -850,10 +861,12 @@
     function showPrint() {
       const rec = cur(); if (!rec) return;
       const p = rec.full, g = matching(), t = totals(periodGames()), j = rec.jtta;
+      const name = periodName();
       const limited = !!(st.mq.trim() || st.event || st.outcome);
       const scope = periodLabel() + (limited ? "・絞り込み: " + [st.mq.trim() && "「" + st.mq.trim() + "」", st.event, st.outcome && RESULT[st.outcome]].filter(Boolean).join("・") : "");
+      const identityBox = h("input", { type: "checkbox", "data-report": "identity" });
       const blocks = {
-        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, p.name), h("p", {}, [p.furigana, displayedTeam(p), p.branch].filter(Boolean).join("　") + "　選手ID " + playerNumber(p)))],
+        identity: ["氏名・所属", () => h("section", {}, h("h3", {}, name), h("p", {}, [nameCaption(p, name), displayedTeam(p), p.branch].filter(Boolean).join("　") + "　選手ID " + playerNumber(p)))],
         jtta: ["JTTA固有ID", () => h("section", {}, h("p", {}, "JTTA会員ID　" + ((j && j.jtta_id) || "未登録") + "(" + (j && j.verified ? "確認済" : "未確認") + ")"))],
         stats: ["スタッツ", () => h("section", {}, h("h3", {}, periodLabel() + "のスタッツ"),
           h("p", {}, t.appearances + "大会出場　" + t.wins + "勝 " + t.losses + "敗　勝率 " + (t.games ? t.rate + "%" : "—") + "(" + t.games + "試合中)　不戦 " + t.walkovers + "件　要確認 " + t.unresolved + "件"))],
@@ -862,9 +875,9 @@
             [...groupBy(g, x => x.tid).values()].sort(byDateDesc).map(rows => h("tbody", {},
               h("tr", {}, h("th", { colspan: "5", scope: "rowgroup" }, slash(rows[0].date) + "　" + rows[0].name)),
               rows.slice().sort((a, b) => kindOf(a.event) - kindOf(b.event) || a.event.localeCompare(b.event, "ja") || a.order - b.order)
-                .map(x => h("tr", {}, h("td", {}, x.event), h("td", {}, x.round), h("td", {}, x.opponent), h("td", {}, RESULT[x.result]), h("td", {}, scoreText(x))))))) : h("p", {}, "条件に合う試合がありません。"))],
+                .map(x => h("tr", {}, h("td", {}, x.event, x.formerName && name !== x.formerName && identityBox.checked ? h("small", {}, "　" + x.formerName) : null), h("td", {}, x.round), h("td", {}, x.opponent), h("td", {}, RESULT[x.result]), h("td", {}, scoreText(x))))))) : h("p", {}, "条件に合う試合がありません。"))],
       };
-      const boxes = Object.entries(blocks).map(([k, [title]]) => { const c = h("input", { type: "checkbox", "data-report": k }); c.checked = k !== "jtta"; return [k, title, c]; });
+      const boxes = Object.entries(blocks).map(([k, [title]]) => { const c = k === "identity" ? identityBox : h("input", { type: "checkbox", "data-report": k }); c.checked = k !== "jtta"; return [k, title, c]; });
       const preview = h("div", { className: "preview-page" });
       const printBtn = h("button", { type: "button", className: "primary" }, "印刷・PDF保存");
       const sheet = (on, cls) => h("section", { className: "paper" + cls }, h("header", {}, h("strong", {}, "選手戦績"), h("span", {}, scope + "　釧路卓球協会")), on.map(k => blocks[k][1]()));
@@ -880,8 +893,7 @@
       printBtn.addEventListener("click", () => {
         const previous = document.title;
         const restore = () => { document.title = previous; };
-        const includeName = boxes.some(([key, , field]) => key === "identity" && field.checked);
-        document.title = includeName ? root.playerMatchReportTitle(p.name) : "個人明細";
+        document.title = identityBox.checked ? root.playerMatchReportTitle(name) : "個人明細";
         root.addEventListener("afterprint", restore, { once: true });
         try { root.print(); }
         catch (e) { root.removeEventListener("afterprint", restore); restore(); throw e; }

@@ -16,6 +16,14 @@ function filterPlayerMatchRecords(matches, query) {
     m.winner_display_team, m.loser_display_team, m.opp_team].some(value => normalize(value).includes(term)));
 }
 
+// 期間をまたいでも同じ選手IDで集計し、その期間に使った氏名だけを併記する。
+function recordNameForPeriod(current, formerNames) {
+  const names = [...new Set(formerNames.filter(Boolean))];
+  if (!names.length) return current;
+  if (formerNames.some(name => !name)) names.push(current);
+  return names.join("／");
+}
+
 function describePlayerMatch(playerId, m) {
   const won = m.winner_id === playerId || m.winner_partner_id === playerId;
   const walkover = !!m.is_walkover;
@@ -28,6 +36,11 @@ function describePlayerMatch(playerId, m) {
   const hasScore = !walkover && (m.winner_sets || 0) > (m.loser_sets || 0);
   return {
     won, walkover, partner,
+    formerName: m[own + (m[own+"_id"] === playerId ? "_former_name" : "_partner_former_name")],
+    opponentFormerNames: {
+      [m[other+"_id"]]: m[other+"_former_name"],
+      [m[other+"_partner_id"]]: m[other+"_partner_former_name"],
+    },
     result: walkover ? (won ? "不戦勝" : "棄権") : (won ? "勝" : "敗"),
     score: hasScore ? (won ? [m.winner_sets, m.loser_sets] : [m.loser_sets, m.winner_sets]) : null,
     opponent: m[other+"_display_name"] || [opponentMain || "不明", opponentPartner].filter(Boolean).join("・"),
@@ -35,4 +48,4 @@ function describePlayerMatch(playerId, m) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = { filterPlayerMatchRecords, describePlayerMatch, playerMatchReportTitle };
+if (typeof module !== "undefined") module.exports = { filterPlayerMatchRecords, describePlayerMatch, playerMatchReportTitle, recordNameForPeriod };

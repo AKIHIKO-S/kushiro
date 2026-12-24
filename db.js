@@ -3524,8 +3524,12 @@ function getPlayerMatchesForEdit(playerId, profile = getPlayer(playerId)) {
         date: matches[0].tournament_date || "", label: matches[0].tournament_label || "" });
     }
   }
-  return groups.sort(compareEventGroups)
+  const ordered = groups.sort(compareEventGroups)
     .flatMap(g => g.matches.sort((a, b) => (a.round_order || 0) - (b.round_order || 0) || (a.match_no || 0) - (b.match_no || 0)));
+  // 旧姓の復元は管理用戦績に限る。公開用の選手情報や対戦原本はここで書き換えない。
+  if (!ordered.length) return ordered;
+  const names = require("./lib/player-record-names").recordNames(sqlite, resolvePlayerId);
+  return names.size ? ordered.map(names.match) : ordered;
 }
 
 function getTournament(id) {

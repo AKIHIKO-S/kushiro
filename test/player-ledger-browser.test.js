@@ -42,6 +42,19 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
       }
     }
   }
+  const rival = db.createPlayer({ name: "対戦 合成子", team: "検証別部" });
+  const old = db.createPlayer({ name: "旧姓 合成子", team: "検証別部" });
+  const renamed = db.createPlayer({ name: "新姓 合成子", team: "検証別部" });
+  for (const date of ["2025-06-01", "2026-06-01"]) {
+    const t = db.createTournament({ name: "改姓検証大会", date });
+    db.createMatch({ tournament_id: t.id, event: "女子シングルス", round: "決勝",
+      winner_id: renamed.id, winner_name: renamed.name, loser_id: rival.id, loser_name: rival.name,
+      winner_sets: 3, loser_sets: 1 });
+  }
+  const identity_change = { kind: "surname_change", name_source_id: renamed.id, changed_on: "2026-04-01" };
+  const preview = db.mergePlayers(old.id, renamed.id, { identity_change, dry_run: true });
+  assert.ok(db.mergePlayers(old.id, renamed.id, { identity_change, preview_signature: preview.preview_signature,
+    same_person_confirmed: true }).ok);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -79,7 +92,7 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await fields.nth(1).selectOption("男子");
   assert.equal(await box.locator(".pl-hits").innerText(), "0 名");
   await box.getByRole("button", { name: "絞り込み解除" }).click();
-  assert.equal(await box.locator(".pl-hits").innerText(), "2 名");
+  assert.equal(await box.locator(".pl-hits").innerText(), "4 名");
   await filterBtn.click();
   await sort.selectOption("accordion");
   await box.locator(".pl-mobile-tools summary").click();
@@ -273,5 +286,17 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await page.locator("#playerLegacy").waitFor();
   await page.locator("#plModeLedger").click();
   await roster.waitFor();
+  await roster.fill(renamed.name);
+  await box.locator(".person").filter({ hasText: renamed.name }).click();
+  await box.locator('.years [data-year="2025"]').click();
+  assert.equal(await box.locator(".identity h1").innerText(), old.name);
+  assert.equal(await box.locator(".ledger-home").innerText(), old.name);
+  await box.locator('.actions [data-tab="overview"]').click();
+  assert.equal(await box.locator(".identity h1").innerText(), old.name);
+  await box.locator('.years [data-year=""]').click();
+  assert.equal(await box.locator(".identity h1").innerText(), old.name + "／" + renamed.name);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await box.locator('.actions [data-tab="edit"]').click();
+  assert.equal(await form.locator("[name=name]").inputValue(), renamed.name);
   assert.deepEqual(errors, []);
 });

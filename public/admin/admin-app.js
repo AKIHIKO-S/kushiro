@@ -7739,7 +7739,8 @@ Object.assign(A, {
          return h("section", {className:"match-rec-group", "aria-labelledby":id},
            h("h4", {className:"match-rec-heading", id},
              date ? h("time", {datetime:date}, date.replaceAll("-", "/")) : null,
-             first.is_manual ? "個別登録の戦績" : first.tournament_label || first.tournament_name || "大会名不明"),
+             first.is_manual ? "個別登録の戦績" : first.tournament_label || first.tournament_name || "大会名不明",
+             ...new Set(rows.map(m => describePlayerMatch(playerId, m).formerName).filter(Boolean).map(name => "　" + name))),
            h("table", {role:"table", "aria-labelledby":id},
              h("thead", {role:"rowgroup"}, h("tr", {role:"row"}, ["勝敗", "ゲーム", "対戦相手", "種目・回戦", "ペア", ...(manual ? ["操作"] : [])]
                .map(label => h("th", {scope:"col", role:"columnheader"}, label)))),
