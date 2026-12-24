@@ -7235,6 +7235,7 @@ setInterval(() => {
 }, 60000).unref();
 // 会場運用ではホスト未指定のまま LAN 接続を許可する。本番は nginx と同じサーバー内に限定する。
 const server = app.listen(PORT, BIND_HOST, () => {
+  db.startResultAffiliations();
   scheduleEntryMail(); scheduleEntryChangeMail(); scheduleSheetBackups();
   console.log(`\n卓球大会運営アプリ 起動中`);
   console.log(`   閲覧画面:  http://localhost:${PORT}/viewer`);

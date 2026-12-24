@@ -1723,7 +1723,8 @@ function getPlayers({ search, gender, category, team, sort, showTournamentTeam }
   rows.forEach(r => { r.appearances = appMap.get(r.id) || 0; });
   if (showTournamentTeam) {
     const history = tournamentAffiliationStore().all(_todayJST());
-    for (const row of rows) Object.assign(row,tournamentAffiliations.preferredTeam(history.get(row.id) || [],row.team));
+    const dates = new Map(sqlite.prepare("SELECT player_id,max(start_date) day FROM affiliations WHERE coalesce(end_date,'')='' GROUP BY player_id").all().map(a=>[a.player_id,a.day]));
+    for (const row of rows) Object.assign(row,preferredResultTeam(row.id,history.get(row.id) || [],row.team,dates.get(row.id)||""));
   }
   if (search) {
     const q = _searchNorm(search);
@@ -3167,7 +3168,7 @@ function setCoachMemberCode(id, code) { return changeCoachCredential("member", i
 function deleteCoachMember(memberId) { sqlite.prepare("DELETE FROM coach_members WHERE id=?").run(memberId); return { ok: true }; }
 // 名簿の自己登録は授権ではない。所属履歴と主所属が矛盾するときも、整備まで開示しない。
 const coachPlayerScope = `c.active=1 AND c.team<>'' AND p.merged_into IS NULL AND p.historical_roster_private=0
-  AND EXISTS (SELECT 1 FROM affiliations a WHERE a.player_id=p.id AND a.team=c.team
+  AND EXISTS (SELECT 1 FROM affiliations a WHERE a.player_id=p.id AND a.team=c.team AND coalesce(a.note,'')!='大会結果から自動反映'
     AND COALESCE(a.start_date,'')<=date('now','+9 hours')
     AND (COALESCE(a.end_date,'')='' OR a.end_date>date('now','+9 hours')))
   AND (p.team=c.team OR EXISTS (SELECT 1 FROM affiliations a WHERE a.player_id=p.id AND a.team=p.team
@@ -11739,7 +11740,7 @@ function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireN
   const selected=hits.slice(0, Math.max(1, Math.min(5, parseInt(limit) || 5)));
   const history=historical && tournamentAffiliationStore().forPlayers(selected.map(h=>h.player_id),_todayJST());
   return selected.map(h => {
-    const latest=history && tournamentAffiliations.preferredTeam(history.get(h.player_id)||[],h.team).display_team;
+    const latest=history && preferredResultTeam(h.player_id,history.get(h.player_id)||[],h.team).display_team;
     const item = { player_id: h.player_id, player_no: h.player_no, name: h.name, furigana: h.furigana, team: latest || h.team };
     if (entryDate !== undefined) item.can_link = tk ? normalizeTeam(h.team) === tk ||
       affiliationAt(h.player_id, entryDate || _todayJST()).some(a => normalizeTeam(a.team) === tk) : !!h.team;
@@ -14078,7 +14079,7 @@ function historicalIdentityCandidates(slot, {
   const first=lookup(slot.name,slot.team,"first"), partner=slot.partner_name ? lookup(slot.partner_name,slot.partner_team,"partner") : [];
   const current=tournamentAffiliationStore().forPlayers([...new Set(candidateIds.values())].filter(Boolean),_todayJST());
   for (const row of [...first,...partner]) {
-    row.team=tournamentAffiliations.preferredTeam(current.get(candidateIds.get(row.number))||[],row.team).display_team || row.team;
+    row.team=preferredResultTeam(candidateIds.get(row.number),current.get(candidateIds.get(row.number))||[],row.team).display_team || row.team;
   }
   if(first[0]?.preferred && first[0].number===partner[0]?.number && partner[0].preferred) {
     guidance.first.hold=guidance.partner.hold="ペアの両方に同じIDが該当します。別々に確認してください。";
@@ -14102,9 +14103,16 @@ function tournamentAffiliationStore() {
   }
   return historicalTeams;
 }
+const openTeamDate=sqlite.prepare("SELECT max(start_date) day FROM affiliations WHERE player_id=? AND coalesce(end_date,'')=''");
+function preferredResultTeam(id,history,team,start=openTeamDate.get(id).day) {
+  const result=tournamentAffiliations.preferredTeam(history,team);
+  // 大会より後に明示された現所属を古い大会名簿で隠さない。
+  if(start && start>=result.latest_tournament_team_date && team!==result.display_team) delete result.display_team;
+  return result;
+}
 function getTournamentAffiliations(playerId,team) {
   const history = tournamentAffiliationStore().forPlayer(playerId,_todayJST());
-  return {...tournamentAffiliations.preferredTeam(history,team),tournament_affiliations:history};
+  return {...preferredResultTeam(playerId,history,team),tournament_affiliations:history};
 }
 function historicalUnidentifiedName(name) {
   return /^(?:(?:氏名|選手|相方)(?:要確認|未確認|不明|不詳)|名無し|不明|不詳|未定)(?:\(枠\d+\))?$/u
@@ -18485,6 +18493,11 @@ const teamLedger = require("./lib/team-ledger").create(sqlite, {normalizeTeam, r
 const matchPapers = require("./lib/match-papers")(sqlite, { getMatch, getTournament, operationToken, setBracketLock, parseTie:_parseTieResults, canonicalStructHash, setPendingResult, getPendingResult });
 
 module.exports = {
+  startResultAffiliations() {
+    if (DB_PATH === ":memory:") return;
+    historicalReviewStore();
+    require("./lib/result-affiliation").start(sqlite);
+  },
   teamLedger,
   // 試演専用DBの拡張は途中で止まっても台割と名簿が元に戻るよう一括で扱う。
   seedOperationDemo: () => _allOrNothing(() => require("./tools/seed-operation-demo")(module.exports)),
