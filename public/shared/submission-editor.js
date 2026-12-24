@@ -319,7 +319,9 @@
           });
           players.forEach(function (p, i) {
             var duplicate = !admin && labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]);
-            var opt = new Option(labels[i] + (duplicate ? "（区別できない候補）" : ""), String(i));
+            var teamLabel = admin && root.TT?.playerTeamLabel ? root.TT.playerTeamLabel(p) : p.team_label || p.team;
+            var display = [p.name, teamLabel || "所属なし", p.furigana, admin && "ID " + (p.player_no || "未付与")].filter(Boolean).join(" ／ ");
+            var opt = new Option(display + (duplicate ? "（区別できない候補）" : ""), String(i));
             opt.disabled = duplicate || (!admin && !p.team);
             select.add(opt);
           });

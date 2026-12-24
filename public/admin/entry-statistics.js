@@ -829,7 +829,7 @@
             if (!Array.isArray(results)) throw new Error(results && results.error || "検索できませんでした。");
             const candidates = results.filter(x => !x.merged_into).slice(0, 20);
             message.textContent = candidates.length ? "氏名と所属を確認して選んでください。" : "候補がありません。選手DBの登録内容を確認してください。";
-            hits.replaceChildren(...candidates.map(x => h("li", {}, button((x.name || "氏名未登録") + " / " + (x.team || "所属未登録") + " / No." + (x.player_no || "なし"), () => {
+            hits.replaceChildren(...candidates.map(x => h("li", {}, button((x.name || "氏名未登録") + " / " + (root.TT.playerTeamLabel(x) || "所属未登録") + " / No." + (x.player_no || "なし"), () => {
               inputs.player_id.value = x.player_no || x.id;
               message.textContent = (x.name || "選手") + "（No." + (x.player_no || "なし") + "）を選択しました。変更内容を確認してから適用してください。";
             }, { class:"es-button" }))));

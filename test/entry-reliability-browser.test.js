@@ -33,6 +33,25 @@ const form = {
 };
 const browserTest = { skip: !playwright && "Playwright の指定時に実行", timeout: 45000 };
 
+test("候補に支部の頭文字を表示し、選択では所属名だけを入力する", browserTest, async t => {
+  const { browser, db, base } = await launch(t);
+  const player = db.createPlayer({ name: "合成 支部確認", furigana: "ごうせい しぶかくにん", team: "合成中学校", branch: "釧路" });
+  const tour = db.createTournament({ name: "合成 候補表示", date: "2099-08-01" });
+  db.updateEntrySettings(tour.id, { entries_open: true, entry_suggest_players: true,
+    event_config: [{ name: event, fee: 700, type: "singles" }],
+    field_config: { version: 1, fields: { name_split: "hidden", furigana: "optional", player_team: "required" } } });
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  await page.goto(base + "/entry/" + tour.id);
+  const details = page.locator("#eventsContainer details").first();
+  if (!await details.evaluate(el => el.open)) await details.locator("summary").click();
+  const row = details.locator(".entry-row").first();
+  await row.locator('input[name$="_name"]').fill(player.name);
+  const candidate = page.getByRole("option", { name: /釧：合成中学校/ });
+  await candidate.click();
+  assert.equal(await row.locator('input[name$="_team"]').inputValue(), "合成中学校");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+});
+
 test("大会一覧は375pxと1440pxで日、受付状態、締切を読み取れ、過去大会の検索と移動も維持する", browserTest, async t => {
   const { browser, db, base } = await launch(t);
   const name = "合成検証　卓球選手権兼ジュニア・年代別オープン大会（シングルス・ダブルス）";

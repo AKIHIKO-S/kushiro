@@ -37,6 +37,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   for (const css of ["shared/site-tokens.css", "admin/entry-desk.css"]) {
     await page.addStyleTag({ path: path.join(publicDir, css) });
   }
+  await page.addScriptTag({ path: path.join(publicDir, "shared/common.js") });
   const data = {
     tournament: { id: "synthetic-desk", name: "架空大会", date: "2099-12-13", state: "open" },
     events: [{ name: singles, count: 1 }, { name: doubles, count: 0 }],
@@ -54,7 +55,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
     window.deskRequests = [];
     window.deferredDetails = new Set();
     window.pendingDetails = new Map();
-    window.TT = { api: { get: async url => {
+    window.TT = { ...window.TT, api: { get: async url => {
       window.deskRequests.push(url);
       const query = new URL(url, "http://localhost").searchParams;
       if (query.get("view") === "summary") {
@@ -230,7 +231,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
     first.name_difference_count = 1;
     const longTeam = "架空の長い所属名".repeat(15);
     first.name_differences = [{ entrant_id: "sample-a-entry", slot: "p1", event: first.players[0].event,
-      name: "仮名 太郎", team: longTeam, candidates: [{ name: "仮名 大郎", team: longTeam, player_id: "sample-one", player_no: "000123" }] }];
+      name: "仮名 太郎", team: longTeam, candidates: [{ name: "仮名 大郎", team: longTeam, branch: "釧路", player_id: "sample-one", player_no: "000123" }] }];
     window.TT.api.post = async (url, body) => {
       window.nameDecision = { url, body };
       first.name_difference_count = 0;
@@ -243,6 +244,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   assert.equal(await desktop.locator("tbody tr").count(), 1);
   await row.press("Enter");
   await sheet.getByText("選手DBとの氏名の相違", { exact: true }).waitFor();
+  assert.match(await sheet.getByRole("option", { name: /仮名 大郎/ }).textContent(), /釧：架空の長い所属名/);
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 812 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);

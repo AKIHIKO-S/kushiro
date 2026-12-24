@@ -1068,7 +1068,7 @@
       h("ul", { class: "ed-plist" }, row.name_differences.map(item => {
         const options = item.candidates;
         const selected = h("select", {}, options.length > 1 ? h("option", { value: "" }, "本人の候補を選ぶ") : null,
-          options.map(p => h("option", { value: p.player_id }, [p.name, p.team, p.player_no && "選手番号 " + p.player_no].filter(Boolean).join("／"))));
+          options.map(p => h("option", { value: p.player_id }, [p.name, root.TT.playerTeamLabel(p), p.player_no && "選手番号 " + p.player_no].filter(Boolean).join("／"))));
         const choice = h("select", {}, h("option", { value: "" }, "保留"),
           h("option", { value: "database" }, "選手DBの氏名で申込を訂正"),
           h("option", { value: "entry" }, "申込の氏名で選手DBを訂正"));

@@ -54,6 +54,24 @@ test("② 選手名の候補は氏名・ふりがな・所属・選手IDだけ�
   assert.ok(db.suggestPlayers("釧路", "").length <= 5, "最大5件");
 });
 
+test("選手候補の表示用所属だけに登録支部の頭文字が付く", () => {
+  const first = db.createPlayer({ name: "支部 検証甲", team: "合成中学校", branch: "釧路" });
+  const partner = db.createPlayer({ name: "支部 検証乙", team: "合成クラブ", branch: "十勝" });
+  const noBranch = db.createPlayer({ name: "支部 検証丙", team: "合成卓球部" });
+  _flush();
+  for (const [player, initial] of [[first, "釧"], [partner, "十"], [noBranch, ""]]) {
+    const [hit] = db.suggestPlayers(player.player_no, player.team);
+    assert.equal(hit.team, player.team);
+    assert.equal(hit.team_label, initial ? initial + "：" + player.team : undefined);
+    assert.equal(hit.branch, undefined);
+  }
+  const { first: a, partner: b } = db.historicalIdentityCandidates({
+    name: first.name, team: first.team, partner_name: partner.name, partner_team: partner.team,
+  });
+  assert.equal(a[0].team_label, "釧：合成中学校");
+  assert.equal(b[0].team_label, "十：合成クラブ");
+});
+
 test("1文字の名字も漢字・読みから探せ、所属優先と最大5件・数字の完全一致を保つ", () => {
   const p = db.createPlayer({ name: "森 検証", furigana: "もり けんしょう", team: "一字姓クラブ" });
   for (let i = 0; i < 7; i++) db.createPlayer({ name: "森 架空" + i, furigana: "もり かくう" + i, team: "別クラブ" });

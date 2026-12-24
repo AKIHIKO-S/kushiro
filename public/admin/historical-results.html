@@ -884,7 +884,7 @@
     function fillIdentityChoices(select,rows,caption) {
       select.people=rows;
       select.replaceChildren(new Option(caption,""));
-      for (const c of rows) select.add(new Option(`${c.name}${c.furigana?"（"+c.furigana+"）":""} / ${c.team || "登録所属なし"} / ${c.number}${c.reason?"（"+c.reason+"）":""}`,c.number));
+      for (const c of rows) select.add(new Option(`${c.name}${c.furigana?"（"+c.furigana+"）":""} / ${c.team_label || c.team || "登録所属なし"} / ${c.number}${c.reason?"（"+c.reason+"）":""}`,c.number));
     }
     function showEvidence(box,person,info,choices,number) {
       box.replaceChildren();
@@ -899,7 +899,7 @@
       const team=info?.source ?? person.source_team ?? person.team;
       line("当時", (person.name || "氏名不明")+" ／ "+(team || "所属不明"));
       if(pick) {
-        line(selected?"選手DB":"候補例",pick.name+" ／ "+(pick.team || "所属未登録"));
+        line(selected?"選手DB":"候補例",pick.name+" ／ "+(pick.team_label || pick.team || "所属未登録"));
         if(pick.evidence)line("根拠",pick.evidence+"で所属一致（"+pick.event_team+"）");
         else if(pick.reason)line("根拠",pick.reason);
       } else if(number && number===person.number)line("選手DB",(person.matched_name || person.name)+" ／ "+(info?.current || person.current_team || "所属未登録"));

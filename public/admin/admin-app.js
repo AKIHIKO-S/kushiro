@@ -1811,7 +1811,7 @@ Object.assign(A, {
        (it.candidates || []).forEach(c => {
          const b = h("button", { className: "btn btn-sm btn-ghost", style: { justifyContent: "flex-start", textAlign: "left" },
            title: "この選手と同じ人として付けます。違う表記は別名として残り、次から自動で一致します" },
-           `${c.name}（${c.furigana || "読み未登録"}）${c.team ? "・" + c.team : ""}${c.player_no ? "・No." + c.player_no : ""}　${c.reason}`);
+           `${c.name}（${c.furigana || "読み未登録"}）${c.team ? "・" + TT.playerTeamLabel(c) : ""}${c.player_no ? "・No." + c.player_no : ""}　${c.reason}`);
          b.addEventListener("click", () => act(it, "link", c.player_id, b));
          list.appendChild(b);
        });
@@ -4552,7 +4552,7 @@ Object.assign(A, {
              [(p.name || ""), (p.team || ""), (p.furigana || "")].join(" ").toLowerCase().includes(q)).slice(0, 30);
            if (cands.length) {
              listBox.appendChild(secTitle("選手DBから(出場追加してこの枠へ)"));
-             cands.forEach(p => listBox.appendChild(mkRow(p.name || "(無名)", (p.furigana ? p.furigana + "・" : "") + (p.team || ""),
+             cands.forEach(p => listBox.appendChild(mkRow(p.name || "(無名)", (p.furigana ? p.furigana + "・" : "") + TT.playerTeamLabel(p),
                async () => {
                  try {
                    const ent = await api.post(`/api/tournaments/${t.id}/entrants`,
@@ -5327,7 +5327,7 @@ Object.assign(A, {
  }
  },
  h("div", { className: "autoc-item-name" }, p.name),
- h("div", { className: "autoc-item-team" }, p.team || "未登録")));
+ h("div", { className: "autoc-item-team" }, TT.playerTeamLabel(p) || "未登録")));
  });
  // 「BYE」を選択肢に
  list.appendChild(h("div", { className: "autoc-item",
@@ -5552,7 +5552,7 @@ Object.assign(A, {
  Object.assign(it.style, { padding: "7px 11px", cursor: "pointer", display: "flex",
  justifyContent: "space-between", gap: "10px", borderBottom: "1px solid #f1f5f9" });
  const nm = document.createElement("span"); nm.textContent = p.name; nm.style.fontWeight = "700";
- const tm = document.createElement("span"); tm.textContent = p.team || ""; tm.style.color = "#64748b"; tm.style.fontSize = "11px";
+ const tm = document.createElement("span"); tm.textContent = TT.playerTeamLabel(p); tm.style.color = "#64748b"; tm.style.fontSize = "11px";
  it.appendChild(nm); it.appendChild(tm);
  it.addEventListener("mouseenter", () => { it.style.background = "#ecfeff"; });
  it.addEventListener("mouseleave", () => { it.style.background = "#fff"; });
@@ -5985,7 +5985,7 @@ Object.assign(A, {
    const save = h("button", { type: "button", className: "btn btn-danger", disabled: true }, "同一選手として統合する");
    let plan = null, data = null, busy = false, revision = 0;
    const invalidate = () => { revision++; plan = null; data = null; ack.checked = false; save.disabled = true; info.replaceChildren(); message.textContent = ""; };
-   const describe = p => `${p.name} ／ ${p.team || "所属なし"} ／ 選手番号 ${p.player_no || "未付与"}`;
+   const describe = p => `${p.name} ／ ${TT.playerTeamLabel(p) || "所属なし"} ／ 選手番号 ${p.player_no || "未付与"}`;
    const updateNames = () => {
      invalidate();
      const value = name.value;
@@ -7005,8 +7005,7 @@ Object.assign(A, {
          borderBottom: "1px solid #f1f5f9", cursor: "pointer" }, onClick: () => link(p.id) },
          h("span", { style: { fontWeight: 600, flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.name || "（無名）"),
          p.furigana ? h("span", { className: "text-xs text-sub" }, p.furigana) : null,
-         p.team ? h("span", { className: "text-xs text-sub" }, p.team) : null,
-         p.branch ? h("span", { className: "text-xs", style: { color: "#94a3b8" } }, p.branch) : null);
+         p.team ? h("span", { className: "text-xs text-sub" }, TT.playerTeamLabel(p)) : null);
        row.addEventListener("mouseenter", () => row.style.background = "#f3f4f6");
        row.addEventListener("mouseleave", () => row.style.background = "");
        listBox.appendChild(row);
@@ -8339,7 +8338,7 @@ Object.assign(A, {
      out.appendChild(h("div", { className: "text-xs text-sub" }, "保留は統合も更新もしません。同じ漢字で読みが違う組です。本人かどうかを確かめてから、選手の統合で手作業で合わせてください。"));
      (r.hold_list || []).forEach(x => out.appendChild(h("div", { style: { borderTop: "1px solid var(--border)", padding: "6px 0", fontSize: "13px" } },
        h("div", {}, "台帳 ", h("b", {}, x.name), "（" + (x.furigana || "読みなし") + "）", x.team || ""),
-       x.candidates.map(c => h("div", { className: "text-sub" }, "今のDB ", c.name, "（" + (c.furigana || "読みなし") + "）", c.team || "", "：", c.reason)))));
+       x.candidates.map(c => h("div", { className: "text-sub" }, "今のDB ", c.name, "（" + (c.furigana || "読みなし") + "）", TT.playerTeamLabel(c), "：", c.reason)))));
    };
    file.addEventListener("change", async () => {
      msg.textContent = ""; out.textContent = "照合しています…"; runBtn.disabled = true; reg = null;
@@ -10061,7 +10060,7 @@ const O = {
  list.classList.add("hidden");
  }},
  h("div", { className: "autoc-item-name" }, p.name + (p.furigana ? "  " + p.furigana : "")),
- h("div", { className: "autoc-item-team" }, p.team || "未登録")));
+ h("div", { className: "autoc-item-team" }, TT.playerTeamLabel(p) || "未登録")));
  });
  list.classList.remove("hidden");
  });
@@ -10464,7 +10463,7 @@ const O = {
      refAnyList.appendChild(h("div", { className: "autoc-item",
        onClick: () => { refAny.value = `${p.name} (${p.team || "未登録"})`; selectedRefereeId = p.id; refAnyList.classList.add("hidden"); } },
        h("div", { className: "autoc-item-name" }, p.name),
-       h("div", { className: "autoc-item-team" }, p.team || "未登録")));
+       h("div", { className: "autoc-item-team" }, TT.playerTeamLabel(p) || "未登録")));
    });
    refAnyList.classList.remove("hidden");
  });
@@ -14482,7 +14481,7 @@ const EnT = {
        resultList.appendChild(h("div", { className: "autoc-item",
          onClick: () => { searchInput.value = `${p.name} (${p.team || "未登録"})`; selectedId = p.id; resultList.classList.add("hidden"); } },
          h("div", { className: "autoc-item-name" }, p.name),
-         h("div", { className: "autoc-item-team" }, p.team || "未登録")));
+         h("div", { className: "autoc-item-team" }, TT.playerTeamLabel(p) || "未登録")));
      });
      resultList.classList.remove("hidden");
    });
@@ -14499,7 +14498,7 @@ const EnT = {
      sug.suggested ? h("div", { style: { background: "#ecfdf5", border: "1px solid #a7f3d0",
        borderRadius: "6px", padding: "8px", margin: "6px 0" } },
        h("div", { className: "text-xs", style: { color: "#065f46", fontWeight: 700 } },
-         "DBに同名候補: " + sug.suggested.name + " (" + (sug.suggested.team || "未登録") + ")"),
+         "DBに同名候補: " + sug.suggested.name + " (" + (TT.playerTeamLabel(sug.suggested) || "未登録") + ")"),
        h("button", { className: "btn btn-sm", style: { marginTop: "5px" },
          onClick: () => doLink(sug.suggested.id) }, "この選手と連携")) : null,
      h("div", { style: { position: "relative", marginTop: "6px" } }, searchInput, resultList),

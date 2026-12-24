@@ -15,7 +15,7 @@ test("照合済み枠と登録済み試合のIDを氏名検索で訂正し、確
     const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(4500);
     const event="男子シングルス",tournament={id:"correction-cup",name:"合成ID訂正大会"};
     const wrong={number:"111111",name:"合成 誤照合",team:"合成北"};
-    const right={number:"222222",name:"合成 本人",team:"合成南"};
+    const right={number:"222222",name:"合成 本人",team:"合成南",team_label:"十：合成南"};
     const other={number:"333333",name:"合成 相手",team:"合成東"};
     const slots=[{slot:1,name:right.name,team:right.team,player_id:"wrong",number:wrong.number,identity_pending:false},
       {slot:2,name:other.name,team:other.team,player_id:"other",number:other.number,identity_pending:false}];
@@ -56,6 +56,7 @@ test("照合済み枠と登録済み試合のIDを氏名検索で訂正し、確
     assert.equal(await number.getAttribute("readonly"),"");
     await page.getByLabel("照合済みのIDを訂正",{exact:true}).check();
     await page.locator("#firstSearch").fill("合");await page.locator("#firstResults").selectOption(right.number);
+    assert.match(await page.locator("#firstResults option:checked").innerText(), /十：合成南/);
     assert.equal(await number.inputValue(),right.number);
     page.once("dialog",d=>{assert.match(d.message(),/訂正前.*合成 誤照合/s);return d.dismiss();});
     await page.getByRole("button",{name:"訂正内容を確認",exact:true}).click();

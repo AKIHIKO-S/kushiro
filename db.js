@@ -11692,13 +11692,18 @@ function listBackupToResend(tournamentId, limit) {
 // 公開フォームから呼ばれるので、返す項目は最小限にする:
 //   チーム名 … 個人情報ではないので、登録チームと選手DBの所属から返す。
 //   選手名   … 氏名・ふりがな・所属だけ(オーナー指示 2026-11-20: 選ぶと所属も入るように)。学年・生年月日・成績は返さない。
+//   支部は候補の所属表示に使う頭文字だけを渡す。
 // 呼び出し側(server.js)が、受付中の大会・チケット・回数制限・大会ごとのスイッチを確かめる。
 const SUGGEST_MIN_CHARS = 1;
 let _suggestCache = { at: 0, teams: [], players: [] };
+function candidateTeamLabel(team, branch) {
+  const [initial] = String(branch || "").trim();
+  return team && initial ? initial + "：" + team : "";
+}
 const suggestPlayerRow = p => ({ player_id: p.id, player_no: p.player_no || "", nameKey: _playerNameKey(p.name), name: normalizeName(p.name),
-  furiKey: _normFuri(p.furigana), furigana: normalizeName(p.furigana), team: String(p.team || "").trim(), teamKey: normalizeTeam(p.team), n: p.appearances || 0 });
+  furiKey: _normFuri(p.furigana), furigana: normalizeName(p.furigana), team: String(p.team || "").trim(), teamKey: normalizeTeam(p.team), branch: p.branch, n: p.appearances || 0 });
 function suggestPlayerRows() {
-  return sqlite.prepare("SELECT id, player_no, name, furigana, team, appearances FROM players WHERE merged_into IS NULL").all();
+  return sqlite.prepare("SELECT id, player_no, name, furigana, team, branch, appearances FROM players WHERE merged_into IS NULL").all();
 }
 function _suggestSource() {
   if (Date.now() - _suggestCache.at < 60000) return _suggestCache;   // 60秒キャッシュ(連続入力でDBを叩かない)
@@ -11733,7 +11738,7 @@ function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireN
     const byNo = /^\d{6}$/.test(raw) && p.player_no === raw;
     if (exactName ? p.nameKey !== nk : (/^\d+$/.test(raw) ? !byNo : (!byName && !byFuri))) continue;
     // 同名・同所属でも別IDなら候補を残す。ここでまとめると本人が選び分けられない。
-    hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, exact: p.nameKey === nk,
+    hits.push({ player_id: p.player_id, player_no: p.player_no, name: p.name, furigana: p.furigana, team: p.team, branch: p.branch, exact: p.nameKey === nk,
       teamHit: rank ? rank({id:p.player_id,name:p.name,team:p.team})?.rank || 0 : tk && p.teamKey && (p.teamKey === tk || p.teamKey.includes(tk) || tk.includes(p.teamKey)) ? 1 : 0, n: p.n });
   }
   hits.sort((a, b) => (b.exact - a.exact) || (b.teamHit - a.teamHit) || (b.n - a.n) || a.furigana.localeCompare(b.furigana, "ja"));
@@ -11742,6 +11747,8 @@ function suggestPlayers(q, team, limit, { exactName = false, entryDate, requireN
   return selected.map(h => {
     const latest=history && preferredResultTeam(h.player_id,history.get(h.player_id)||[],h.team).display_team;
     const item = { player_id: h.player_id, player_no: h.player_no, name: h.name, furigana: h.furigana, team: latest || h.team };
+    const label = candidateTeamLabel(item.team, h.branch);
+    if (label) item.team_label = label;
     if (entryDate !== undefined) item.can_link = tk ? normalizeTeam(h.team) === tk ||
       affiliationAt(h.player_id, entryDate || _todayJST()).some(a => normalizeTeam(a.team) === tk) : !!h.team;
     return item;
@@ -14079,7 +14086,10 @@ function historicalIdentityCandidates(slot, {
   const first=lookup(slot.name,slot.team,"first"), partner=slot.partner_name ? lookup(slot.partner_name,slot.partner_team,"partner") : [];
   const current=tournamentAffiliationStore().forPlayers([...new Set(candidateIds.values())].filter(Boolean),_todayJST());
   for (const row of [...first,...partner]) {
-    row.team=preferredResultTeam(candidateIds.get(row.number),current.get(candidateIds.get(row.number))||[],row.team).display_team || row.team;
+    const id = candidateIds.get(row.number);
+    row.team=preferredResultTeam(id,current.get(id)||[],row.team).display_team || row.team;
+    const label = candidateTeamLabel(row.team, active.get(id)?.branch);
+    if (label) row.team_label = label;
   }
   if(first[0]?.preferred && first[0].number===partner[0]?.number && partner[0].preferred) {
     guidance.first.hold=guidance.partner.hold="ペアの両方に同じIDが該当します。別々に確認してください。";
@@ -14524,7 +14534,7 @@ function planPlayerRegistrySync(registry) {
     if (!/^\d{6}$/.test(no) || !p || !String(p.name || "").trim()) { plan.invalid.push({ no, reason: "番号または氏名が不正" }); continue; }
     const hold = (candidates, fit = []) => plan.hold.push({ no, name: p.name, furigana: p.furigana || "", team: p.main_team || "",
       fit: fit.map(r => r.id), candidates: candidates.map(({ row, reason }) =>
-        ({ id: row.id, name: row.name, furigana: row.furigana || "", team: row.team || "", reason })) });
+        ({ id: row.id, name: row.name, furigana: row.furigana || "", team: row.team || "", branch: row.branch || "", reason })) });
     const masks = _hanNameMasks(p.name);
     const primary = _playerNameKey(p.name);
     if (byNo.has(no)) {

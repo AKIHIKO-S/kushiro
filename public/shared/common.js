@@ -977,6 +977,10 @@
     const base = _branchBase(raw);
     return base ? base + "支部" : "";
   }
+  function playerTeamLabel(player) {
+    const [initial] = String(player.branch || "").trim();
+    return player.team_label || (player.team && initial ? initial + "：" + player.team : player.team || "");
+  }
   // 支部名 → 色。道内24支部+道外46都府県に固定の異色、対象外/空はグレー。同名は常に同色。
   const ALL_BRANCHES = HOKKAIDO_BRANCHES.concat(DOUKAI_BRANCHES);
   function branchColor(raw) {
@@ -1378,7 +1382,7 @@
     serverNow, elapsedMinSince, fmtElapsedClock, startElapsedTicker,
     createPoller, csvText, downloadCSV, downloadJSON, openModal,
     logoHTML, statusBadge,
-    HOKKAIDO_BRANCHES, DOUKAI_BRANCHES, normalizeBranch, officialBranch, branchColor, branchColorMap, branchBadge,
+    HOKKAIDO_BRANCHES, DOUKAI_BRANCHES, normalizeBranch, officialBranch, branchColor, branchColorMap, branchBadge, playerTeamLabel,
     branchGradient, branchHeroBg,
     eventColor, eventBadge, catLabel,
     mountTournamentSelect,

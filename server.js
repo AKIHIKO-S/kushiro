@@ -3186,7 +3186,7 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
     const person=info.sides?.[side]?.[index];
     if (!person) return res.status(404).json({error:"対戦者が見つかりません"});
     const items=db.suggestPlayers(query,person.source_team ?? person.team,5,{requireNumber:true,historical:{tid:req.params.id,event}});
-    return res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
+    return res.json({items:items.map(({player_no,name,furigana,team,team_label})=>({number:player_no,name,furigana,team,team_label}))});
   }
   if (typeof event !== "string" || !event || event.length > 100 ||
       !Number.isInteger(number) || !["first","partner"].includes(role) || typeof query !== "string" || query.length > 60) {
@@ -3196,7 +3196,7 @@ app.post("/api/admin/historical-ledgers/:id/identity-candidates", requireSameOri
   if (!slot || (role === "partner" && !slot.partner_name)) return res.status(404).json({error:"出場枠が見つかりません"});
   const team = role === "partner" ? slot.partner_team : slot.team;
   const items = db.suggestPlayers(query,team,5,{requireNumber:true,historical:{tid:req.params.id,event}});
-  res.json({items:items.map(({player_no,name,furigana,team})=>({number:player_no,name,furigana,team}))});
+  res.json({items:items.map(({player_no,name,furigana,team,team_label})=>({number:player_no,name,furigana,team,team_label}))});
 });
 // 全大会を続けて登録するときは、最初の1大会だけ backup を付けて呼ぶ。毎回取ると古いバックアップを押し出してしまう。
 app.post("/api/admin/historical-ledgers/:id/matches", requireSameOrigin, requireOwner,
@@ -5586,7 +5586,7 @@ app.post("/api/owner/player-registry/sync", requireOwner,
   const brief = (r) => {
     const { plan, ...counts } = r;
     return { ...counts, hold_list: plan.hold.map(h => ({ no: h.no, name: h.name, furigana: h.furigana, team: h.team,
-      candidates: h.candidates.map(c => ({ name: c.name, furigana: c.furigana, team: c.team, reason: c.reason })) })) };
+      candidates: h.candidates.map(c => ({ name: c.name, furigana: c.furigana, team: c.team, branch: c.branch, reason: c.reason })) })) };
   };
   if (!b.apply) {
     try { return res.json(brief(db.syncPlayerRegistry(reg))); }

@@ -4042,7 +4042,8 @@ function ttReviewImportedPlayers(data) {
       match.candidates.forEach(function (candidate, i) {
         var ambiguous = labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]);
         var hint = ambiguous ? "（区別できない候補）" : candidate.can_link ? "" : "（所属を確認してください）";
-        var option = new Option(labels[i] + hint, String(i));
+        var display = [candidate.name, candidate.furigana, candidate.team_label || candidate.team || "所属未登録"].filter(Boolean).join(" ／ ");
+        var option = new Option(display + hint, String(i));
         option.disabled = ambiguous || !candidate.can_link;
         select.add(option);
       });
@@ -4242,7 +4243,7 @@ function ttSugRender(inp, kind, items) {
     if (kind === "player") {
       // ふりがな・所属を1かたまりずつ別の語にして、折り返しは「かたまりの間」だけにする(語の途中で切れない)
       var s = document.createElement("small");
-      [it.furigana, it.team].filter(Boolean).forEach(function (t) {
+      [it.furigana, it.team_label || it.team].filter(Boolean).forEach(function (t) {
         var sp = document.createElement("span"); sp.textContent = t; s.appendChild(sp);
       });
       b.appendChild(s);
@@ -4903,7 +4904,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = [], { rec
   </div>
 </div>
 
-<script src="/shared/submission-editor.js?v=20261216-receipt"></script>
+<script src="/shared/submission-editor.js?v=20261224-branch"></script>
 <script>
 ${renderParticipantFees.toString()}
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -5033,7 +5034,7 @@ ${renderParticipantFees.toString()}
       }
       if(!response.ok)throw new Error("候補の取得に失敗");
       var result=await response.json();
-      return result.items.map(function(p){return {id:p.player_id,name:p.name,team:p.team,furigana:p.furigana};});
+      return result.items.map(function(p){return {id:p.player_id,name:p.name,team:p.team,team_label:p.team_label,furigana:p.furigana};});
     };
   }
   function openEdit(idx,slot){
