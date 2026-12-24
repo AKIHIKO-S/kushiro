@@ -875,6 +875,36 @@ test("照合候補は氏名一致と1字違いを分け、ダブルスの相方�
   assert.deepEqual(result.partner,[{number:partner.player_no,name:partner.name,team:partner.team,reason:"氏名一致"}]);
 });
 
+test("姓と名が各1文字の選手も、半角・全角空白で区切れば本人と相方を照合・登録できる", () => {
+  const t = db.createTournament({ name: "短い氏名の検証", date: "2025-09-01" });
+  const event = "男子ダブルス";
+  const player = db.createPlayer({ name: "森 光", team: "合成東" });
+  const other = db.createPlayer({ name: "合成 選手", team: "合成南" });
+  store.seedRoster(t.id, event, [
+    { slot: 1, name: "森　光", team: "合成東", partner_name: "林 空", partner_team: "合成西" },
+    { slot: 2, name: other.name, team: other.team, player_id: other.id, partner_name: "西川", partner_team: "合成北" },
+  ]);
+  const options = db.historicalSlotRegistrationOptions(store.getIdentitySlot(t.id, event, 1));
+  assert.equal(options.first[0].preferred, true);
+  assert.equal(options.guidance.first.hold, "");
+  assert.equal(options.registration.partner.allowed, true);
+  const data = { slot: 1, number: player.player_no, create_partner: true };
+  const preview = db.saveHistoricalIdentity(t.id, event, { ...data, preview: true }, "owner");
+  assert.equal(preview.partner?.name, "林 空");
+  const saved = db.saveHistoricalIdentity(t.id, event, { ...data, attested: true }, "owner");
+  assert.ok(!saved.error, saved.error);
+  assert.equal(saved.slots[0].player_id, player.id);
+  assert.equal(db.getPlayer(saved.slots[0].partner_player_id).name, "林 空");
+  const ambiguous = db.historicalSlotRegistrationOptions(store.getIdentitySlot(t.id, event, 2));
+  assert.equal(ambiguous.registration.partner.allowed, true);
+  assert.match(ambiguous.guidance.partner.hold, /姓と名/);
+  const input = { slot: 2, number: other.player_no, create_partner: true, preview: true };
+  assert.match(db.saveHistoricalIdentity(t.id, event, input, "owner").error, /姓と名/);
+  const corrected = db.saveHistoricalIdentity(t.id, event, { ...input, partner_profile: { name: "西　川" } }, "owner");
+  assert.ok(!corrected.error, corrected.error);
+  assert.equal(corrected.partner?.name, "西 川");
+});
+
 test("候補無しの出場枠から選手を作成して紐付け、確認と失敗では選手を作成しない", () => {
   const event = "女子登録確認シングルス";
   const existing = db.createPlayer({name:"合成 登録紺"});

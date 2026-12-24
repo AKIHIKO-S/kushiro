@@ -164,6 +164,9 @@ test("選手登録用の項目: 必須チェック・支部の保存・集計シ
   assert.match(send({ ...ok, furigana: "とうろくたろう" }, "op-f2").error, /せい/);
   assert.match(send({ ...ok, extra_json: { grade: "一般", first_time: "初めて" } }, "op-f3").error, /支部/);
   assert.match(send({ ...ok, extra_json: { grade: "一般", player_region: "釧路" } }, "op-f4").error, /初めて出場/);
+  const short = send({ ...ok, name: "林　空", furigana: "はやし そら" }, "op-short-name");
+  assert.ok(!short.error, short.error);
+  assert.equal(db.getEntrant(short.entrant_ids[0]).name, "林 空");
   const r = send({ ...ok, region: "釧路" }, "op-f5");
   assert.ok(!r.error, r.error);
   const e = db.getEntrant(r.entrant_ids[0]);

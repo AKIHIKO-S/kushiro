@@ -72,6 +72,16 @@ test("進学で学校が変わったとみられる人は、学年が合うと�
   assert.deepEqual(chain.links.map(l=>[l.tid,l.step]).sort(),[["mid",true],["new",true]]);
 });
 
+test("一括照合では姓と名が各1文字でも空白で区切られていれば照合し、姓だけの可能性がある枠は保留する", () => {
+  const players = [person("p1", "林 空")];
+  const records = [record("p1", "mid", "架空クラブ")];
+  const run = name => plan([entry("old", 1, name, "架空クラブ")], players, records);
+  assert.equal(run("林　空").links[0].id, "p1");
+  assert.equal(run("林 空").links[0].id, "p1");
+  assert.match(run("林空").held[0].reason, /姓だけ/);
+  assert.match(run("林").held[0].reason, /姓だけ/);
+});
+
 test("決め手が足りない枠は、理由を付けて照合しない",()=>{
   const taro=person("p1","架空 太郎",{gender:"male"}), seen=[record("p1","mid","架空クラブ")];
   const reason=(slot,players=[taro],records=seen,extra)=>{

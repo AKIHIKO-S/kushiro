@@ -14048,6 +14048,9 @@ function historicalIdentityCandidates(slot, {
     const same=exact.map(p=>({p,hit:matches(p)}))
       .sort((a,b)=>(b.hit?.rank||0)-(a.hit?.rank||0));
     const unique=same.filter(c=>c.hit).length===1 && !merged.some(old=>_playerNameKey(old.name)===key);
+    if ([...key].length === 2 && !historicalAffiliation.hasFullNameParts(name)) {
+      info.hold = "原本で姓と名を確認してください。新規登録する場合は姓と名の間に空白を入れてください。";
+    }
     if(historicalAffiliation.fullNameMatch(name,name)){
       if(!same.length)info.hold="氏名が一致する候補がありません。旧姓・旧字や読取結果を確認してください。";
       else if(!historicalAffiliation.teamKey(team))info.hold="当時の所属が不明です。申込名簿を確認してください。";
@@ -14142,9 +14145,12 @@ function historicalUnidentifiedName(name) {
 
 function historicalRegistrationProfile(rawName, team) {
   const name=normalizeName(rawName), key=_playerNameKey(name);
-  if (historicalUnidentifiedName(name) || !looksLikeValidPlayerName(name).ok || [...key].length<3 ||
+  if (historicalUnidentifiedName(name) || !looksLikeValidPlayerName(name).ok || [...key].length<2 ||
       /\d|[（）()・／/]|名無し|不明|未定|欠場|棄権|希望者/u.test(name)) {
     return {error:"原本の枠に、選手個人の正式な氏名が必要です"};
+  }
+  if (!historicalAffiliation.hasFullNameParts(name)) {
+    return {error:"姓と名の間に空白を入れてください。", needsSpace:true};
   }
   return {name,key,team};
 }
@@ -14158,7 +14164,9 @@ function historicalRegistrationReview(context,name,candidates) {
 
 function historicalRegistrationOption(context,name,team,id,candidates) {
   const manual_name = !id && historicalUnidentifiedName(name);
-  const allowed = manual_name || (!id && !historicalRegistrationProfile(name,team).error);
+  // 空白なしの2文字は、原本を確認して入力欄で区切りを補えるようにする。
+  const profile = !id && !manual_name ? historicalRegistrationProfile(name,team) : null;
+  const allowed = manual_name || !!profile && (!profile.error || profile.needsSpace === true);
   const review = allowed && !manual_name ? historicalRegistrationReview(context,name,candidates) : "";
   return {allowed,review,...(manual_name ? {manual_name:true} : {})};
 }
