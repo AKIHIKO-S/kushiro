@@ -40,6 +40,8 @@ test("運営限定・当時と現在・4月区切り・抽選と帳票",async t=
   assert.equal(login.status,200);
   const get=q=>fetch(url+"?"+new URLSearchParams(q),{headers:{Cookie:login.headers.get("set-cookie").split(";")[0]}});
   const {teams}=await (await get({})).json();
+  assert.equal(teams.find(t=>t.name==="以前の所属").size,1);
+  assert.equal(teams.find(t=>t.name==="合成Ａ").size,1);
   const team=teams.find(t=>t.name==="合成Ａ").id;
   assert.equal(teams.filter(t=>t.name==="合成 A").length,0);
   const past=await (await get({team})).json();

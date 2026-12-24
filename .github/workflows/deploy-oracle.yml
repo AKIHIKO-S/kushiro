@@ -161,7 +161,10 @@ jobs:
               sudo -u ktta node /opt/ktta/deploy/wait-for-health.js 3101
             fi
             # 番号は全ヘルスチェックが通過してから確定する。単独の再起動では変更しない。
-            sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
+            # 今回の所属歴表記の変更だけは、依頼により版番号を維持する。
+            if [ "$(sudo -u ktta git -C /opt/ktta log -1 --format=%s)" != "チームDBの所属歴を選手IDで集計して表示する（20261224）" ]; then
+              sudo -u ktta node /opt/ktta/lib/release-version.js "$RELEASE_BUMP"
+            fi
             # 試演サーバーには表示する版番号だけを渡す。
             if sudo systemctl is-active --quiet ktta-spectator-trial; then
               sudo install -o ktta-trial -g ktta-trial -m 0644 /var/data/ktta-release-version /var/lib/ktta-spectator-trial/ktta-release-version

@@ -20,7 +20,7 @@ window.KTTATeamLedger = function(root) {
   const norm=v=>v.normalize("NFKC").replace(/\s+/g,"").toLowerCase();
   const table=(labels,rows)=>rows.length?h("table",{},h("thead",{},h("tr",{},labels.map(l=>h("th",{scope:"col"},l)))),
     h("tbody",{},rows.map(cells=>h("tr",{},cells.map(v=>h("td",{},v)))))):hint("該当する記録はありません。");
-  const tabs=["総合","選手","大会・種目","ペア","対戦相性","試合明細","編成比較","所属履歴","申込・参加費","抽選参考"];
+  const tabs=["総合","選手","大会・種目","ペア","対戦相性","試合明細","編成比較","所属歴","申込・参加費","抽選参考"];
   let catalog, team="", year="", mode="past", selected=[], tab=0, compare="", seq=0, filter="", eventIndex="0";
   let result,sub,previousQuery;
   const options=()=>({team,mode,year,roster:selected.join(",")});
@@ -39,7 +39,7 @@ window.KTTATeamLedger = function(root) {
       filter=input.value;
       const rows=catalog.teams.filter(t=>[t.name,...t.aliases].some(name=>norm(name).includes(norm(filter))));
       count.textContent=rows.length+"チーム";
-      list.replaceChildren(...rows.slice(0,limit).map(t=>button([text("strong",t.name),text("span","現所属 "+t.size+"人　›")],()=>{
+      list.replaceChildren(...rows.slice(0,limit).map(t=>button([text("strong",t.name),text("span","所属歴 "+t.size+"人　›")],()=>{
         team=t.id;selected=[];compare="";tab=0;load();
       })));
       if(rows.length>limit) list.append(button("さらに表示",()=>show(limit+50)));
@@ -111,7 +111,7 @@ window.KTTATeamLedger = function(root) {
       h("div",{className:"tl-head"},text("h2",r.name),text("small",r.mode+"　"+(year?year+"年度":"通算")+(selected.length?"　選択"+selected.length+"人":"")),
         h("div",{className:"tl-summary"},text("strong",record(s)),text("b",rate(s)),text("span",s.tournaments+"大会"))),
       h("div",{className:"tl-mode"},button("当時の所属実績",()=>switchMode("past"),!current),button("現メンバーの戦力",()=>switchMode("current"),current)),
-      hint(current?"現在の所属選手をIDで追い、以前の所属先での試合も含めます。選択中の選手同士は除外します。":"大会当時の所属で集計。内部対戦・合同ペア・相手所属不明は勝率から除外します。"),
+      hint(current?"登録メンバーを選手IDで追い、以前の所属先での試合も含めます。選択中の選手同士は除外します。":"大会当時の所属で集計。内部対戦・合同ペア・相手所属不明は勝率から除外します。"),
       h("nav",{className:"tl-row","aria-label":"チーム分析"},tabs.map((v,i)=>button(v,()=>{tab=i;load();},tab===i))),
       body);
     if(tab===0) {
@@ -128,7 +128,7 @@ window.KTTATeamLedger = function(root) {
       body.append(title("出場メンバーの変化"),hint("前年度と選手IDを比較。初出場・不出場は移籍や卒業を意味しません。"),
         table(["年度","継続","前年なし","今年なし"],r.annual.filter(a=>a.retained!=null).map(a=>[a.label,a.retained,a.newFaces,a.absent])),
         title("選手ごとの成績"),hint("選手名を押すと試合を確認できます。ダブルスは選手ごとに表示し、チームでは1試合と数えます。"),
-        table(["選手・現在所属","勝敗","勝率"],r.roster.filter(p=>p.count||p.selected).map(p=>[
+        table(["選手・登録所属","勝敗","勝率"],r.roster.filter(p=>p.count||p.selected).map(p=>[
           [pick(p),text("small",p.current?"在籍":p.now||"所属未登録")],record(p),rate(p)])));
     } else if(tab===2) {
       body.append(title("種目別"),stats(r.events,(g,x)=>g.event===x.label),title("大会別"),
@@ -156,7 +156,7 @@ window.KTTATeamLedger = function(root) {
         stats(r.recent,(g,x)=>active(g)&&g.date>=r.since&&g.date<=r.day&&(g.opp.club||"所属不明")===x.label,"直近"));
     } else if(tab===5) games(r.games,"全試合");
     else if(tab===6) {
-      body.append(title("次回の編成を試す"),hint("現所属から最大6人。試算は保存されず、大会の名簿や順位は変わりません。"));
+      body.append(title("次回の編成を試す"),hint("編成対象の選手から最大6人。試算は保存されず、大会の名簿や順位は変わりません。"));
       if(!current) body.append(button("現メンバーに切り替える",()=>switchMode("current")));
       else {
         const people=r.roster.filter(p=>p.current);
