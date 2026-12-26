@@ -26,7 +26,19 @@ async function leaguePage(root) {
   const box = (...children) => el("div",{className:"kl-row"},
     children.map(child=>typeof child==="string" && child ? el("span",{},child) : child));
   const small = s => el("small",{},s);
-  const button = (s,fn,on=false) => el("button",{type:"button",className:on?"active":"",onclick:fn},s);
+  const button = (s,fn,primary=false) => el("button",{type:"button",className:primary?"primary":"",onclick:fn},s);
+  // 表示の切替と保存を区別し、件数や「保存済」が変わっても同じ選択肢へ戻す。
+  function toggle(label,key,selected,change) {
+    const b=button(label,async ()=>{
+      const focused=document.activeElement===b;
+      await change();
+      if(focused && !b.isConnected && document.activeElement===document.body)
+        root.querySelector('[data-switch="'+key+'"]')?.focus({preventScroll:true});
+    });
+    b.dataset.switch=key;
+    b.setAttribute("aria-pressed",String(selected));
+    return b;
+  }
   function select(options,value,change) {
     const node = el("select",{onchange:e=>change(e.target.value)},options.map(([id,name])=>new Option(name,id)));
     node.value = value;
@@ -122,7 +134,7 @@ async function leaguePage(root) {
     if(innerWidth<=800) {
       panel.scrollIntoView({block:"start"});
       panel.querySelector(".mobile").focus({preventScroll:true});
-    }
+    } else board.querySelector(".selected")?.focus({preventScroll:true});
   }
   function backToList(){
     expanded=false;
@@ -209,13 +221,13 @@ async function leaguePage(root) {
     panel.classList.toggle("expanded",expanded);
     const back=button("一覧へ戻る",backToList);
     back.className="mobile";
-    panel.append(back,el("h3",{},t.name+"　"+title(t.at)),small(t.organization),
-      data.plans.B?box("保存B "+title(saved(t,"B"))+" → "+slot+"案 "+title(t.at)+"　"+compare(t)):null,
-      box(prior(t)+" → 原則 "+title(t.proposal)),box("登録 "+t.members.length+"名",t.issue),
-      !info(t) && el("details",{},el("summary",{},"登録選手・過去のシングルス成績"),
+    panel.append(back,el("h3",{},t.name+"　"+title(t.at)),small(t.organization));
+    if(data.plans.B)panel.append(box("保存B "+title(saved(t,"B"))+" → "+slot+"案 "+title(t.at)+"　"+compare(t)));
+    panel.append(box(prior(t)+" → 原則 "+title(t.proposal)),box("登録 "+t.members.length+"名",t.issue));
+    const a=info(t);
+    if(!a)panel.append(el("details",{},el("summary",{},"登録選手・過去のシングルス成績"),
         ...t.members.map(m=>box(m.name,small(m.id && m.wins==null ? "ID連携済" : m.id ? m.wins+"勝 "+m.losses+"敗" : "ID未連携"))),
         small("開催日前のシングルス。不戦を除く。")));
-    const a=info(t);
     if(a) {
       const c=a.current;
       panel.append(box(el("b",{},"チームDBの提案 "+title(a.at)),a.at!==t.at?"配置中 "+title(t.at):delta(t)),
@@ -284,15 +296,17 @@ async function leaguePage(root) {
       if(i===8 && slot!=="D")return;
       if((i===3||i===4)&&!data.plans.B || i===5&&!data.plans.A)return;
       const count=teams.filter(test).length;
-      const b=button((i===1||i===2?"! ":"")+label+" "+count,()=>{
+      const b=toggle((i===1||i===2?"! ":"")+label+" "+count,"filter-"+i,i===filter,()=>{
         filter=i;expanded=false;render();
-      },i===filter);
+      });
       if(i===1||i===2)b.classList.add(i===1?"kl-error":"warn");
-      b.setAttribute("aria-pressed",String(i===filter));
       filters.append(b);
       options.push([i,label+" "+count+"組"]);
     });
-    const compact=select(options,filter,v=>{filter=+v;expanded=false;render();});
+    const compact=select(options,filter,v=>{
+      filter=+v;expanded=false;render();
+      filters.querySelector("select").focus({preventScroll:true});
+    });
     compact.setAttribute("aria-label","チームの絞り込み");
     filters.append(compact);
   }
@@ -411,7 +425,7 @@ async function leaguePage(root) {
         if (!points.value) return alert("スコアを選択してください");
         if (m.done && !confirm("この対戦の結果を訂正しますか？")) return;
         save({action:"score",match:m.id,home:+points.value});
-      });
+      },!m.done);
       board.append(el("div",{className:"kl-game"},small(m.label),el("b",{},m.p1_name),points,el("b",{},m.p2_name),submit));
     }
   }
@@ -487,16 +501,21 @@ async function leaguePage(root) {
       if(!data.previous.length)head.append(importPrevious());
     }
     controls.append(button("比較表を保存",exportTable));
-    const nav=el("nav",{},...["全体配置","比較台帳","要検討リスト","結果・順位"].slice(0,data.locked?4:3)
-      .map((v,i)=>button(v,()=>{view=i;filter=0;expanded=false;render()},view===i)));
+    const nav=el("nav",{ariaLabel:"リーグの表示"},...["全体配置","比較台帳","要検討リスト","結果・順位"].slice(0,data.locked?4:3)
+      .map((v,i)=>toggle(v,"view-"+i,view===i,()=>{view=i;filter=0;expanded=false;render()})));
     head.append(nav);
     if(view!==3 && !data.locked){
-      head.append(el("div",{className:"slots"},...["A","B","C"].map(s=>button(s+"案"+(data.plans[s]?" 保存済":""),()=>switchSlot(s),slot===s)),
-        button("D案 チームDB"+(data.plans.D?" 保存済":""),()=>analyze(),slot==="D"),
+      const slots=el("div",{className:"slots",role:"group",ariaLabel:"編成案"},
+        ...["A","B","C","D"].map(s=>{
+          const b=toggle(s==="D"?"D案 チームDB":s+"案","plan-"+s,slot===s,()=>s==="D"?analyze():switchSlot(s));
+          if(data.plans[s])b.append(el("span",{}," 保存済"));
+          return b;
+        }));
+      head.append(el("div",{className:"kl-plans"},slots,
         small(data.previous.length?"前回 "+(data.priorTitle||"順位表"):"前回確定順位なし")));
       if(slot==="D" && analysis) {
         const high=teams.filter(wide).length;
-        head.append(box(button("前回比2部以上 "+high+"組",()=>{filter=7;expanded=false;render();},filter===7),
+        head.append(box(toggle("前回比2部以上 "+high+"組","wide",filter===7,()=>{filter=7;expanded=false;render();}),
           "補正対象 "+analysis.rows.filter(r=>r.eligible).length+"組",
           button("戦力案を再計算",()=>analyze(true))),
           small((data.plans.D&&!dirty?"保存した配置を表示中。":"試算中。保存するまで既存案は変わりません。")+

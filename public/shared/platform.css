@@ -19,14 +19,13 @@
   body:has(>.kl,>main #idQueue) header a {min-height:44px;display:inline-flex;align-items:center}
   :is(.kl,main:has(#idQueue)) :is(button,select,input:not([type=checkbox],[type=radio])) {border-radius:10px;min-height:44px}
   :is(.kl,main:has(#idQueue)) h1 {font-size:clamp(24px,2.4vw,34px);color:var(--kt-ink)}
-  :is(.kl,main:has(#idQueue)) :is(.primary,button[aria-pressed=true]) {background:var(--kt-action);border-color:var(--kt-action);color:white}
   .tabs .tabs-in .tab,.v-bnav .v-bnav-btn {min-height:46px;border:0;border-radius:11px}
   .tabs .tabs-in .tab.active,.v-bnav .v-bnav-btn.active {background:var(--kt-tint);color:#07545b}
   .lv-controls :is(.lv-select,.lv-btn),.search-bar .input {border-radius:12px;min-height:44px}
   .lv-controls,.search-bar-in {gap:8px}
   .ref-head .ref-home {align-content:center}
   /* 観戦・記録・進行でも選択とフォーカスの違いを色以外で示す。 */
-  :is(.lv-controls,.tabs-in,.v-bnav,.kl,main:has(#idQueue)) :is(button,a):is(.active,[aria-pressed=true],[aria-current=page]) {font-weight:750;text-decoration:underline;text-underline-offset:4px}
+  :is(.lv-controls,.tabs-in,.v-bnav) :is(button,a):is(.active,[aria-pressed=true],[aria-current=page]) {font-weight:750;text-decoration:underline;text-underline-offset:4px}
   :is(.lv-shell,.kl,#tab-operations,.ref-head,main:has(#idQueue)) {font-variant-numeric:tabular-nums}
   :is(.lv-controls,.ref-head,.kl,main:has(#idQueue)) :is(h1,h2,button) {overflow-wrap:anywhere}
   :is(.modal,.kl,.tab-panel,.lv-shell,.ref-head,main) :is(button,a,summary):focus-visible {outline:3px solid #bd6200;outline-offset:2px}
@@ -45,7 +44,8 @@
 
   /* 表示を切り替える選択肢は、隣同士で一組に見えるよう両端だけ丸める。 */
   :is(#adminMode, #entryDesk :is(.kh-tabs,.ed-options,.es-nav,.es-seg,.es-metrics),
-      #tab-operations .od-desk .od-switch) {
+      #tab-operations .od-desk .od-switch, #league :is(nav,.slots),
+      .kt-history :is(.mode,.hb-workflow,.hb-views)) {
     gap:0;padding:0;border:0;background:none;min-width:0;flex-wrap:nowrap;
     & > button {
       min-height:46px;min-width:44px;margin:0;border:none;border-radius:0;box-shadow:none;transition:none;
@@ -75,6 +75,8 @@
   }
 
   /* 通常の操作は白地。取消・警告、照合候補の一覧は専用の配色を残す。 */
+  .kt-history button:is(.primary,.quiet,.row button):not(.hb-game-option,.hb-lane-id button,.danger),
+  #league :is(.controls,aside,.kl-row,.kl-game,details) button:not(.selected,.ledger,.case),
   :is(#entryDesk,.ed-sheet,.ed-drawer,.ed-undo) :is(.ed-btn,.ed-drawer__x,.kh-soon,.kh-switch span,.ed-alerts button.ed-chip,.es-button),
   :is(#tab-operations,#tab-tournaments,#tab-tournament-detail,#tab-entries,#tab-entrants,
       #tab-bracket-mgmt,#tab-import,html[data-app-mode] .modal) :is(.btn,.mp-btn,.od-duty button),
@@ -83,7 +85,7 @@
     &:not(:where(.ed-btn--danger,.btn-danger,.btn-warn,.od-amber,.es-link-candidates button)) {
       background:white;color:var(--kt-action);border:1px solid var(--kt-border)
     }
-    &:is(.ed-btn--main,.btn:not(.btn-ghost,.btn-danger,.btn-warn),.es-primary:not(.es-tool),.mp-action,.od-go,[aria-pressed=true]) {
+    &:is(:where(.kt-history,#league) .primary,.ed-btn--main,.btn:not(.btn-ghost,.btn-danger,.btn-warn),.es-primary:not(.es-tool),.mp-action,.od-go,[aria-pressed=true]) {
       background:var(--kt-action);color:white;border:1px solid var(--kt-action);font-weight:800;box-shadow:none
     }
     &:disabled {cursor:not-allowed;background:var(--kt-idle);color:#526473;border-color:var(--kt-line)}
@@ -92,6 +94,28 @@
       &:is(button:enabled,a[href]):hover {box-shadow:inset 0 0 0 1px currentColor}
     }
   }
+  /* 回戦と警告は件数に応じて折り返す。行が分かれても各選択肢の範囲を保つ。 */
+  #batch .hb-rounds,#league .filters {border:0;gap:5px}
+  #batch .hb-rounds {margin-block:8px}
+  #batch .hb-rounds button,#league .filters button,.kt-history .hb-game-options button {
+    min-height:46px;min-width:44px;border:0;border-radius:9px;font-weight:700;transition:none;
+    &:not(.warn,.kl-error) {color:var(--kt-label);background:var(--kt-idle)}
+    &:is([aria-current=true],[aria-pressed=true]) {color:white;background:var(--kt-action);font-weight:800}
+    & small {color:inherit}
+    @media (hover:hover) {
+      &:enabled:not(.warn,.kl-error,[aria-pressed=true],[aria-current=true]):hover {background:#dceeed;color:var(--kt-action)}
+    }
+  }
+  #batch .hb-rounds button {flex:1 1 78px;padding-inline:4px}
+  #batch .hb-lane-id button {border-radius:9px;min-height:46px;background:var(--warn);color:#684600;border:1px solid #9e7330}
+  #batch .hb-queue-item[aria-current=true] {background:var(--kt-tint);box-shadow:inset 0 -3px var(--kt-action)}
+  /* 照合欄の有無で幅が変わるため、画面幅にかかわらず数字を44px以上に保つ。 */
+  .kt-history .hb-game-count {container-type:inline-size}
+  @container (max-width:190px) {
+    .kt-history .hb-game-options {grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  #league .filters select {min-height:46px;border-radius:9px}
+  .kt-history button:focus-visible,#league button:focus-visible {outline:3px solid #bd6200;outline-offset:2px}
   .ed-drawer .ed-drawer__x {padding-inline:12px}
   #entryDesk .ed-alerts span.ed-chip {display:inline-flex;align-items:center;border:none;background:none;color:var(--kt-label)}
   #tab-operations :is(.card-head,#opMain .op-actions,#opMain .cb-row-foot) .btn {min-height:46px}

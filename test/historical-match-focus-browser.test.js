@@ -261,6 +261,12 @@ test("過去結果の試合ごと入力を375pxのブラウザーから実台帳
       assert.equal(sizes.length,4);
       assert.ok(sizes.every(size => size>=44));
     }
+    // 選択中のゲーム数と入力モードは同じ色を使い、上下に並ぶ数字を分離する。
+    const chosen = await page.locator("#batchFocusMode").evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.equal(await score(rightGames,3).evaluate(el => getComputedStyle(el).backgroundColor), chosen);
+    const first = await score(leftGames,0).boundingBox();
+    const third = await score(leftGames,2).boundingBox();
+    assert.ok(third.y > first.y + first.height);
     await assertMobileWidth(page, "左右のゲーム数入力");
     await capture(page, "修正後のゲーム数0対3");
     await page.setViewportSize({ width: 1440, height: 900 });

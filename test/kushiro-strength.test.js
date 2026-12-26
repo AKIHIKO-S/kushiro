@@ -102,7 +102,21 @@ test("D案は管理者限定で試算。保存前後でA〜Cと対戦を維持�
       assert.equal(await page.locator(".cells button").count(),12);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       if(process.env.KTTA_KL_SHOTS)await page.screenshot({path:process.env.KTTA_KL_SHOTS+"/20261221_全体"+width+".png"});
+      // 再描画・戦力再取得のどちらでも選択とキー操作を引き継ぐ。
+      for(const key of ["plan-A","plan-B","plan-C","plan-D","view-1","view-2","view-0"]){
+        const choice=page.locator('[data-switch="'+key+'"]');
+        await choice.press("Enter");
+        await page.locator('[data-switch="'+key+'"][aria-pressed=true]:focus').waitFor();
+        assert.ok(await choice.evaluate(el=>el.offsetHeight>=44));
+      }
+      if(width===375){
+        const filter=page.getByLabel("チームの絞り込み");
+        assert.ok(await filter.evaluate(el=>el.offsetHeight>=44));
+        await filter.selectOption("2");
+        await filter.selectOption("0");
+      }
       await page.locator(".cells button").first().click();
+      assert.doesNotMatch(await page.locator("aside").innerText(),/false|null|undefined/);
       await page.locator("aside").getByText("選手別の集計内訳").click();
       if(process.env.KTTA_KL_SHOTS)await page.screenshot({path:process.env.KTTA_KL_SHOTS+"/20261221_理由"+width+".png"});
       await page.locator("aside label select").first().selectOption("2");
