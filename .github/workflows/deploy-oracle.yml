@@ -151,8 +151,11 @@ jobs:
             sudo -u ktta bash -c 'git -C /opt/ktta rev-parse HEAD > /opt/ktta/.last_good_sha'
             sudo -u ktta git -C /opt/ktta switch --detach "$DEPLOY_SHA"
 
-            # 依存更新
-            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --ignore-scripts --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
+            # npm 10 と 11 の補助情報の差でロックを書き換えない。導入内容と SQLite の起動も再起動前に確認する。
+            sudo -u ktta npm install --no-save --omit=dev --ignore-scripts --no-audit --no-fund
+            sudo -u ktta git diff --exit-code --quiet -- package-lock.json
+            sudo -u ktta npm ls --omit=dev --depth=0
+            sudo -u ktta node -e 'require("better-sqlite3")(":memory:").close()'
 
             # サービス再起動
             sudo /bin/systemctl restart ktta
