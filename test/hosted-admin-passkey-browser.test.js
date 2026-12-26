@@ -243,7 +243,8 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
   delete process.env.KTTA_APP_MODE;
   try {
     await page.goto(origin + "/admin/?fixture=mode-switch#desk");
-    const modes = page.locator(".admin-mode:visible").first();
+    await account.click();
+    const modes = page.getByRole("dialog", {name:"アカウント", exact:true}).locator(".admin-mode");
     const full = modes.getByRole("button", { name: /大会運営/ });
     const entry = modes.getByRole("button", { name: /申込集計/ });
     await full.waitFor();
@@ -256,13 +257,15 @@ test("ブラウザ: パスキー登録、台帳の整備、オーナー権限付
       }
     });
     await full.click();
-    await modes.locator('button[aria-pressed="true"]').filter({ hasText: "大会運営" }).waitFor();
+    await page.waitForFunction(() => document.documentElement.dataset.appMode === "full" && document.documentElement.dataset.operatorRole === "owner");
     await account.click();
+    await modes.locator('button[aria-pressed="true"]').filter({ hasText: "大会運営" }).waitFor();
     await page.getByRole("dialog", { name: "アカウント", exact: true })
       .getByRole("button", { name: "ログイン履歴", exact: true }).click();
     await loginHistory.locator("time").first().waitFor();
     await loginHistory.getByRole("button", { name: "閉じる", exact: true }).click();
     page.once("dialog", d => d.accept());
+    await account.click();
     await entry.click();
     await page.waitForFunction(() => document.documentElement.dataset.appMode === "entry" && document.documentElement.dataset.operatorRole === "owner");
     assert.equal(await page.getByLabel("オーナーキー", { exact: true }).count(), 0);

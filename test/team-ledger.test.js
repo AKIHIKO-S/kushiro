@@ -85,7 +85,7 @@ test("運営限定・当時と現在・4月区切り・抽選と帳票",async t=
       await host.getByText("現メンバーの戦力",{exact:true}).click();
       await host.locator(".tl-summary strong").filter({hasText:"2勝"}).waitFor();
       if(process.env.KTTA_TEAM_SHOTS) await page.screenshot({path:process.env.KTTA_TEAM_SHOTS+"/"+width+".png"});
-      for (const item of ["選手","大会・種目","ペア","対戦相性","試合明細","編成比較","所属履歴","申込・参加費","抽選参考"]) {
+      for (const item of ["選手","大会・種目","ペア","対戦相性","試合明細","編成比較","所属歴","申込・参加費","抽選参考"]) {
         await host.locator("nav").getByText(item,{exact:true}).click();
         await host.locator("nav button[aria-pressed=true]").filter({hasText:item}).waitFor();
         assert.ok(await host.evaluate(el=>el.scrollWidth<=el.clientWidth+1),item);
