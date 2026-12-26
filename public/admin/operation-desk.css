@@ -209,3 +209,50 @@
   .od-desk .od-top {gap:8px}
   .od-desk .od-controls {gap:4px}
 }
+
+/* 選手DBと同じ操作色。種目の識別色、審判の警告、追加台の色は残す。 */
+@media screen {
+  .cb-call-modal .cb-matches {max-height:clamp(160px,calc(100dvh - 620px),240px);overscroll-behavior:contain}
+  .cb-call-modal .cb-events {display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+  .cb-call-modal .cb-events:empty {display:none}
+  .cb-call-modal .cb-events button {font-size:13px;padding:5px 9px;white-space:normal;transition:none}
+  .cb-call-modal .cb-picker {border-radius:9px}
+  .cb-call-modal .cb-picker[aria-pressed=true] {background:var(--kt-tint);color:var(--kt-action)}
+  .cb-call-modal :is(.cb-picker,.table-chip):focus-visible {outline:3px solid #bd6200;outline-offset:-3px}
+  .cb-call-modal .cb-table-choices .table-chip {min-height:44px;border-radius:9px}
+  .cb-call-modal .cb-table-choices .table-chip.selected {background:var(--kt-action);border-color:var(--kt-action)}
+  .cb-call-modal .cb-call-footer {background:white}
+  .cb-call-modal .cb-call-footer .btn {transition:none}
+  .cb-call-modal .modal-foot {background:white;border-top:1px solid var(--kt-line)}
+  .cb-call-modal .cb-call-choice .od-side {display:flex;flex-wrap:wrap;justify-content:center;column-gap:5px}
+  .cb-call-modal .cb-call-choice .od-slot {color:var(--kt-action)}
+  .cb-call-modal .cb-call-choice .od-side span {overflow-wrap:anywhere}
+  .od-result :is(.modal-body,.modal-foot) {overflow-wrap:anywhere}
+  .od-result .mp-scores button {border-radius:9px;min-height:46px}
+  .od-result .mp-scores [data-score] {font-size:23px;line-height:1.2;font-weight:800;min-height:50px;background:var(--kt-idle);color:var(--kt-ink);border-color:transparent}
+  .od-result .mp-scores [data-score]:active {color:white;background:var(--kt-action)}
+  .od-result .mp-scores .mp-player {border-color:var(--kt-action);background:white}
+  .od-result .mp-scores .mp-winner {background:var(--kt-tint);color:var(--kt-action)}
+  .od-result .mp-scores .mp-btn:not([data-score]) {margin-top:5px;color:#734807;border-color:#cbaf79}
+  .od-result .modal-foot .mp-buttons {width:100%;justify-content:space-between}
+  .od-result .score-side {min-width:0;container-type:inline-size}
+  .od-input-modes {display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;margin-bottom:12px}
+  .od-input-modes > div {display:flex;gap:4px}
+  .od-result .score-side .score-num {height:60px;font-size:34px}
+  .od-games {display:grid;grid-template-columns:repeat(2,1fr);gap:5px;margin:8px auto 0;max-width:230px}
+  .od-games button {min-height:46px;background:var(--kt-idle);color:var(--kt-label);font:700 19px/1.2 var(--st-jp);border-radius:9px;border:none;cursor:pointer}
+  .od-games button[aria-pressed=true] {background:var(--kt-action);color:white}
+  @container (min-width:196px) {.od-games {grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:1fr}}
+  @media (max-width:540px) {
+    .od-result .modal-box :is(.modal-body,.modal-head,.modal-foot) {padding:10px 12px}
+    .od-result .modal-box .btn {font-size:13px;padding-inline:6px;white-space:normal}
+    .od-result .modal-box .mp-buttons .mp-btn {padding-inline:8px;font-size:14px}
+    .od-input-modes > div {width:100%}
+    .od-input-modes .btn {flex:auto;padding-inline:3px}
+    .od-result .mp-stack {gap:9px}
+    .od-result .mp-summary {padding:8px}
+    .cb-call-modal .cb-events {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+    .cb-call-modal .cb-events button {padding-inline:3px;text-wrap:balance}
+    .cb-call-modal .cb-events button:last-child:nth-child(odd) {grid-column:1/-1}
+  }
+}

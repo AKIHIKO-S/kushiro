@@ -10309,12 +10309,14 @@ const O = {
  const optionsFor = no => fromCourt && standby.has(no) ? candidates.filter(m=>!assigned(m)) : candidates;
  let callable = optionsFor(opts.table);
  const total = (data?.excluded || 0) + snapshot.callable.length;
- const countLabel = h("div", { className:"field-label" });
- const updateCount = () => {
+ const countLabel = h("div", { className:"field-label", role:"status" });
+ const updateCount = shown => {
    const hidden = total - callable.length;
-   countLabel.textContent = "呼出可 "+callable.length+"試合"+(hidden?"　待機中など "+hidden+"試合を除外":"");
+   countLabel.textContent = shown === callable.length
+     ? (fromCourt ? "呼出可 "+shown+"試合"+(hidden?"　待機中など "+hidden+"試合を除外":"") : "対戦を選ぶ　"+shown+"試合")
+     : "検索結果 "+shown+"試合　全"+callable.length+"試合";
  };
- updateCount();
+
  const stale = message => { toast(message,"warn"); O.reload(); };
  if (opts.table && !snapshot.tables.some(t=>t.table_no===opts.table && !t.match))
    return stale("この台はすでに使用中です。空き台を選んでください。");
@@ -10339,46 +10341,59 @@ const O = {
 
  // ===== ① 対戦ピッカー (種目チップで切替+クリックで選択) =====
  let evFilter = (opts.match && opts.match.event) || "all";   // コート選択起点は「すべて」から種目で絞れる
- const evChipsWrap = h("div", { style: { display: "flex", gap: "5px", flexWrap: "wrap", margin: "0 0 6px" } });
- const matchListWrap = h("div", { style: { maxHeight: "240px", overflowY: "auto",
+ const evChipsWrap = h("div", { className:"cb-events", role:"group", "aria-label":"種目で絞り込み" });
+ const matchListWrap = h("div", { className:"cb-matches", style: { overflowY: "auto",
    border: "1px solid var(--border)", borderRadius: "4px", padding: "6px", background: "#fff" } });
  const search = h("input", { type:"search", className:"input cb-call-search", "aria-label":"呼べる対戦を検索",
    placeholder:"氏名・所属・原本番号で検索", autocomplete:"off" });
  const norm = value => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s/g,"");
- const visible = m => {
-   const term=norm(search.value);
-   return (evFilter==="all" || (m.event||"その他")===evFilter) &&
-     (!term || [m.player1_name,m.player2_name,m.player1_team,m.player2_team,m.event,
-        m.player1_bracket_number || m.entrant1_bracket_number,m.player2_bracket_number || m.entrant2_bracket_number]
-       .some(value=>norm(value).includes(term)));
- };
+ // 候補はこの画面を開いた時点のもの。入力のたびに全員の氏名・番号を変換し直さない。
+ const searchKeys = new Map(candidates.map(m => [m, [
+   m.player1_name,m.player2_name,m.player1_team,m.player2_team,m.event,m.round,
+   m.player1_furigana,m.player2_furigana,m.player1_partner_name,m.player2_partner_name,
+   m.player1_bracket_number || m.entrant1_bracket_number,m.player2_bracket_number || m.entrant2_bracket_number
+ ].map(norm)]));
+ let term = "";
+ const visible = m => (evFilter==="all" || (m.event||"その他")===evFilter) &&
+   (!term || searchKeys.get(m).some(value=>value.includes(term)));
  const filter = () => {
+   term=norm(search.value);
    if (selMatch && !visible(selMatch)) { selMatch=null; extraTables=[]; refreshChips(); }
+   renderMatchList();
    onMatchChange();
    matchListWrap.scrollTop=0;
  };
  search.addEventListener("input",filter);
  const renderEvChips = () => {
    evChipsWrap.replaceChildren();
-   const cnt = {};
+   const cnt = Object.create(null);
    callable.forEach(m => { const ev = m.event || "その他"; cnt[ev] = (cnt[ev] || 0) + 1; });
    const evs = Object.keys(cnt);
    if (evs.length <= 1) return;   // 1種目なら切替不要
    const chip = (key, label, n) => h("button", {
      className: "btn btn-sm" + (evFilter === key ? "" : " btn-ghost"),
-     style: { fontSize: "12px", padding: "3px 10px" },
-     onClick: () => { evFilter = key; renderEvChips(); filter(); } },
+     type:"button", "aria-pressed":String(evFilter===key),
+     onClick: () => {
+       if (evFilter===key) return;
+       evFilter = key; renderEvChips(); filter();
+       evChipsWrap.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+     } },
      evFilter === key || key === "all" ? label : TT.courtBoard.eventText(label), n != null ? " (" + n + ")" : "");
    evChipsWrap.appendChild(chip("all", "すべて", callable.length));
    evs.forEach(ev => evChipsWrap.appendChild(chip(ev, ev, cnt[ev])));
  };
+ // 検索時は同じ候補の氏名やペアの要素を再利用する。閉じれば一覧ごと破棄される。
+ const matchButtons = new Map();
  const renderMatchList = () => {
-   matchListWrap.innerHTML = "";
-   const byEv = {};
-   callable.filter(visible)
-     .forEach(m => { (byEv[m.event || "その他"] = byEv[m.event || "その他"] || []).push(m); });
+   matchListWrap.replaceChildren();
+   const byEv = Object.create(null);
+   const shown = callable.filter(visible);
+   updateCount(shown.length);
+   shown.forEach(m => { (byEv[m.event || "その他"] = byEv[m.event || "その他"] || []).push(m); });
    if (!Object.keys(byEv).length) {
-     matchListWrap.appendChild(h("div", { className: "text-sub", style: { padding: "10px" } }, "この種目に呼べる対戦はありません"));
+     matchListWrap.appendChild(h("div", { className: "text-sub", style: { padding: "10px" } }, "条件に合う対戦がありません", h("button",{className:"btn btn-ghost", type:"button", onClick:()=>{
+       search.value=""; evFilter="all"; renderEvChips(); filter(); search.focus();
+     }},"絞り込みを解除")));
    }
    Object.entries(byEv).forEach(([ev, ms]) => {
      matchListWrap.appendChild(h("div", { style: { display: "flex", alignItems: "center", gap: "6px",
@@ -10387,27 +10402,38 @@ const O = {
        h("span", { className: "text-xs text-sub" }, "(" + ms.length + ")")));
      ms.forEach(m => {
        const blocked = (m.blocks || []).length > 0;
-       const isSel = selMatch && selMatch.id === m.id;
+       const isSel = selMatch?.id === m.id;
+       const existing = matchButtons.get(m);
+       if (existing) {
+         existing.setAttribute("aria-pressed",String(isSel));
+         matchListWrap.appendChild(existing);
+         return;
+       }
        const num1 = m.player1_bracket_number || m.entrant1_bracket_number;
        const num2 = m.player2_bracket_number || m.entrant2_bracket_number;
-       matchListWrap.appendChild(h("button", {
+       const row = h("button", {
          type: "button", className: "cb-picker", "aria-pressed": String(!!isSel),
-         onClick: () => {
-           if (selMatch?.id!==m.id) { extraTables=[]; refreshChips(); }
+         onClick: e => {
+           // 行を作り直すと長い一覧のスクロールとキーボードの位置を失う。
+           if (selMatch?.id===m.id) return;
+           matchListWrap.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed","false");
+           e.currentTarget.setAttribute("aria-pressed","true");
+           if (extraTables.length) { extraTables=[]; refreshChips(); }
            selMatch = m;
            onMatchChange();
-           matchListWrap.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
          } },
          h("span", { className: "round-badge" }, m.round || ""),
          TT.operationDesk.matchup(m, [num1, num2]),
-         blocked ? h("span", { className: "cb-limit" }, "呼出制限") : null));
+         blocked ? h("span", { className: "cb-limit" }, "呼出制限") : null);
+       matchButtons.set(m,row);
+       matchListWrap.appendChild(row);
      });
    });
  };
 
  // ===== ② コートチップ =====
  const tableChips = h("div", { className: "cb-table-choices", style: { display: "grid",
-   gridTemplateColumns: `repeat(${cols}, minmax(28px, 1fr))`, gap: "4px", background: "#f8fafc",
+   gridTemplateColumns: `repeat(${cols}, minmax(44px, 1fr))`, gap: "4px", background: "#f8fafc",
    padding: "8px", borderRadius: "6px", maxHeight: "200px", overflowY: "auto" } });
  const chipMap = {};
  const refreshChips = () => {
@@ -10438,8 +10464,8 @@ const O = {
            if (!callable.includes(selMatch)) selMatch = null;
            if (!callable.some(m => (m.event||"その他") === evFilter)) evFilter = "all";
            renderEvChips();
+           renderMatchList();
            onMatchChange();
-           updateCount();
          }
          const idx = extraTables.indexOf(t.table_no);
          if (idx >= 0) extraTables.splice(idx, 1);
@@ -10483,7 +10509,8 @@ const O = {
  const refreshRefUI = () => {
    const mkTab = (key, label) => h("button", {
      className: "btn btn-sm" + (refSource === key ? "" : " btn-ghost"),
-     onClick: () => { refSource = key; selectedRefereeId = ""; manualRefName = ""; refPool.value=""; refAny.value=""; refAnyList.replaceChildren(); refreshRefUI(); updateFoot(); } }, label);
+     type:"button", "aria-pressed":String(refSource===key),
+     onClick: () => { if (refSource===key) return; refSource = key; selectedRefereeId = ""; manualRefName = ""; refPool.value=""; refAny.value=""; refAnyList.replaceChildren(); refreshRefUI(); updateFoot(); refSection.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true}); } }, label);
    const tabs = h("div", { className: "flex gap-1 mb-2 flex-wrap" },
      mkTab("auto", "自動 (同コート敗者)"), mkTab("pool", "審判候補"),
      mkTab("any", "DB から検索"), mkTab("manual", "手動入力 (DB外可)"), mkTab("none", "審判なし"));
@@ -10532,7 +10559,8 @@ const O = {
    printBtn.textContent = data?.printer ? "呼んで本部で印刷" : "呼んで印刷";
    picked.replaceChildren(selectedTable ? selectedTable+"番台　" : "台を選択　");
    if (selMatch) {
-     picked.append(TT.courtBoard.eventText(selMatch.event || "その他"), "　" + (selMatch.round || ""), TT.operationDesk.matchup(selMatch));
+     picked.append(TT.courtBoard.eventText(selMatch.event || "その他"), "　" + (selMatch.round || ""), TT.operationDesk.matchup(selMatch, [selMatch.player1_bracket_number || selMatch.entrant1_bracket_number,
+       selMatch.player2_bracket_number || selMatch.entrant2_bracket_number]));
    } else {
      picked.append("対戦を選んでください");
    }
@@ -10549,7 +10577,6 @@ const O = {
    callBtn.classList.toggle("btn-danger", !!blocked);
  };
  const onMatchChange = () => {
-   renderMatchList();
    const blocks = selMatch ? (selMatch.blocks || []) : [];
    warnEl.innerHTML = "";
    if (blocks.length) {
@@ -10562,7 +10589,7 @@ const O = {
    updateFoot();
  };
 
- renderEvChips(); refreshChips(); refreshRefUI(); onMatchChange();
+ renderEvChips(); renderMatchList(); refreshChips(); refreshRefUI(); onMatchChange();
 
  const useSummary = fromCourt || !!(selectedTable && selMatch && !selMatch.is_blocked);
  const settings = h(useSummary ? "details" : "div",{className:"cb-call-settings"},
@@ -10572,7 +10599,7 @@ const O = {
  const body = h("div", {className:"cb-call-body"},
    warnEl,
    h("div", { className: "field" },
-     fromCourt ? countLabel : h("div", { className: "field-label" }, "① 対戦を選ぶ"),
+     countLabel,
      evChipsWrap, search, matchListWrap),
    A.entryOnly ? null : dutyLine,settings
  );
@@ -10629,6 +10656,12 @@ const O = {
  // 場合に querySelector だと親オーバーレイを閉じてしまうため、自分のモーダルを直接保持して閉じる。
  const flowModal = openModal(selectedTable ? `コート ${selectedTable} に試合を呼ぶ` : "試合を呼ぶ", body, foot, {trapFocus:true,canDismiss:()=>!sending});
  flowModal.classList.add("cb-call-modal");
+ // 呼出順から開く場合も、選んだ行を一覧内で見える位置にする。
+ settings.addEventListener("toggle",()=>{
+   if (settings.open) tableChips.querySelector(".selected")?.scrollIntoView({block:"nearest",inline:"center"});
+ });
+ const selected = matchListWrap.querySelector('[aria-pressed="true"]');
+ if (selected) matchListWrap.scrollTop = selected.getBoundingClientRect().top - matchListWrap.getBoundingClientRect().top - 8;
  updateFoot();
  },
 
@@ -11664,7 +11697,7 @@ const O = {
  };
  const foot = h("div", { className: "flex gap-2", style: { width: "100%", justifyContent: "flex-end" } },
  h("button", { className: "btn btn-ok", onClick: submit }, isCorrect ? "団体戦の結果を修正" : "団体戦の結果を確定"));
- openModal(isCorrect ? "団体戦 結果修正" : "団体戦 結果入力", container, foot);
+ openModal(isCorrect ? "団体戦 結果修正" : "団体戦 結果入力", container, foot).classList.add("od-result");
  },
 
  // ── 結果入力 ──
@@ -11677,6 +11710,8 @@ const O = {
  if (teamEv) return O.openTeamResultInput(m, teamEv);
  let bestOfGames = 5;   // 5セット or 3セット (表示の目安)
  let mode = "simple";   // winner (勝者のみ) | simple (セット数直接入力) | detail (各セット点数)
+ // 入力方式を往復しても、同じ試合のダイアログ内だけ下書きを保持する。
+ const points = new Map();
  let p1Sets = 0, p2Sets = 0;
  let winnerOnlySlot = 0; // 勝者のみモードで選ばれた勝者 (1|2)
 
@@ -11685,23 +11720,17 @@ const O = {
  // 勝者を数字から自動判定 (多い方が勝者)
  const winnerSlot = p1Sets > p2Sets ? 1 : (p2Sets > p1Sets ? 2 : 0);
 
- // 切替ヘッダー (セット制 + 入力モード)
- const header = h("div", { className: "flex gap-2 mb-3 flex-wrap" },
- mode === "winner" ? null : h("div", { className: "flex gap-1" },
- h("button", { className: "btn btn-sm" + (bestOfGames === 5 ? "" : " btn-ghost"),
- onClick: () => { bestOfGames = 5; refresh(); } }, "5セット制"),
- h("button", { className: "btn btn-sm" + (bestOfGames === 3 ? "" : " btn-ghost"),
- onClick: () => { bestOfGames = 3; refresh(); } }, "3セット制"),
- ),
- h("div", { className: "flex gap-1", style: { marginLeft: "auto" } },
- h("button", { className: "btn btn-sm" + (mode === "winner" ? "" : " btn-ghost"),
- onClick: () => { mode = "winner"; refresh(); } }, "勝者のみ"),
- h("button", { className: "btn btn-sm" + (mode === "simple" ? "" : " btn-ghost"),
- onClick: () => { mode = "simple"; refresh(); } }, "セット数"),
- h("button", { className: "btn btn-sm" + (mode === "detail" ? "" : " btn-ghost"),
- onClick: () => { mode = "detail"; refresh(); } }, "各セット点数"),
- ),
- );
+ const option = (label,active,change) => h("button",{
+   type:"button",className:"btn btn-sm"+(active?"":" btn-ghost"),"aria-pressed":String(active),
+   onClick:()=>{ if (!active) { change(); refresh(); } }
+ },label);
+ const header = h("div", {className:"od-input-modes"},
+   mode === "winner" ? null : h("div", {role:"group","aria-label":"試合形式"},
+     [5,3].map(n=>option(n+"ゲーム制",bestOfGames===n,()=>{bestOfGames=n;}))),
+   h("div", {role:"group","aria-label":"入力方式"},
+     option("勝者のみ",mode==="winner",()=>{mode="winner";}),
+     option("ゲーム数",mode==="simple",()=>{mode="simple";}),
+     option("各ゲームの得点",mode==="detail",()=>{mode="detail";})));
 
  // 対戦見出し
  const matchInfo = h("div", { className: "mb-2 cb-input-info" },
@@ -11738,65 +11767,55 @@ const O = {
      h("div", { className: "wo-vs" }, "VS"),
      mkWO(2, m.player2_name, m.player2_team)),
    h("div", { className: "score-hint" },
-     "セット数が不要な場合に。勝った選手を選んで「結果を確定」してください。"));
+     "ゲーム数が不要な場合に。勝った選手を選んで「結果を確定」してください。"));
  } else if (mode === "simple") {
- // ★ セットカウント 直接入力 (大きい数字入力ボックス)。勝者は自動判定
+ // タップと直接入力を同じ入力欄に集約し、左右の得点と勝者表示を同期する。
+ const side = (slot, label, value) => {
+   const keys = h("div",{className:"od-games",role:"group","aria-label":label+"のゲーム数"});
+   const field = h("input",{type:"number",className:"score-num",id:"p"+slot+"Num",
+     "aria-label":label+"の獲得ゲーム数", min:0,max:5,value:Number.isFinite(value)?String(value):"",inputmode:"numeric",
+     onFocus:e=>e.target.select(),
+     onInput:()=>{
+       if (slot===1) p1Sets=field.valueAsNumber; else p2Sets=field.valueAsNumber;
+       for (const key of keys.children) key.setAttribute("aria-pressed",String(field.value===key.textContent));
+       inputs.querySelector("#side1").classList.toggle("is-winner",p1Sets>p2Sets);
+       inputs.querySelector("#side2").classList.toggle("is-winner",p2Sets>p1Sets);
+     }});
+   for (let n=0;n<=winsToTake;n++) keys.append(h("button",{type:"button","aria-pressed":String(value===n),
+     onClick:()=>{field.value=String(n); field.dispatchEvent(new Event("input"));}},String(n)));
+   return h("div",{className:"score-side"+(winnerSlot===slot?" is-winner":""),id:"side"+slot},
+     h("div",{className:"score-name"},label),field,keys);
+ };
  inputs = h("div", {},
- h("div", { className: "score-entry" },
- h("div", { className: "score-side" + (winnerSlot === 1 ? " is-winner" : ""), id: "side1" },
- h("div", { className: "score-name" }, m.player1_name),
- h("input", { type: "number", className: "score-num", id: "p1Num",
- "aria-label": (m.player1_name || "選手1") + "の獲得セット数",
- min: 0, max: 5, value: String(p1Sets),
- inputmode: "numeric", pattern: "[0-9]*",
- onInput: (e) => {
-   p1Sets = parseInt(e.target.value) || 0;
-   // 勝者ハイライトのみ即時更新 (フォーカスは維持)
-   const w = p1Sets > p2Sets ? 1 : (p2Sets > p1Sets ? 2 : 0);
-   document.getElementById("side1")?.classList.toggle("is-winner", w === 1);
-   document.getElementById("side2")?.classList.toggle("is-winner", w === 2);
- } }),
- ),
- h("div", { className: "score-vs" }, "vs"),
- h("div", { className: "score-side" + (winnerSlot === 2 ? " is-winner" : ""), id: "side2" },
- h("div", { className: "score-name" }, m.player2_name),
- h("input", { type: "number", className: "score-num", id: "p2Num",
- "aria-label": (m.player2_name || "選手2") + "の獲得セット数",
- min: 0, max: 5, value: String(p2Sets),
- inputmode: "numeric", pattern: "[0-9]*",
- onInput: (e) => {
-   p2Sets = parseInt(e.target.value) || 0;
-   const w = p1Sets > p2Sets ? 1 : (p2Sets > p1Sets ? 2 : 0);
-   document.getElementById("side1")?.classList.toggle("is-winner", w === 1);
-   document.getElementById("side2")?.classList.toggle("is-winner", w === 2);
- } }),
- ),
- ),
- h("div", { className: "score-hint" },
- `${bestOfGames}セット制 (${winsToTake}本先取)。獲得セット数を直接入力してください。多い方が勝者です。`),
- );
+   h("div",{className:"score-entry"},side(1,m.player1_name||"選手1",p1Sets),
+     h("div",{className:"score-vs"},"対"),side(2,m.player2_name||"選手2",p2Sets)),
+   h("div",{className:"score-hint"},winsToTake+"本先取。左右のゲーム数を選ぶか、数字を直接入力してください。"));
  } else {
  // 各セット点数入力 (任意) — 0〜11 のドロップダウンで選択 (#249)
  const setInputs = h("div", { className: "result-input-grid" });
- const ptSel = (id) => {
- const s = h("select", { id, className: "score-num" });
+ const ptSel = (game,side) => {
+ const id = "rs"+game+"P"+side;
+ const s = h("select", { id, className: "score-num",
+   "aria-label":"第"+game+"ゲーム "+(side===1?"左":"右")+"の得点",
+   onChange:()=>points.set(id,s.value) });
  s.appendChild(h("option", { value: "" }, "-"));
  for (let v = 0; v <= 11; v++) s.appendChild(h("option", { value: String(v) }, String(v)));
+ s.value=points.get(id) || "";
  return s;
  };
  for (let i = 1; i <= bestOfGames; i++) {
  setInputs.appendChild(h("span", { className: "text-xs text-sub" }, `S${i}`));
- setInputs.appendChild(ptSel(`rs${i}P1`));
+ setInputs.appendChild(ptSel(i,1));
  setInputs.appendChild(h("span", { className: "text-center" }, "-"));
- setInputs.appendChild(ptSel(`rs${i}P2`));
+ setInputs.appendChild(ptSel(i,2));
  }
  inputs = h("div", { className: "field" },
  h("div", { className: "flex gap-2 mb-2", style: { fontSize: "13px", fontWeight: 700,
    justifyContent: "space-between" } },
-   h("span", {}, m.player1_name), h("span", {}, "各セット点数"), h("span", {}, m.player2_name)),
+   h("span", {}, m.player1_name), h("span", {}, "各ゲームの得点"), h("span", {}, m.player2_name)),
  setInputs,
  h("div", { className: "text-xs text-sub mt-1" },
- `空欄のセットはスキップ。点数の多い方がそのセットの勝ち→自動集計します。`),
+ `入力したゲームの得点から勝敗を集計します。`),
  );
  }
 
@@ -11804,7 +11823,11 @@ const O = {
  };
 
  let bodyContainer = h("div", {});
- const refresh = () => { bodyContainer.innerHTML = ""; bodyContainer.appendChild(renderBody()); };
+ const refresh = () => {
+   const active = bodyContainer.contains(document.activeElement) ? document.activeElement.textContent : "";
+   bodyContainer.replaceChildren(renderBody());
+   if (active) Array.from(bodyContainer.querySelectorAll("button[aria-pressed]")).find(b=>b.textContent===active)?.focus({preventScroll:true});
+ };
  refresh();
 
  const submitNormal = async () => {
@@ -11824,13 +11847,15 @@ const O = {
  }
  const w1 = sets.filter(s => s[0] > s[1]).length;
  const w2 = sets.filter(s => s[1] > s[0]).length;
- if (w1 === w2) return toast("勝敗が決していません (セット数を確認)", "err");
+ if (w1 === w2) return toast("勝敗が決していません (ゲーム数を確認)", "err");
  winnerSlot = w1 > w2 ? 1 : 2;
  wsCount = Math.max(w1, w2);
  lsCount = Math.min(w1, w2);
  } else {
- // セット数 直接入力。多い方が勝者
- if (p1Sets === p2Sets) return toast("セット数が同じです。勝者を決めてください", "err");
+ // 空欄を0として誤登録しない。
+ if ([...bodyContainer.querySelectorAll(".score-num")].some(input=>!input.value || !input.validity.valid))
+   return toast("左右のゲーム数を整数で入力してください","err");
+ if (p1Sets === p2Sets) return toast("ゲーム数が同じです。勝者を決めてください", "err");
  winnerSlot = p1Sets > p2Sets ? 1 : 2;
  wsCount = Math.max(p1Sets, p2Sets);
  lsCount = Math.min(p1Sets, p2Sets);
@@ -11870,7 +11895,7 @@ const O = {
  ),
  h("button", { className: "btn btn-ok", onClick: submitNormal }, "結果を確定"),
  );
- openModal("結果入力", bodyContainer, foot);
+ openModal("結果入力", bodyContainer, foot, {trapFocus:true}).classList.add("od-result");
  },
 
  // ── コートセルのアクションシート ──
@@ -12208,6 +12233,7 @@ const O = {
      h("button",{className:"mp-btn",type:"button",onClick:()=>save(false)},"却下"),
      h("button",{className:"mp-btn mp-action",type:"button",onClick:()=>save(true)},"承認して確定"));
    const bg=openModal(from+"報告を確認",body,foot,{trapFocus:true,canDismiss:()=>!saving});
+   bg.classList.add("od-result");
    bg.querySelector(".modal-box").classList.remove("fi");
  },
  async _showRefQR(url) {

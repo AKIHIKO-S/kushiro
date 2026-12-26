@@ -80,6 +80,7 @@
   :is(#entryDesk,.ed-sheet,.ed-drawer,.ed-undo) :is(.ed-btn,.ed-drawer__x,.kh-soon,.kh-switch span,.ed-alerts button.ed-chip,.es-button),
   :is(#tab-operations,#tab-tournaments,#tab-tournament-detail,#tab-entries,#tab-entrants,
       #tab-bracket-mgmt,#tab-import,html[data-app-mode] .modal) :is(.btn,.mp-btn,.od-duty button),
+  .modal-bg:is(.cb-call-modal,.od-result) :is(.btn,.mp-btn):not(.mp-scores button),
   #tab-operations .od-desk :is(.od-controls button,.od-go,.od-free button,.cb-map-title button,.od-reasons button) {
     min-height:46px;min-width:44px;border-radius:9px;font-weight:700;
     &:not(:where(.ed-btn--danger,.btn-danger,.btn-warn,.od-amber,.es-link-candidates button)) {

@@ -58,11 +58,14 @@
     return after?{state:data,handoff:reply.handoff}:data;
   }
   const ruleLabel=n=>n?(n*2-1)+"ゲーム制（"+n+"先取）":"先取数を選択";
-  function scoreGrid(required,players,choose,extra) {
+  function scoreGrid(required,players,choose,extra,roster) {
     const grid=box("scores",players);
+    grid.setAttribute("role","group");
+    grid.setAttribute("aria-label","左と右のゲーム数");
     for (let lost=0;lost<required;lost++) {
       for (const [a,b] of [[required,lost],[lost,required]]) {
-        grid.append(btn(a+" − "+b,()=>choose(a,b),{"data-score":a+"-"+b,"aria-label":(a>b?"左":"右")+"の勝ち　"+a+" 対 "+b}));
+        const winner=roster ? name(roster[a>b?0:1]) : (a>b?"左":"右");
+        grid.append(btn(a+" − "+b,()=>choose(a,b),{"data-score":a+"-"+b,"aria-label":winner+"の勝ち　左 "+a+" 対 右 "+b}));
       }
     }
     if (extra) grid.append(...extra);
@@ -357,6 +360,7 @@
     const modal=openModal(summary?"結果を登録しました":"対戦票から結果を入力",box("stack",
       summary||note("スマホの標準カメラでQRを読み取れます。本部は結果入力、選手は受付中の大会で結果報告が開きます。"),scanBox),
       summary?btn("閉じる",()=>{if (!calling) modal.remove();}):null,{trapFocus:true,canDismiss:()=>!calling});
+    modal.classList.add("od-result");
     modal.querySelector(".modal-box").classList.remove("fi");
     const pause=()=>{if(document.hidden) stopVideo();};
     document.addEventListener("visibilitychange",pause);
@@ -426,6 +430,7 @@
     let required=p.required||3,decision=null,saving=false;
     const body=box("stack"),footer=box("buttons");
     const modal=openModal((correct?"結果を訂正　":"対戦票　")+p.code,body,footer,{trapFocus:true,canDismiss:()=>!saving});
+    modal.classList.add("od-result");
     modal.querySelector(".modal-box").classList.remove("fi");
     function choose(left,right,walkover=0) {
       decision={left,right,walkover,opId:randomId()};
@@ -444,9 +449,11 @@
       }
       if (!decision) {
         body.append(p.required?title(ruleLabel(required)):box("buttons",[3,2].map(n=>btn((2*n-1)+"ゲーム制",()=>{
+          if (required===n) return;
           required=n;render();
+          body.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
         },{"aria-pressed":String(required===n)}))),
-          scoreGrid(required,players,choose,[btn("左の不戦勝",()=>choose(0,0,1)),btn("右の不戦勝",()=>choose(0,0,2))]));
+          scoreGrid(required,players,choose,[btn("左の不戦勝",()=>choose(0,0,1)),btn("右の不戦勝",()=>choose(0,0,2))],p.players));
         footer.append(btn("両者棄権",()=>choose(0,0,3)));
         if (source) footer.append(btn("詳細入力・対戦票",()=>{modal.remove();O.openResultInput(source);}));
         return;
@@ -457,7 +464,13 @@
       if (!both) players[win-1].classList.add("mp-winner");
       body.append(box("scores",players),box("outcome",title((walkover?"":left+" − "+right+"　")+outcome),
         note("紙の番号・勝者・ゲーム数を確認してください。")));
-      const back=btn("入力に戻る",()=>{decision=null;render();});
+      const back=btn("入力に戻る",()=>{
+        decision=null;render();
+        const prior = walkover===3 ? footer.querySelector("button") : walkover ?
+          body.querySelectorAll(".mp-scores button:not([data-score])")[walkover-1] :
+          body.querySelector('[data-score="'+left+'-'+right+'"]');
+        prior?.focus();
+      });
       const go=action(correct?"訂正を確定":"この結果で確定",async()=>{
         if (saving || p.tid!==O.tournamentId) return;
         saving=true;
