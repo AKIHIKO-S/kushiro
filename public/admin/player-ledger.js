@@ -544,6 +544,7 @@
       return withBranchColor(h("section", { className: "identity" },
         h("div", { className: "profile" },
           h("div", { className: "meta-line" },
+            root.EntryDesk?.fromDesk?.() ? h("a",{className:"kh-return",href:root.EntryDesk.fromDesk().hash},"申込へ戻る") : null,
             h("button", { type: "button", className: "pl-golist" }, icon("back"), "選手一覧"), TT.associationLink(),
             h("span", {}, "選手ID ", h("b", {}, playerNumber(p))), jttaMark(!!(rec.jtta && rec.jtta.verified))),
           h("div", { className: "name" }, h("h1", { tabindex: "-1" }, name || ""), h("span", {}, nameCaption(p, name))),

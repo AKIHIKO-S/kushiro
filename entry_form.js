@@ -16,7 +16,10 @@ const entryControlsCss = `<style>
     body :is(.submit-btn,.bulk-sheet .bk-foot .bk-ok) {min-height:50px;background:#006356;border-radius:14px}
     body :is(.form-section,.event-block) :is(button,input:not([type=checkbox],[type=radio]),select,textarea) {border-radius:10px;min-height:44px}
     body :is(.form-header h1,.form-section h2) {letter-spacing:normal;line-height:1.4;text-wrap:pretty}
-    body :focus-visible {outline:3px solid #006356;outline-offset:2px}
+    body :focus-visible {outline:3px solid #075e65;outline-offset:2px}
+    .entry-jumps {display:flex;flex-wrap:wrap;justify-content:space-evenly;border-block:1px solid #cedfe0;margin:12px 0;gap:0 6px}
+    .entry-jumps a {display:inline-flex;align-items:center;min-height:44px;font-size:14px;color:#07585e;font-weight:700;text-underline-offset:4px}
+    #entryForm,#entryEvents,#entryFees {scroll-margin-top:14px}
     @media(max-width:680px) { body :is(input,select,textarea) {font-size:16px} }
   }
 </style>`;
@@ -1610,7 +1613,10 @@ ${entryControlsCss}
   </div>
 </div>
 ${closedNotice}
-${closedReason ? "" : `<div class="form-section xl-import xl-top" id="xlTop">
+${closedReason ? "" : `<nav class="entry-jumps" aria-label="申込の入力箇所">
+  <a href="#entryForm">1 申込者</a><a href="#entryEvents">2 出場選手</a><a href="#entryFees">3 参加費</a>
+</nav>
+<div class="form-section xl-import xl-top" id="xlTop">
   <a class="xl-btn primary xl-top-btn" id="xlTopDl" href="${assetOrigin}/api/public/tournaments/${encodeURIComponent(tournament.id)}/entry-template.xlsx" download>Excelの入力用テンプレートをダウンロード</a>
   <p class="xl-lead xl-top-lead">入力しなくても受け取れます。Excelに記入したら、2段目の「記入したExcelを読み込む」で取り込めます。</p>
 </div>`}
@@ -1661,7 +1667,7 @@ ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
 </div>
 
 <div class="form-section">
-  <h2><span class="en" aria-hidden="true">EVENTS</span>出場種目</h2>
+  <h2 id="entryEvents"><span class="en" aria-hidden="true">EVENTS</span>出場種目</h2>
   ${events.length > 3 ? '<p class="events-lead">出場する種目をタップして開き、選手を記入してください。出ない種目はそのままで構いません。</p>' : ''}
   ${closedReason ? "" : `<section class="entry-name-note" aria-labelledby="entry-name-note-title">
     <h3 id="entry-name-note-title">重要：選手の氏名とふりがなを確認</h3>
@@ -1674,7 +1680,7 @@ ${closedReason ? "" : `<div class="form-section xl-import" id="xlImport">
 
 <div class="form-section">
   <h2><span class="en" aria-hidden="true">TOTAL</span>合計</h2>
-  <div class="total-box">
+  <div class="total-box" id="entryFees">
     <div class="label">参加料合計</div>
     <div class="amount">¥ <span id="totalAmount">0</span></div>
     <div class="amount-sub" id="totalBreak" aria-live="polite"></div>

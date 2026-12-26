@@ -265,3 +265,22 @@ test("ホームの人数は未照合の氏名・所属を参考に重複を除�
   assert.ok(r.reception.unmatched>0);
   assert.equal(items.filter(x=>x.reception).length,1);
 });
+
+test("横断確認は台帳と同じ申込を返し、重複の確認と取消は両団体にだけ反映する", () => {
+  const t = tournament("架空合同卓球大会", true, "2099-11-01");
+  const add = team => apply(t,team,[{event:EVENTS[0].name,type:"singles",name:"架空 同名",furigana:"かくう どうめい",team}]);
+  const a = add("架空東"), b = add("架空西");
+  const queue = () => db.getReceptionReviews().groups.find(g=>g.id===t.id).rows;
+  const dup = sid => db.getEntryDesk(t.id,{submissionId:sid}).row.issues.find(i=>i.type==="dup");
+  assert.deepEqual(queue().map(r=>r.submission_id).sort(),[a,b].sort());
+  assert.ok(queue().every(r=>Object.keys(r).sort().join(",")==="reasons,submission_id,team_name"));
+  const action = {submission_id:a,fingerprint:dup(a).fingerprint,reviewed:true};
+  assert.equal(dup(b).fingerprint,action.fingerprint);
+  assert.equal(db.reviewEntryPair("別大会",action).status,409);
+  assert.equal(db.reviewEntryPair(t.id,action).ok,true);
+  assert.equal(db.reviewEntryPair(t.id,action).status,409);
+  assert.ok(!dup(a) && !dup(b));
+  assert.ok(queue().every(r=>!r.reasons.includes("別の団体と重複の疑い")));
+  assert.equal(db.reviewEntryPair(t.id,{...action,submission_id:b,reviewed:false}).ok,true);
+  assert.ok(dup(a) && dup(b));
+});

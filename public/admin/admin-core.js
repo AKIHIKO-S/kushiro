@@ -322,6 +322,11 @@ Object.assign(A, {
  } else {
    if (type === "players" && A.playerMode === "teams") A.setPlayerMode("ledger");
    const tab = A.showTab(["tournaments","entries","players","operations","entrants","bracket-mgmt","import","coaches"].includes(type) ? type : "tournaments", true);
+   if (type==="players" && window.EntryDesk?.fromDesk?.()) {
+     await tab;
+     const source=window.EntryDesk.fromDesk();
+     if (source && location.hash===target) await A.ledger?.select(source.player);
+   }
    if (type === "players" && id) {
      await Promise.all([tab, historyTournamentId ? A.loadList("tournaments") : null]);
      if (location.hash.slice(1) !== hash) return;

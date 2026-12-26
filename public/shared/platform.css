@@ -1,6 +1,6 @@
 /* 管理・観戦・審判で共通の操作。一覧と台の位置を照合できるよう、印刷時は帳票側を優先。 */
 @media screen {
-  :root {--kt-action:#075cb5;--kt-tint:#e6f1ff;--kt-line:#dbe4ef;--kt-ink:#112b47}
+  :root {--kt-action:#075e65;--kt-tint:#e1f2f0;--kt-line:#d3e1e4;--kt-ink:#102d41}
   :focus-visible {outline:3px solid var(--kt-action);outline-offset:2px}
   :is(button,a,input,select,summary) {touch-action:manipulation}
   :is(.btn,.lv-btn,.lv-select,.kl button,.kl select,.ref-home,.back,.modal .input,.modal .btn,.tab-panel .input) {
@@ -21,10 +21,15 @@
   :is(.kl,main:has(#idQueue)) h1 {font-size:clamp(24px,2.4vw,34px);color:var(--kt-ink)}
   :is(.kl,main:has(#idQueue)) :is(.primary,button[aria-pressed=true]) {background:var(--kt-action);border-color:var(--kt-action);color:white}
   .tabs .tabs-in .tab,.v-bnav .v-bnav-btn {min-height:46px;border:0;border-radius:11px}
-  .tabs .tabs-in .tab.active,.v-bnav .v-bnav-btn.active {background:var(--kt-tint);color:#064fa1}
+  .tabs .tabs-in .tab.active,.v-bnav .v-bnav-btn.active {background:var(--kt-tint);color:#07545b}
   .lv-controls :is(.lv-select,.lv-btn),.search-bar .input {border-radius:12px;min-height:44px}
   .lv-controls,.search-bar-in {gap:8px}
   .ref-head .ref-home {align-content:center}
+  /* 観戦・記録・進行でも選択とフォーカスの違いを色以外で示す。 */
+  :is(.lv-controls,.tabs-in,.v-bnav,.kl,main:has(#idQueue)) :is(button,a):is(.active,[aria-pressed=true],[aria-current=page]) {font-weight:750;text-decoration:underline;text-underline-offset:4px}
+  :is(.lv-shell,.kl,#tab-operations,.ref-head,main:has(#idQueue)) {font-variant-numeric:tabular-nums}
+  :is(.lv-controls,.ref-head,.kl,main:has(#idQueue)) :is(h1,h2,button) {overflow-wrap:anywhere}
+  :is(.modal,.kl,.tab-panel,.lv-shell,.ref-head,main) :is(button,a,summary):focus-visible {outline:3px solid #bd6200;outline-offset:2px}
   @media(max-width:680px) {
     :is(.modal,.kl,.tab-panel,.lv-controls,.search-bar-in,main) :is(input[type=text],input[type=search],input[type=email],select,textarea) {font-size:16px}
     #tab-operations .card-head {gap:6px}

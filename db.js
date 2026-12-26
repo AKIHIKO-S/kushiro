@@ -299,6 +299,12 @@ sqlite.exec(`
   -- entrants は「1選手1行」に分解されるが、ここに「1回の申込」を丸ごと保存する:
   -- 原本JSON・連絡先・合計額・作成した entrant 群・閲覧トークンのハッシュ。
   -- これにより (1) 漏れ/取り違えの監査・復元、(2) 申込者本人がトークンで閲覧、が可能になる。
+  -- 重複に関する判断だけを両方の受付台帳で共有する。申込原本や選手情報には書き込まない。
+  CREATE TABLE IF NOT EXISTS entry_pair_reviews (
+    tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY (tournament_id, fingerprint)
+  );
   CREATE TABLE IF NOT EXISTS entry_submissions (
     id TEXT PRIMARY KEY,
     tournament_id TEXT NOT NULL,
@@ -11926,11 +11932,11 @@ function _deskPeople(e, members, teamEntry, identityFor) {
 function _sameEntryName(a, b) {
   return _normName(String(a || "").normalize("NFC")) === _normName(String(b || "").normalize("NFC"));
 }
-function _entryNameMatchContext(tournament) {
+function _entryNameMatchContext(tournament, sharedPool) {
   const teams = new Map();
   let pool;
   return {
-    pool: () => pool ??= _loadPlayerMatchPool(),
+    pool: () => pool ??= sharedPool ? sharedPool() : _loadPlayerMatchPool(),
     sameTeam(player, team) {
       const key = normalizeTeam(team);
       if (!key) return false;
@@ -12097,10 +12103,40 @@ function getEntryDeskList(home = false, selectedId = "") {
   }
   return { items };
 }
-function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {}) {
+// 台帳と同じ判定で、受付中の大会と明示的に選んだ大会だけを対象にする。
+// ホームにメール・選手名・申込原本を送らず、照合用の選手一覧はリクエスト内だけで共有する。
+function getReceptionReviews(selectedId = "") {
+  let pool;
+  const sharedPool = () => pool ??= _loadPlayerMatchPool();
+  const list = sqlite.prepare(`SELECT id, date, status, entries_open, entry_deadline
+    FROM tournaments WHERE id<>? AND (entries_open=1 OR id=?)`).all(MANUAL_TID, selectedId);
+  const groups = list.filter(t=>t.id===selectedId || _deskState(t)==="open").map(t=>({
+    id:t.id, rows:getEntryDesk(t.id, {summary:true,reviewsOnly:true,sharedPool})
+  }));
+  return {groups};
+}
+
+function reviewEntryPair(tid, {submission_id, fingerprint, reviewed}) {
+  if (typeof submission_id!=="string" || !submission_id || typeof reviewed!=="boolean" ||
+      typeof fingerprint!=="string" || !/^[a-f0-9]{64}$/.test(fingerprint)) return {error:"確認する申込を選んでください。",status:400};
+  return sqlite.transaction(()=>{
+    const {row}=getEntryDesk(tid,{submissionId:submission_id});
+    const items=reviewed ? row?.issues : row?.reviewed_pairs;
+    if (!items?.some(i=>i.type==="dup" && i.fingerprint===fingerprint)) {
+      return {error:"申込または確認状況が変わりました。最新の台帳で確認してください。",status:409};
+    }
+    if (reviewed) sqlite.prepare("INSERT INTO entry_pair_reviews(tournament_id,fingerprint) VALUES(?,?)").run(tid,fingerprint);
+    else sqlite.prepare("DELETE FROM entry_pair_reviews WHERE tournament_id=? AND fingerprint=?").run(tid,fingerprint);
+    return {ok:true};
+  }).immediate();
+}
+
+function getEntryDesk(tournamentId, { summary = false, submissionId = "", reviewsOnly = false, sharedPool } = {}) {
   const t = stmts.getTournament.get(tournamentId);
   if (!t) return { error: "大会が見つかりません" };
-  const subs = submissionStmts.listByTournament.all(t.id);
+  const subs = reviewsOnly ? sqlite.prepare("SELECT id,team_name FROM entry_submissions WHERE tournament_id=?").all(t.id)
+    : submissionStmts.listByTournament.all(t.id);
+  if (reviewsOnly && !subs.length) return [];
   const selected = submissionId ? subs.find(s => s.id === submissionId) : null;
   if (submissionId && !selected) return { error: "申込が見つかりません" };
   const mailScope = selected ? " AND j.submission_id=?" : "";
@@ -12127,7 +12163,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
   }
   const all = sqlite.prepare(`SELECT * FROM entrants WHERE tournament_id=?`).all(t.id);
   const identityFor = _entryPersonIdentityLookup();
-  const nameMatches = _entryNameMatchContext(t);
+  const nameMatches = _entryNameMatchContext(t, sharedPool);
   const subTeam = {}; subs.forEach(s => { subTeam[s.id] = s.team_name || ""; });
   let cross = {};
   try { cross = findCrossGroupDuplicates(t.id, { rows: all, subTeam }); } catch (err) { console.error("desk cross dup:", err.message); }
@@ -12137,6 +12173,8 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
   const ents = {};   // submission_id -> entrants
   all.forEach(e => { if (e.submission_id) (ents[e.submission_id] = ents[e.submission_id] || []).push(e); });
   const entSub = {}; all.forEach(e => { entSub[e.id] = e.submission_id || ""; });
+  const byId = new Map(all.map(e=>[e.id,e]));
+  const reviewed = new Set(sqlite.prepare("SELECT fingerprint FROM entry_pair_reviews WHERE tournament_id=?").all(t.id).map(r=>r.fingerprint));
 
   // 種目の並び: 要項(event_config)の順。実データだけにある種目は末尾
   const evNames = [];
@@ -12163,7 +12201,7 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
       const name = e.event || "種目未設定";
       byEvent[name] = (byEvent[name] || 0) + 1;
     });
-    const issues = [];
+    const issues = [], reviewedPairs = [];
     const nameDifferences = list.flatMap(e => _entryNameDifferences(e, identityFor, nameMatches));
     if (nameDifferences.length) {
       issues.push({ key: "name:difference", type: "name_difference", title: "選手DBと氏名が異なります" });
@@ -12176,10 +12214,13 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
       (cross[e.id] || []).forEach(c => {
         const ids = [e.id, c.other_entrant_id].sort();
         const key = `dup:${e.event}:${ids.join("+")}`;
-        if (issues.some(i => i.key === key)) return;
+        // 両方の申込で同じ判定を表示する。名前・所属・ペア・ID等が変われば必ず再確認。
+        const fingerprint = crypto.createHash("sha256").update(JSON.stringify(ids.map(id=>[byId.get(id),subTeam[entSub[id]]]))).digest("hex");
+        const target = reviewed.has(fingerprint) ? reviewedPairs : issues;
+        if (target.some(i => i.key === key)) return;
         const other = subTeam[entSub[c.other_entrant_id]] || c.other_team || "別の団体";
-        issues.push({ key, type: "dup", title: "別の団体と重複の疑い", entrant_id: e.id,
-          detail: `${c.name} さんが ${other} からも同じ種目（${e.event}）に申し込んでいます` });
+        target.push({ key, type:"dup", fingerprint, title:"別の団体と重複の疑い", entrant_id:e.id,
+          other_submission:entSub[c.other_entrant_id], detail:`${_deskLabel(e)} ／ ${other}：${_deskLabel(byId.get(c.other_entrant_id))}（${e.event}）` });
       });
       if (_isPairWish(e)) {
         issues.push({ key: `pair:${e.id}`, type: "other", title: "ペア希望", entrant_id: e.id,
@@ -12211,7 +12252,10 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
         detail: "申込は保存済みです。メールだけを再送できます。" });
     }
     checks += issues.length;
+    if (reviewsOnly) return issues.length ? {submission_id:s.id, team_name:s.team_name || "",
+      reasons:[...new Set(issues.map(i=>i.title))]} : null;
     return {
+      ...(!summary && reviewedPairs.length ? {reviewed_pairs:reviewedPairs} : {}),
       submission_id: s.id, team_name: s.team_name || "", contact_name: s.contact_name || "",
       route, received_at: s.created_at || "", entries: live.length,
       cancelled: list.filter(e => ["cancelled", "rejected"].includes(e.status || "")).length,
@@ -12244,7 +12288,8 @@ function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {})
       mail: summary ? mail.map(({state}) => ({state})) : mail.map(({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason }) =>
         ({ recipient, state, created_at, applicant_sent, admin_sent, sent_at, applicant_sent_at, admin_sent_at, due_at, wait_reason })),
     };
-  }).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));
+  }).filter(Boolean).sort((a, b) => String(a.team_name).localeCompare(String(b.team_name), "ja"));
+  if (reviewsOnly) return rows;
   if (selected) return { row: rows[0] };
   const sumAll = summarizeEntries(all);
   return {
@@ -18664,7 +18709,7 @@ module.exports = {
   // Phase4: 申込者本人の閲覧トークン + データ品質
   getSubmissionByToken, getSubmissionById, resolveSubmissionToken, _genApplicantToken, _normToken, _hashToken, deleteSubmissionPII, purgeOldSubmissionPII, deleteSubmission, markPlayersNotSame, unmarkPlayersNotSame, listPlayersNotSame, planEntrantPlayerSync, applyEntrantPlayerSync, divisionLabelFor, eventFeeText, findSameApplicantSubmission, isNameEnteredInEvent, getReceiptTeams, listDeletedSubmissions, restoreDeletedSubmission,
   issueApplicantRecoveryNumbers, revokeApplicantRecoveryNumbers,
-  importPlayerRegistry, getEntryDeskList, getEntryDesk, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
+  importPlayerRegistry, getEntryDeskList, getEntryDesk, getReceptionReviews, reviewEntryPair, syncPlayerRegistry, planPlayerRegistrySync, registryFromSheetRows,
   matchPersonToPlayers, historicalIdentityCandidates, historicalReviewStore, saveHistoricalIdentity, saveHistoricalSlotIdentity, saveHistoricalBulkIdentity, linkHistoricalPeople, listedHistoricalPeople, registerListedPeople, registerHistoricalDecided,
   historicalPlayerRegistration, historicalSlotRegistrationOptions, correctHistoricalSlotNumbers, saveHistoricalMatchReview, getTournamentAffiliations,
   getPlayerMatchReview, resolveEntrantPlayerMatch, rematchTournamentPlayers,

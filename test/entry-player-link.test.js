@@ -356,6 +356,13 @@ test('実HTTP: 氏名相違は管理者だけに表示し、受付モードの�
   const base = `${origin}/api/tournaments/${tour.id}/desk`, detailUrl = `${base}?submission_id=${submission_id}`;
   assert.equal((await fetch(detailUrl)).status, 401);
   const headers = { 'X-Admin-Key': process.env.ADMIN_KEY, 'Content-Type': 'application/json', Origin: origin };
+  const reviewsUrl = origin + '/api/entry-desk/reviews?tid=' + tour.id;
+  assert.equal((await fetch(reviewsUrl)).status, 401);
+  assert.equal((await fetch(base + '/pair-review', {method:'POST',headers:{Origin:origin}})).status, 401);
+  const reviews = await fetch(reviewsUrl, {headers});
+  assert.equal(reviews.status, 200);
+  assert.match(reviews.headers.get('cache-control'), /no-store/);
+  assert.ok((await reviews.json()).groups.find(g=>g.id===tour.id).rows.some(r=>r.submission_id===submission_id));
   const { row } = await (await fetch(detailUrl, { headers })).json();
   const [diff] = row.name_differences;
   assert.equal(diff.name, typo);

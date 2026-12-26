@@ -2250,6 +2250,16 @@ app.get("/api/entry-desk/tournaments", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json(db.getEntryDeskList(req.query.view === "home", typeof req.query.tid === "string" ? req.query.tid : ""));
 });
+// 団体名を含む横断リストは運営専用。確認後は再取得し、クライアントの件数を信用しない。
+app.get("/api/entry-desk/reviews", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(db.getReceptionReviews(typeof req.query.tid === "string" ? req.query.tid : ""));
+});
+app.post("/api/tournaments/:id/desk/pair-review", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const result = db.reviewEntryPair(req.params.id, req.body || {});
+  res.status(result.status || 200).json(result);
+});
 app.get("/api/tournaments/:id/desk", requireAdmin, (req, res) => {
   const submissionId = typeof req.query.submission_id === "string" ? req.query.submission_id : "";
   const r = db.getEntryDesk(req.params.id, { summary: !submissionId && req.query.view === "summary", submissionId });
