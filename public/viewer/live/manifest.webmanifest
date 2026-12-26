@@ -1,0 +1,9 @@
+{
+  "name":"KTTA Platform 観戦", "short_name":"KTTA観戦", "lang":"ja",
+  "id":"/viewer/live/", "scope":"/viewer/live/", "start_url":"/viewer/live/",
+  "display":"standalone", "background_color":"#ffffff", "theme_color":"#14294b",
+  "icons":[
+    {"src":"/shared/assets/icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"/shared/assets/icon-512.png","sizes":"512x512","type":"image/png"}
+  ]
+}

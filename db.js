@@ -1509,7 +1509,9 @@ const stmts = {
   getMatchesByTournament: sqlite.prepare(`
     SELECT m.*,
            pe1.partner_player_id AS player1_partner_id, pe1.partner_name AS player1_partner_name, pe1.name AS player1_main_name,
-           pe2.partner_player_id AS player2_partner_id, pe2.partner_name AS player2_partner_name, pe2.name AS player2_main_name
+           pe2.partner_player_id AS player2_partner_id, pe2.partner_name AS player2_partner_name, pe2.name AS player2_main_name,
+           pe1.bracket_number AS player1_bracket_number, pe2.bracket_number AS player2_bracket_number,
+           pe1.entry_round AS player1_entry_round, pe2.entry_round AS player2_entry_round
     FROM matches m
       LEFT JOIN entrants pe1 ON pe1.id = m.player1_entrant_id
       LEFT JOIN entrants pe2 ON pe2.id = m.player2_entrant_id
@@ -18623,6 +18625,7 @@ module.exports = {
     require("./lib/result-affiliation").start(sqlite);
   },
   teamLedger,
+  spectatorPush: require("./lib/spectator-push").create(sqlite),
   // 試演専用DBの拡張は途中で止まっても台割と名簿が元に戻るよう一括で扱う。
   seedOperationDemo: () => _allOrNothing(() => require("./tools/seed-operation-demo")(module.exports)),
   matchPapers,

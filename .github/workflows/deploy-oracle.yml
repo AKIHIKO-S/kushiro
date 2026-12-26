@@ -164,6 +164,12 @@ jobs:
             sudo -u ktta node /opt/ktta/deploy/wait-for-health.js 3000
             # 専用DBの観戦トライアルが設置済みなら、同じコードへ更新する。本番モードは変えない。
             if sudo systemctl is-active --quiet ktta-spectator-trial; then
+              # 試演DBと外部通信を分離し、試演ユーザーだけが使える通知専用ソケットを確認する。
+              sudo install -m 0644 deploy/spectator-trial/ktta-trial-push.socket deploy/spectator-trial/ktta-trial-push.service /etc/systemd/system/
+              sudo systemctl daemon-reload
+              sudo systemctl enable --now ktta-trial-push.socket
+              sudo systemctl try-restart ktta-trial-push.service
+              sudo -u ktta-trial curl -fsS --retry 3 --retry-connrefused --max-time 8 --unix-socket /run/ktta-trial-push.sock http://localhost/health
               sudo systemctl restart ktta-spectator-trial
               sudo -u ktta node /opt/ktta/deploy/wait-for-health.js 3101
             fi

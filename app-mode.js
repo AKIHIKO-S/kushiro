@@ -125,6 +125,8 @@ function isApiAllowedInEntryMode(method, apiPath) {
 }
 
 const SPECTATOR_MODE_API = [
+  [/^\/api\/push\/vapid-public-key$/, ["GET"]],
+  [/^\/api\/public\/tournaments\/[^/]+\/watch$/, ["POST"]],
   [new RegExp(`^${T}/papers$`), ["GET", "HEAD"]],
   [new RegExp(`^${T}/papers/(approve|issue|printer|reporting|format|checked|pdf)$`), ["POST"]],
   [/^\/api\/match-paper\/scan$/, ["POST"]],

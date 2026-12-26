@@ -1,0 +1,8 @@
+[Unit]
+Description=KTTA 観戦通知専用のローカルソケット
+[Socket]
+ListenStream=/run/ktta-trial-push.sock
+SocketUser=ktta-trial
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

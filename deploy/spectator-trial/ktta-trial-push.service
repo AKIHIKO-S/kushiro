@@ -1,0 +1,20 @@
+[Unit]
+Description=KTTA 暗号化済み観戦通知の送信
+[Service]
+User=ktta-trial
+ExecStart=/usr/bin/node /opt/ktta/lib/trial-push.js
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=-/var/data -/var/lib/ktta-spectator-trial -/etc/ktta.env -/etc/ktta-spectator-trial.env
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=128M
+UMask=0077

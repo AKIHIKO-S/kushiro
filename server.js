@@ -5838,6 +5838,12 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
   try {
     const m = db.getMatch(req.params.id);
     if (m && PUSH_ENABLED) {
+      // 競技者への案内と観客の応援通知は購読先も本文も分ける。
+      if (currentAppMode() !== "entry" && isPublicTournament(db.getTournamentMeta(m.tournament_id))) {
+        const send = IS_PROD && currentAppMode()==="spectator"
+          ? require("./lib/trial-push").send : webpush.sendNotification;
+        require("./lib/spectator-push").notify(db,m,send).catch(()=>console.warn("[観戦通知] 呼出の処理に失敗しました"));
+      }
       const tableNo = m.table_no || (parseInt(req.body?.table_no) || 0);
       const mk = (meId, oppName) => ({
         title: "あなたの試合です！",
@@ -5872,6 +5878,23 @@ app.post("/api/matches/:id/uncall", requireAdmin, replayMatchWrite, (req, res) =
 // ─── Web Push 購読 API ──────────────────────────────────
 app.get("/api/push/vapid-public-key", (req, res) => {
   res.json({ enabled: PUSH_ENABLED, key: VAPID_PUBLIC });
+});
+// 公開大会だけに限定し、端末の購読情報を持たない第三者からの上書きを防ぐ。
+app.post("/api/public/tournaments/:id/watch", rateLimit({windowMs:60000,max:30}), requirePublicTournament, (req,res)=>{
+  res.set("Cache-Control","no-store");
+  if (!req.is("application/json") || req.get("Origin")!==appOriginOf(req))
+    return res.status(403).json({error:"観戦画面から設定してください。"});
+  const {subscription,players} = req.body || {};
+  const {endpoint,keys} = subscription || {};
+  if (!Array.isArray(players) || players.length>20 || players.some(p=>typeof p!=="string" || !p || p.length>100) ||
+      typeof endpoint!=="string" || endpoint.length>2048 || !isAllowedPushEndpoint(endpoint) ||
+      !require("./lib/trial-push").allowed(endpoint) ||
+      typeof keys?.auth!=="string" || !/^[A-Za-z0-9_-]{22}$/.test(keys.auth) ||
+      typeof keys?.p256dh!=="string" || !/^[A-Za-z0-9_-]{87}$/.test(keys.p256dh))
+    return res.status(400).json({error:"通知先と選手を確認してください。"});
+  if (players.length && !PUSH_ENABLED) return res.status(503).json({error:"通知が利用できません。"});
+  const result = db.spectatorPush.update(req.params.id,{endpoint,keys:{p256dh:keys.p256dh,auth:keys.auth}},[...new Set(players)]);
+  res.status(result.error ? 400 : 200).json(result);
 });
 app.post("/api/push/subscribe", rateLimit({ windowMs: 60000, max: 30 }), (req, res) => {
   if (!sessionHas(req, "player")) return res.status(401).json({ error: "選手本人のログインが必要です" });

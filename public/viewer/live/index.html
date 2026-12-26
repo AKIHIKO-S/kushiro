@@ -435,6 +435,9 @@
   }
 </style>
 <link rel="stylesheet" href="/shared/platform.css">
+<link rel="manifest" href="/viewer/live/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/shared/assets/icon-192.png">
+<link rel="stylesheet" href="/viewer/live/watch.css">
 </head>
 <body>
 
@@ -462,6 +465,11 @@
     </div>
   </div>
 
+  <nav id="watchNav" aria-label="大会の観戦" hidden>
+    <button type="button" class="lv-btn" id="watchPlayers">応援・通知</button>
+    <button type="button" class="lv-btn" id="watchDraw">トーナメント表</button>
+  </nav>
+  <div id="watchStatus" role="status"></div>
   <div id="lvMain">
     <div class="lv-empty">
       <h2>大会を選択してください</h2>
@@ -484,6 +492,7 @@
 <script src="/shared/common.js?v=20261218-v2"></script>
 <script src="/shared/event-gender.js"></script>
 <script src="/shared/court-board.js?v=20261226-events"></script>
+<script src="/viewer/live/watch.js"></script>
 <script>
 const { h, api, clear, fmtDate } = TT;
 
@@ -591,6 +600,7 @@ const LV = {
     LV._selection = Symbol();
     LV._request = null;
     LV.tournamentId = id;
+    LVWatch.select(id);
     LV.state = null;
     LV._fetchFailed = false;
     LV.activeTab = "live";
@@ -813,13 +823,14 @@ const LV = {
 
     list.appendChild(LV.renderMatchTabs(s));
     TT.courtBoard.restore(main, priorBoard);
+    LVWatch.sync(s);
     // 観客が詳細を開いたままでも、台の再使用時に次の対戦へ取り違えない。
     const detail = document.querySelector("#lvOverlay dialog");
     if (detail) {
       const same = m => String(m.id) === detail.dataset.match;
       const updated = s.on_table.find(same) || s.recent_finished.find(same);
       if (updated) LV.showMatchDetail(updated);
-      else detail.close();
+      else if (detail.dataset.finished!=="true") detail.close();
     }
 
     // V2: 再描画後に検索入力のフォーカス/カーソル位置を復元 (入力が途切れない)
@@ -1038,6 +1049,7 @@ const LV = {
     const dialog = overlay.querySelector("dialog") || h("dialog", { className: "lv-overlay",
       "aria-labelledby": "lvDetailTitle", "data-match": String(m.id),
       onClick: e => { if (e.target === dialog) dialog.close(); } });
+    dialog.dataset.finished=String(m.status==="completed");
     const scroll = dialog.firstChild?.scrollTop || 0;
     const setsList = (m.sets || []).map((s, i) =>
       `第${i+1}セット: ${s[0]}-${s[1]}`).join(" · ");
