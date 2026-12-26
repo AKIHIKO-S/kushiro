@@ -476,6 +476,33 @@
     </div>
     <div id="watchTestResult" role="status" aria-live="polite"></div>
   </div>
+  <details id="watchGuide" hidden>
+    <summary>通知の設定手順<span id="watchQrLabel" hidden>・デモ用QRコード</span></summary>
+    <details id="watchQr" hidden>
+      <summary>別のスマホでデモ大会を開く</summary>
+      <img id="watchQrImage" width="220" height="220" alt="デモ大会の観戦画面を開くQRコード">
+      <a id="watchQrLink">デモ大会の通知テストを開く</a>
+    </details>
+    <details id="watchIos">
+      <summary>iPhone（iOS 16.4以降）</summary>
+      <ol>
+        <li>Safariでこの画面を開き、共有から「ホーム画面に追加」を選びます。</li>
+        <li>「ウェブアプリとして開く」があればオンにして追加します。</li>
+        <li>ホーム画面の「KTTA観戦」から開き、通知を許可します。追加済みならこの手順から始めます。</li>
+      </ol>
+      <p>届かないときは「設定」の「通知」で観戦アプリの通知とロック画面の表示を許可し、集中モードも確認してください。</p>
+    </details>
+    <details id="watchAndroid">
+      <summary>Android（Chrome）</summary>
+      <ol>
+        <li>Chromeの通常タブでこの画面を開きます。</li>
+        <li>アドレスバー左のサイト情報から「権限」を開き、通知を許可します。項目がなければ下の手順で通知を試します。</li>
+      </ol>
+      <p>届かないときはAndroidの「設定」でChromeの通知を許可し、サイレントモードも確認してください。</p>
+    </details>
+    <p id="watchGuideTest" hidden>「テスト通知を送る」を押し、確認画面が出たら「許可」を選びます。通知の台番号と相手の姓を確認し、タップして同じ試合が開けば成功です。</p>
+    <p>実際の呼び出しを受け取るには「応援・通知」から選手を選び、通知をオンにしてください。</p>
+  </details>
   <details id="watchCheck" hidden>
     <summary>通知の状態を確認<span id="watchBrief"></span></summary>
     <dl>
@@ -486,10 +513,13 @@
       <dt>端末での受信</dt><dd id="watchReceived"></dd>
     </dl>
     <div id="watchAdvice" role="status"></div>
+    <p id="watchRenewHint"></p>
     <div class="watch-check-tools">
+      <button class="lv-btn" type="button" id="watchRenew" aria-describedby="watchRenewHint">通知を再登録</button>
       <button class="lv-btn" type="button" id="watchRefresh">再確認</button>
       <button class="lv-btn" type="button" id="watchSettings">応援・通知を開く</button>
     </div>
+    <div role="status" id="watchRenewResult"></div>
   </details>
   <div id="watchStatus" role="status"></div>
   <div id="lvMain">
@@ -546,7 +576,12 @@ const LV = {
     window.addEventListener("online",resume);
     document.addEventListener("visibilitychange",resume);
     await LV.loadTournaments();
-    const initialId = fromUrl || fromHash || (mode.mode === "spectator" && LV.tournaments.find(t=>t.name.startsWith("大会運営デモ"))?.id);
+    const demo=LV.tournaments.find(t=>t.watch_demo===true);
+    if (params.get("demo")==="notify" && !demo) {
+      document.getElementById("lvMain").textContent="デモ大会を開けません。通信状態を確認し、開催中にもう一度お試しください。";
+      return;
+    }
+    const initialId = params.get("demo")==="notify" ? demo.id : fromUrl || fromHash || demo?.id;
     if (initialId || (mode.mode === "spectator" && LV.tournaments.length === 1)) {
       LV.selectTournament(initialId || LV.tournaments[0].id);
     } else {

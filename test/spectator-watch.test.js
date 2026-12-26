@@ -161,6 +161,9 @@ test("テスト通知は公開デモの進行台からこの端末にだけ送�
   }
   const otherTournament=db.createTournament({name:"大会運営デモ（別の公開大会）",public_view_enabled:true});
   assert.equal((await live(otherTournament.id)).watch_demo,false);
+  const list=await (await fetch(base+"/api/public/tournaments")).json();
+  assert.equal(list.find(t=>t.id===tid).watch_demo,true);
+  assert.equal(list.find(t=>t.id===otherTournament.id).watch_demo,false);
   assert.equal((await send({subscription:device()},otherTournament.id)).status,404);
   assert.equal((await send({},tid,"https://example.test")).status,403);
   assert.equal((await send({subscription:{...sub,endpoint:"https://example.test/test"}})).status,400);
@@ -232,6 +235,9 @@ test("応援通知の照会は同じ端末・大会だけに登録件数と期�
   assert.deepEqual(await (await call("/status")).json(),ok);
   t.mock.method(Date,"now",()=>expires+1);
   assert.deepEqual(await (await call("/status")).json(),absent);
+  const renewed=await (await call("")).json();
+  assert.ok(renewed.expires>expires);
+  assert.deepEqual(await (await call("/status")).json(),{...ok,expires:renewed.expires});
   Date.now.mock.restore();
   await call("",sub,[]);
 });

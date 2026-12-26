@@ -9,6 +9,30 @@ function watchCheck({supported,read,updateLabel}) {
   const ios=/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1);
   const android=/Android/.test(navigator.userAgent);
   const installed=()=>navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  const guide=el("watchGuide"),qr=el("watchQr"),renew=el("watchRenew");
+  const demoLink=new URL("/viewer/live/?demo=notify",location.origin);
+  el("watchQrLink").href=demoLink.href;
+  qr.ontoggle=()=>{
+    const img=el("watchQrImage");
+    if (qr.open && !qr.hidden && !img.hasAttribute("src"))
+      img.src="/api/qr.svg?size=320&text="+encodeURIComponent(demoLink.href);
+  };
+  let fromQr=new URLSearchParams(location.search).get("demo")==="notify";
+  function showGuide(demo) {
+    guide.hidden=!current;
+    qr.hidden=el("watchQrLabel").hidden=el("watchGuideTest").hidden=!demo;
+    if (!demo) qr.open=false;
+    if (fromQr && demo) {
+      guide.open=true;
+      fromQr=false;
+    }
+  }
+  guide.ontoggle=()=>{
+    if (!guide.open) return;
+    el("watchIos").open=ios;
+    el("watchAndroid").open=android;
+    qr.open=!qr.hidden && !ios && !android;
+  };
   const key=id=>"ktta.watch.test."+id;
   const time=ms=>new Date(ms).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
   let current,latest,request,verified=false,advice="",lastResult=null;
@@ -31,13 +55,20 @@ function watchCheck({supported,read,updateLabel}) {
     return "ブラウザでこのサイトの通知を許可し、端末の通知設定と集中モードを確認してください。";
   }
   function render() {
-    const {demo}=read();
+    const {demo,players,busy}=read();
+    showGuide(demo);
     const tx=latest?.code, receipt=latest?.receipt;
     const waiting=tx==="preparing" || tx==="sending";
     const warning=!!tx && tx!=="accepted" && !waiting;
     const perm=!supported()?"unsupported":Notification.permission;
     const label={granted:"許可済み",denied:"拒否",default:"未選択",unsupported:"この環境では利用不可"}[perm];
     line("Permission",label,perm!=="granted");
+    renew.disabled=perm==="denied" || perm==="unsupported" || waiting || busy;
+    renew.textContent=players.length?"応援通知を再登録":"この端末を再登録";
+    el("watchRenewHint").textContent=renew.disabled && !waiting && !busy ?
+      "通知を許可したら、この画面に戻って「再確認」を押してください。" :
+      players.length?"この端末で選んだ"+players.length+"人で、この大会の登録を7日間更新します。ロック画面に台番号と相手の姓が表示されます。":
+      "端末の通知先だけを登録します。呼び出し通知には応援選手の選択が必要です。";
     line("Delivery",!tx?(demo?"未実施":"デモ大会で確認できます"):
       reason[tx]+"（"+time(latest.at)+"）",warning);
     line("Received",receipt?time(receipt.at)+"　"+(receipt.shown?"受信済み":"受信済み・表示処理に失敗"):
@@ -45,11 +76,11 @@ function watchCheck({supported,read,updateLabel}) {
     brief.textContent=perm!=="granted"?label:waiting?"送信中":receipt?.shown===false?"表示処理に失敗":
       receipt?"テスト受信済み":warning?"送信を要確認":tx==="accepted"?"受信未確認":verified?"登録済み":"許可済み";
     const hints=[];
-    if (perm==="unsupported" || perm==="denied") hints.push(settings());
+    if (perm==="unsupported" || perm==="denied" || (ios && !installed())) hints.push(settings());
     else if (perm==="default") hints.push("「応援・通知を開く」から選手を選んで通知をオンにし、端末の確認画面で許可してください。");
     else {
       if (advice) hints.push(advice);
-      if (tx==="expired") hints.push("通知先の有効期限が切れました。通知の許可を設定し直し、応援選手を再登録してください。");
+      if (tx==="expired") hints.push("テスト時の通知先が失効しました。下のボタンで再登録し、もう一度テストしてください。");
       else if (tx==="busy") hints.push("1分ほど待ってから再度お試しください。");
       else if (tx==="changed") hints.push("最新の台番号を確認してから、もう一度送ってください。");
       else if (tx==="failed" || tx==="disabled") hints.push("配信側で送信できませんでした。時間をおいてから再度お試しください。");
@@ -92,6 +123,10 @@ function watchCheck({supported,read,updateLabel}) {
     lastResult=null;
     verified=false;
     advice="";
+    guide.open=false;
+    guide.hidden=!id;
+    qr.open=false;
+    el("watchRenewResult").textContent="";
     panel.hidden=!id;
     panel.open=false;
     refresh.disabled=false;
@@ -106,6 +141,13 @@ function watchCheck({supported,read,updateLabel}) {
     render();
     restoreReceipt();
   }
+  // 登録し直す前に送ったテストの受信結果を、新しい通知先の成功・失敗として見せない。
+  function renewed() {
+    latest=null;
+    try { localStorage.removeItem(key(current)); } catch {}
+    render();
+  }
+  let hasDevice=false;
   async function inspect() {
     if (!current) return;
     const token=request=Symbol(),id=current;
@@ -113,6 +155,7 @@ function watchCheck({supported,read,updateLabel}) {
     verified=false;
     lastResult=null;
     advice="";
+    hasDevice=false;
     refresh.disabled=true;
     line("Device","確認中…");
     line("Registration","確認中…");
@@ -134,6 +177,7 @@ function watchCheck({supported,read,updateLabel}) {
         lastResult=false;
         return;
       }
+      hasDevice=true;
       line("Device","通知先を登録済み");
       const res=await fetch("/api/public/tournaments/"+encodeURIComponent(id)+"/watch/status",{
         method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},
@@ -176,5 +220,5 @@ function watchCheck({supported,read,updateLabel}) {
     if (panel.open) inspect();
     else {render();restoreReceipt();updateLabel();}
   });
-  return {reset,inspect,record,render,confirmed:()=>lastResult};
+  return {reset,inspect,record,render,renewed,hasDevice:()=>hasDevice,confirmed:()=>lastResult};
 }

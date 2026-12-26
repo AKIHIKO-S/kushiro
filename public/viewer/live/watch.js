@@ -12,9 +12,11 @@ const LVWatch = (()=>{
   const status=byId("watchStatus");
   const supported=()=>window.isSecureContext && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator;
   const enabled=()=>expires>Date.now() && supported() && Notification.permission==="granted";
+  let renewing=null;
+  const renew=byId("watchRenew"), renewal=byId("watchRenewResult");
   const check=watchCheck({
     supported,
-    read:()=>({demo:!!state?.watch_demo,players:[...selected],expires}),
+    read:()=>({demo:!!state?.watch_demo,players:[...selected],expires,busy:!!renewing || !!sending}),
     updateLabel
   });
   function updateLabel() {
@@ -35,6 +37,8 @@ const LVWatch = (()=>{
     result.textContent="";
     send.disabled=false;
     sending=null;
+    renewing=null;
+    byId("watchPlayers").disabled=false;
     delete status.dataset.stamp;
     status.replaceChildren();
     byId("watchNav").hidden=!id;
@@ -74,7 +78,15 @@ const LVWatch = (()=>{
     }
   }
   // 登録直後には別スコープのサービスワーカーが有効な場合がある。観戦専用の有効化を待つ。
-  async function subscription(turnOn) {
+  // 配信先の失効を返された端末だけを作り直す。他の大会でも使える購読を不用意に解除しない。
+  const invalidKey="ktta.watch.invalid";
+  let invalid="";
+  try { invalid=localStorage.getItem(invalidKey) || ""; } catch {}
+  async function signature(sub) {
+    const bytes=new TextEncoder().encode(sub.endpoint);
+    return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))));
+  }
+  async function subscription(turnOn,repair=false) {
     if (!supported()) throw Error("この端末では通知を利用できません。");
     if (turnOn && Notification.permission!=="granted" && (await Notification.requestPermission())!=="granted")
       throw Error("端末で通知を許可するか、画面だけで応援してください。");
@@ -91,11 +103,20 @@ const LVWatch = (()=>{
       });
     }
     const old=await reg.pushManager.getSubscription();
-    if (!turnOn || old) return old;
+    if (!turnOn) return old;
+    if (old && !(old.expirationTime && old.expirationTime<=Date.now()) &&
+        !(invalid && invalid===await signature(old))) return old;
+    if (old && !repair) throw Error("通知先が失効しました。「通知の状態を確認」から再登録してください。");
     const config=await (await fetch("/api/push/vapid-public-key",{cache:"no-store"})).json();
     if (!config.enabled || !config.key) throw Error("この大会では通知が利用できません。");
     const bytes=atob(config.key.replace(/-/g,"+").replace(/_/g,"/"));
-    return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(bytes,c=>c.charCodeAt(0))});
+    if (old) await old.unsubscribe();
+    const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(bytes,c=>c.charCodeAt(0))});
+    if (invalid) {
+      invalid="";
+      try { localStorage.removeItem(invalidKey); } catch {}
+    }
+    return sub;
   }
   // 応援登録前でも実機で試せるよう、公開中のデモの進行台だけを対象にする。
   const testBox=byId("watchTest"), send=byId("watchTestSend"), result=byId("watchTestResult");
@@ -109,15 +130,16 @@ const LVWatch = (()=>{
     testBox.hidden=!s.watch_demo;
     if (!s.watch_demo || sending) return;
     const m=testMatch(s);
-    send.disabled=!m;
+    send.disabled=!m || !!renewing;
     byId("watchTestMatch").textContent=m?m.table_no+"番台　"+m.event:"テストできる試合がありません";
   }
   send.onclick=async()=>{
-    if (sending || !state?.watch_demo) return;
+    if (sending || renewing || !state?.watch_demo) return;
     const m=testMatch(state);
     if (!m) return;
     const token=sending=Symbol();
     const testId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+    renewal.textContent="";
     check.record(testId,"preparing");
     let phase="subscription";
     const id=tournament;
@@ -140,6 +162,10 @@ const LVWatch = (()=>{
       if (sending!==token) return;
       if (!res.ok || !r.ok) {
         phase=({400:"invalid",409:"changed",410:"expired",429:"busy",503:"disabled"})[res.status] || "failed";
+        if (phase==="expired") {
+          invalid=await signature(sub);
+          try { localStorage.setItem(invalidKey,invalid); } catch {}
+        }
         throw Error(r.error || "テスト通知を送信できませんでした。");
       }
       check.record(testId,"accepted");
@@ -156,6 +182,60 @@ const LVWatch = (()=>{
         sending=null;
         syncTest(state);
         check.inspect();
+      }
+    }
+  };
+  // 通知先だけを直すときに空の選手リストを送ると、大会側では解除になるため送らない。
+  async function savePlayers(id,players,push,token) {
+    let until=0;
+    const sub=push || expires>Date.now()?await subscription(push,push):null;
+    if (id!==tournament || (token && token!==renewing)) return;
+    if (push && !sub) throw Error("端末で通知先を取得できませんでした。");
+    if (push && !players.length) return true;
+    if (sub) {
+      const res=await fetch(apiPath(id)+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({players:push?players:[],subscription:sub.toJSON()}),signal:AbortSignal.timeout(15000)});
+      const r=await res.json();
+      if (!res.ok || !r.ok) throw Error(r.error || "保存に失敗しました。");
+      until=r.expires || 0;
+    }
+    let stored=true;
+    try {localStorage.setItem(key(id),JSON.stringify({players,expires:until}));} catch { stored=false; }
+    if (id!==tournament || (token && token!==renewing)) return;
+    selected=new Set(players);
+    expires=until;
+    if (state) sync(state);
+    return stored;
+  }
+  renew.onclick=async()=>{
+    if (renewing || sending || !tournament || renew.disabled) return;
+    const token=renewing=Symbol(),id=tournament,players=[...selected];
+    byId("watchPlayers").disabled=send.disabled=renew.disabled=true;
+    renewal.textContent="通知先を確認しています…";
+    try {
+      const stored=await savePlayers(id,players,true,token);
+      if (renewing!==token) return;
+      await check.inspect();
+      if (renewing!==token) return;
+      const ok=players.length?check.confirmed():check.hasDevice();
+      if (ok) {
+        result.textContent="";
+        check.renewed();
+      }
+      renewal.textContent=(ok?(players.length?players.length+"人の応援通知を再登録しました。":"この端末の通知先を確認しました。")+
+        (state?.watch_demo?"「テスト通知を送る」で受信を確認してください。":""):
+        "登録状態を確認できません。「再確認」を押してください。")+
+        (stored?"":"端末に応援設定を保存できませんでした。");
+    } catch(e) {
+      if (renewing!==token) return;
+      renewal.textContent=e.name==="Error"?e.message:"登録できませんでした。通信状態と通知の許可を確認してください。";
+      await check.inspect();
+    } finally {
+      if (renewing===token) {
+        renewing=null;
+        byId("watchPlayers").disabled=false;
+        if (state) syncTest(state);
+        check.render();
       }
     }
   };
@@ -223,23 +303,10 @@ const LVWatch = (()=>{
       dialog.oncancel=e=>e.preventDefault();
       dialog.querySelector("header button").disabled=true;
       try {
-        let until=0;
-        const sub=push || expires>Date.now()?await subscription(push):null;
-        if (push && !sub) throw Error("端末で通知先を取得できませんでした。");
-        if (sub) {
-          const res=await fetch(apiPath(id)+"/watch",{method:"POST",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({players:push?players:[],subscription:sub.toJSON()}),signal:AbortSignal.timeout(15000)});
-          const r=await res.json();
-          if (!res.ok || !r.ok) throw Error(r.error || "保存に失敗しました。");
-          until=r.expires || 0;
-        }
-        let stored=true;
-        try {localStorage.setItem(key(id),JSON.stringify({players,expires:until}));} catch { stored=false; }
+        const stored=await savePlayers(id,players,push);
         if (id!==tournament) return;
-        selected=new Set(players);
-        expires=until;
+        renewal.textContent="";
         check.inspect();
-        if (state) sync(state);
         dialog.close();
         if (!stored) status.append("端末に応援設定を保存できませんでした。");
       } catch (e) {

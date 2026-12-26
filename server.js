@@ -1729,7 +1729,13 @@ app.get(["/players", "/players/", "/players/index.html", "/players/*path"], (req
 app.all("/api/public/players", (req, res) => res.status(404).json({ error: "公開選手名簿は提供していません" }));
 app.all("/api/public/players/:id", (req, res) => res.status(404).json({ error: "公開選手名簿は提供していません" }));
 app.get("/api/public/tournaments", (req, res) => {
-  res.json(db.getTournaments().filter(isPublicTournament).map(sanitizeTournamentPublic));
+  const list=db.getTournaments().filter(isPublicTournament).map(sanitizeTournamentPublic);
+  // 共有用の印刷物は大会を作り直しても使えるようにし、似た名前の一般大会を除外する。
+  if (currentAppMode()==="spectator") {
+    const demoIds=new Set([db.kvGet("operation_demo_tid"),db.kvGet("spectator_trial_tournament")]);
+    for (const t of list) t.watch_demo=demoIds.has(t.id);
+  }
+  res.json(list);
 });
 app.get("/api/public/tournaments/:id", requirePublicTournament, (req, res) => {
   // 軽量版: 全試合の埋込みを省く (閲覧はメタ+選手数のみ使用し、試合は /matches を別途取得)。大規模大会で~1MBの無駄を削減。
@@ -5935,7 +5941,7 @@ app.post("/api/public/tournaments/:id/watch/test",
       res.json({ok:true,table_no:m.table_no,opponent});
     } catch(e) {
       if ([404,410].includes(e.statusCode))
-        return res.status(410).json({error:"通知先が失効しました。端末で通知を許可し直してください。"});
+        return res.status(410).json({error:"通知先が失効しました。「通知の状態を確認」から再登録してください。"});
       res.status(502).json({error:"配信サービスに送信できませんでした。時間をおいてお試しください。"});
     }
   });

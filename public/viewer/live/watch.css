@@ -75,3 +75,17 @@ body:has(.watch-panel[open]) {overflow:hidden}
 #watchAdvice p+p {margin-top:6px}
 .watch-check-tools {display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .watch-check-tools button {min-height:44px}
+
+/* 試合表示を圧迫しないよう、端末の手順と別端末用のQRは必要なときだけ開く。 */
+#watchGuide {color:var(--lv-header);font-size:14px;line-height:1.6;border-bottom:1px solid var(--lv-line)}
+#watchGuide summary {cursor:pointer;font-weight:700;min-height:44px;padding:11px 0;box-sizing:border-box}
+#watchGuide details {padding:0 12px;background:#f4f7fa;border-top:1px solid var(--lv-line)}
+#watchGuide p,#watchGuide ol {margin:0;padding:0 0 12px}
+#watchGuide ol {padding-left:1.5em}
+#watchGuide li+li {margin-top:5px}
+#watchGuide>p,#watchRenewHint {margin:8px 0 0;padding:0 0 6px}
+#watchQrImage {display:block;margin:auto;max-width:100%;height:auto;box-sizing:border-box;padding:18px;background:white}
+#watchQrLink {display:block;text-align:center;padding:11px 0;color:inherit}
+#watchRenewHint {font-size:13px;color:var(--lv-sub)}
+#watchRenewResult:not(:empty) {font-weight:700;padding-bottom:10px}
+#watchRenew:disabled {opacity:.6;cursor:default}
