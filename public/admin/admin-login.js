@@ -112,7 +112,7 @@ const A = {
  function resources(hash) {
    const page = hash.slice(1).split("/")[0];
    // 進行・選手台帳はその画面を開いた時だけ取得する。QR直行は従来どおり。
-   if (!A.spectatorOnly && ["", "home", "list", "tournaments", "reception"].includes(page) && !hash.includes("/")) {
+   if (!A.spectatorOnly && ["", "home", "list", "tournaments", "reception"].includes(page) && (page === "home" || !hash.includes("/"))) {
      return appScripts.filter(src => ["admin-core", "entry-desk"].includes(key(src)));
    }
    if (!A.entryOnly || A.spectatorOnly) return appScripts;

@@ -226,3 +226,42 @@ test("受付一覧は検索と一括操作に必要な項目を残し、個別�
   assert.ok(db.getEntryDesk(t.id, { submissionId: "不存在" }).error);
   assert.ok(db.getEntryDesk(tournament("他の受付検証", false).id, { submissionId: id }).error);
 });
+
+test("大会ホームは申込団体・実人数・出場枠・参加費を別集計し、台情報や個人情報を返さない", () => {
+  const t = tournament("申込の合成大会", true, "2099-10-10");
+  const a = db.createPlayer({name:"架空 ホーム甲",team:"学校甲"});
+  const b = db.createPlayer({name:"架空 ホーム乙",team:"学校乙"});
+  const add = (p,opts) => db.createEntrant({tournament_id:t.id, event:EVENTS[0].name,
+    name:p.name,team:p.team,player_id:p.id,status:"confirmed",fee:700,...opts});
+  add(a);
+  add(b);
+  add(a,{event:EVENTS[2].name,is_doubles:1,partner_name:b.name,partner_team:b.team,partner_player_id:b.id,fee:1000});
+  add(a,{status:"cancelled",team:"取消クラブ"});
+  add(b,{status:"rejected",team:"却下クラブ"});
+  add(b,{status:"pending",team:"保留クラブ"});
+  const summary = () => db.getEntryDeskList(true,t.id).items.find(x=>x.id===t.id).reception;
+  const r = summary();
+  assert.deepStrictEqual([r.teams,r.participants,r.slots,r.appearances,r.fee,r.pending,r.unmatched],[2,2,3,4,2400,1,0]);
+  assert.deepStrictEqual(r.events.map(e=>[e.kind,e.count]),[["singles",2],["doubles",1]]);
+  assert.doesNotMatch(JSON.stringify(r),/ホーム甲|学校甲|player_id|busy|free|table_no/);
+  add(b,{event:"団体戦",team:"学校乙",name:"団体Ａ",team_members:[a.name,b.name],
+    extra_json:JSON.stringify({members:[{name:a.name,player_id:a.id},{name:b.name,player_id:b.id}]}),fee:2000});
+  const team = summary();
+  assert.deepStrictEqual([team.teams,team.participants,team.appearances,team.fee],[2,2,6,4400]);
+  assert.ok(!db.getEntryDeskList(true,"存在しない大会").items.some(x=>x.reception));
+});
+
+test("ホームの人数は未照合の氏名・所属を参考に重複を除き、申込チームは選手所属と区別する", () => {
+  const t = tournament("合同の合成大会",true,"2098-01-10");
+  apply(t,"Ａ クラブ",[
+    {event:EVENTS[0].name,type:"singles",name:"架空 半田",team:"別学校"},
+    {event:EVENTS[2].name,type:"doubles",name1:"架空　半田",name2:"架空 太郎二",team1:"別学校",team2:"別学校二"}
+  ]);
+  apply(t,"Aクラブ",[{event:EVENTS[1].name,type:"singles",name:"架空 花子二",team:"別学校三"}]);
+  const items = db.getEntryDeskList(true).items;
+  const r = items.find(x=>x.reception);
+  assert.equal(r.id,t.id);
+  assert.deepStrictEqual([r.reception.teams,r.reception.participants,r.reception.appearances,r.reception.slots],[1,3,4,3]);
+  assert.ok(r.reception.unmatched>0);
+  assert.equal(items.filter(x=>x.reception).length,1);
+});

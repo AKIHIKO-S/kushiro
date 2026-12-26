@@ -223,44 +223,92 @@
       h("span",{},h("strong",{},t.name),h("small",{},t.venue || "会場未定")),
       h("em",{class:"kh-"+t.state},stateText[t.state]), h("i",{"aria-hidden":"true"},"›"));
   }
-  async function showHome() {
+  // 公開済みの競技写真ごとに顔とラケットを含む縦位置を決める。前回と同じ写真は続けない。
+  function homePhoto() {
+    const positions = [23, 38, 42, 43, 32, 45, 44, 37];
+    const last = store.get("ktta.home.photo");
+    const choices = positions.map((_,i) => String(i)).filter(i => i !== last);
+    const index = Number(choices[Math.floor(Math.random()*choices.length)]);
+    store.set("ktta.home.photo", String(index));
+    const file = n => "/shared/assets/20261226-rally"+(n ? n+1 : "")+".jpg";
+    const photo = h("img",{class:"kh-photo",alt:"",fetchpriority:"high",src:file(index)});
+    photo.style.objectPosition = "center "+positions[index]+"%";
+    photo.addEventListener("error", () => {
+      if (photo.getAttribute("src") === file(0)) {
+        photo.closest(".kh-feature")?.classList.add("kh-no-photo");
+        photo.remove();
+      } else {
+        photo.style.objectPosition = "center "+positions[0]+"%";
+        photo.src = file(0);
+      }
+    });
+    return photo;
+  }
+
+  function receptionSummary(t) {
+    const r = t.reception;
+    const num = n => n.toLocaleString("ja-JP");
+    const metric = (label,n,unit,note) => h("div",{},label,
+      h("strong",{},n===null?"—":num(n),n===null?null:h("small",{},unit)),h("span",{},note));
+    const feeNote = r.unknown ? "金額不明 "+num(r.unknown)+"枠を除く" : r.estimated ? "設定額を含む" : "出場確定分";
+    return h("section",{class:"kh-counts","aria-label":"申込集計"},
+      h("div",{class:"kh-metrics"},
+        metric("申込チーム数",r.teams,"チーム",r.ungrouped?"団体名なし "+num(r.ungrouped)+"枠を除く":"同じ団体名は1チーム"),
+        metric(r.unmatched?"参加人数（参考）":"参加人数",r.missing && !r.participants ? null : r.participants,"人","延べ "+num(r.appearances)+"人"),
+        metric("出場確定",r.slots,"枠",num(r.events.length)+"種目"),
+        metric("参加費合計",r.unknown && r.unknown===r.slots?null:r.fee,"円",feeNote)),
+      r.unmatched ? h("p",{class:"kh-note"},"選手ID未照合 "+num(r.unmatched)+"枠。参加人数は氏名と所属でも重複を除いた参考値です。",r.missing?"氏名未入力分は含みません。":"") : null,
+      r.pending ? h("a",{class:"kh-pending",href:tournamentHref(t,true)},"承認待ち "+num(r.pending)+"枠を確認する（集計対象外）　›") : null);
+  }
+
+  function receptionEvents(t) {
+    const rows = t.reception.events;
+    const peak = rows[0]?.count;
+    const eventRow = e => h("li",{},h("span",{},e.name),
+      h("meter",{min:"0",max:peak,value:e.count,"aria-hidden":"true"}),
+      h("b",{},e.count.toLocaleString("ja-JP"),h("small",{},e.kind==="team"?"チーム":e.kind==="doubles"?"組":"人")));
+    return h("section",{},h("h2",{},"種目別の申込",h("a",{href:tournamentHref(t,true)},"受付台帳を開く")),
+      rows.length ? h("ul",{class:"kh-events"},rows.slice(0,6).map(eventRow)) : h("p",{class:"kh-empty"},"出場が確定した種目はまだありません。"),
+      rows.length>6 ? h("details",{class:"ed-fold"},h("summary",{},"ほか"+(rows.length-6)+"種目"),h("ul",{class:"kh-events"},rows.slice(6).map(eventRow))) : null);
+  }
+
+  async function showHome(selectedId) {
     S.view = "home";
     frame("home",h("p",{class:"ed-loading",role:"status"},"大会を確認中…"));
     const main = S.main;
     const first = app().firstTournaments;
     app().firstTournaments = null;
     let data;
-    try { data = await (first || api().get("/api/entry-desk/tournaments?view=home")); } catch (_) {}
+    try {
+      data = await ((!selectedId && first) || api().get("/api/entry-desk/tournaments?view=home"+(selectedId?"&tid="+encodeURIComponent(selectedId):"")));
+    } catch (_) {}
     if (S.view !== "home" || main !== S.main) return;
-    if (!Array.isArray(data?.items)) return main.replaceChildren(failBox("大会を読み込めませんでした。",showHome));
+    if (!Array.isArray(data?.items)) return main.replaceChildren(failBox("大会を読み込めませんでした。",()=>showHome(selectedId)));
     const today = dayKey(), items = data.items;
-    const t = items.find(t=>t.progress) || items[0];
-    const upcoming = items.filter(x=>x!==t && x.date>=today).sort((a,b)=>a.date.localeCompare(b.date));
-    const p = t?.progress;
-    const op = t ? "#operations/"+encodeURIComponent(t.id) : "#list";
-    const live = isFull() && !p?.ended && (p?.ongoing || t?.date === today);
-    const metric = (label,n,unit) => h("div",{},label,h("strong",{},n ?? "—",h("small",{},unit)));
-    const task = (key,title,note,href,onclick) => h(href?"a":"button",{class:"kh-task",href,onclick,type:href?null:"button"},
-      glyph(key),h("span",{},title,h("small",{},note)),h("i",{"aria-hidden":"true"},"›"));
+    const t = items.find(t=>t.reception);
+    if (!t && selectedId) return main.replaceChildren(h("p",{},"対象の大会が見つかりません。"),h("a",{href:"#home"},"大会ホームへ戻る"));
+    const upcoming = items.filter(x=>x!==t && x.state!=="closed" && (!x.date || x.date>=today));
+    const switcher = items.length>1 ? h("select",{"aria-label":"集計する大会を変更",onchange:e=>{
+      root.location.hash="home/"+encodeURIComponent(e.target.value);
+    }},items.map(x=>h("option",{value:x.id,selected:x===t},[x.date||"日付未定",x.name].join("　")))) : null;
+    const deadline = t?.deadline ? "締切 "+jpDate(t.deadline,true)+(t.state==="open" && t.days_left!=null ? "　"+leftLabel(t.days_left):"") : "";
     const wrap = h("div",{class:"kh-home"},
-      h("div",{class:"kh-head"}, h("div",{},h("h1",{},"大会ホーム"),today.slice(0,4)+"年"+jpDate(today,true)),h("a",{href:"#list"},glyph("list"),"大会一覧")),
-      h("section",{class:"kh-feature"},
-        h("div",{},h("strong",{},t ? live ? p?.ongoing?"大会進行中":"本日開催" : t.date && t.date < today ? "過去の大会" : stateText[t.state] : "大会の準備"),
-          h("h2",{},t?.name || "大会を登録してください"),
+      h("div",{class:"kh-head"}, h("div",{},h("h1",{},"大会ホーム"),today.slice(0,4)+"年"+jpDate(today,true)),switcher ? h("label",{class:"kh-switch"},h("span",{},"大会を切替　⌄"),switcher) : null,h("a",{href:"#list"},glyph("list"),"大会一覧")),
+      h("section",{class:"kh-feature"},homePhoto(),
+        h("div",{},h("strong",{},t ? stateText[t.state] : "大会の準備"),
+          deadline ? h("span",{class:"kh-deadline"},deadline) : null,
+          h("h2",{},t?.name ? t.name.split(/([ぁ-ん]*[ァ-ヺー]{3,})/).map((part,i)=>i%2?h("span",{},part):part) : "大会を登録してください"),
           h("p",{},t ? [t.date ? t.date.slice(0,4)+"年"+jpDate(t.date,true) : "日付未定",t.venue].filter(Boolean).join("　") : ""),
-          h("div",{class:"kh-actions"}, h("a",{href:t ? live ? op : tournamentHref(t,true) : "#list"},t ? live?"進行を開く":"受付を開く":"大会一覧へ","　→"),
-            t && isFull() ? h("a",{href:tournamentHref(t)},"組合せ・詳細") : null))),
-      t ? h("div",{class:"kh-metrics"},metric("出場確定",t.entries,"枠"),
-        isFull() ? [metric("使用中",p?.busy,"台"),metric("空き",p?.free,"台"),metric("終了",p?.finished,"試合")]
-          : [metric("申込",t.teams,"団体"),metric("受付中",items.filter(i=>i.state==="open").length,"大会")]) : null,
+          h("div",{class:"kh-actions"}, h("a",{href:t?tournamentHref(t,true):"#list"},t?"申込を確認":"大会一覧へ","　→"),
+            t ? h("a",{href:"#statistics/"+encodeURIComponent(t.id)},"申込統計") : null))),
+      t ? receptionSummary(t) : null,
       h("div",{class:"kh-cols"},
-        h("section",{},h("h2",{},"本部での確認"),
-          isFull() && p?.reports ? task("operations","結果報告 "+p.reports+"件","報告を確認して勝敗を確定",op) : null,
-          task("desk","申込の確認","団体別の受付・要確認・出場確定",t?tournamentHref(t,true):"#list"),
-          task("history","過去結果の照合","選手IDと対戦結果を確認","/admin/historical-results.html?queue=1"),
-          task("league","くしろリーグ","編成・昇降格・団体戦の記録","#league")),
-        h("section",{},h("h2",{},"次の大会",h("a",{href:"#list"},"すべて見る")),
-          upcoming.length ? upcoming.slice(0,4).map(x=>dateRow(x,false)) : h("p",{},"今後の大会はまだありません。"))));
+        t ? receptionEvents(t) : null,
+        h("section",{},h("h2",{},"ほかの大会の受付",h("a",{href:"#reception"},"すべて見る")),
+          upcoming.length ? upcoming.slice(0,5).map(x=>dateRow(x,true)) : h("p",{class:"kh-empty"},"ほかに受付中・受付前の大会はありません。"))),
+      t && isFull() ? h("div",{class:"kh-tools"},
+        h("a",{href:tournamentHref(t)},"大会の詳細・組合せ"),
+        h("a",{href:"#operations/"+encodeURIComponent(t.id)},"大会進行を開く")) : null);
     main.replaceChildren(wrap);
   }
 
@@ -1507,7 +1555,7 @@
     if (root.EntryStatistics) root.EntryStatistics.stop();
     if (type === "spectator-trial") { showSpectatorTrial(); return true; }
     if (type === "statistics") { showStatistics(id ? decodeURIComponent(id) : store.get("ktta.desk.last")); return true; }
-    if (!type || type === "home") { showHome(); return true; }
+    if (!type || type === "home") { showHome(id ? decodeURIComponent(id) : ""); return true; }
     if (type === "reception" && id) { showDesk(decodeURIComponent(id)); return true; }
     if (type === "list" || type === "reception" || type === "league" || type === "tournaments") { showList(); return true; }
     if (isFull()) {

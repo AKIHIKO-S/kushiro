@@ -530,7 +530,7 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
 #entryDesk .kh-top .ed-top__nav {order:-1;position:absolute;left:50%;transform:translateX(-50%)}
 #entryDesk .ed-top__nav :is(b,.kh-side,small), #entryDesk .kh-nav::after {display:none}
 #entryDesk .ed-top__nav .kh-nav {min-height:44px;gap:7px;justify-content:center;flex:none;line-height:1.3;font-size:14px;border-radius:12px;padding:0 12px;color:#173351}
-#entryDesk :is(.kh-nav,.kh-head,.kh-task) svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;flex:none}
+#entryDesk :is(.kh-nav,.kh-head) svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;flex:none}
 #entryDesk .ed-top__nav a:is([aria-current],:hover) {color:var(--kh);background:var(--tint)}
 #entryDesk main {max-width:1296px;margin-inline:auto;min-width:0}
 #entryDesk main :is(.ed-btn,.ed-chip,input.ed-search,select,.ed-more__row) {border-radius:11px;min-height:44px}
@@ -548,30 +548,51 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
 .kh-head {margin-bottom:20px;color:#4b637b;font-size:14px;font-weight:600}
 .kh-head h1 {font-size:clamp(26px,2.5vw,36px);font-weight:800;color:#102944}
 #entryDesk :is(.kh-head,.kh-cols h2) a {display:inline-flex;align-items:center;min-height:44px;gap:7px;color:var(--kh);font-weight:700;font-size:14px}
-.kh-feature {border-radius:24px;isolation:isolate;position:relative;background:#e8f4ff;overflow:hidden;padding:clamp(24px,3vw,44px);display:grid;align-items:center;min-height:260px}
-.kh-feature::before {content:"";position:absolute;inset:0 0 0 38%;background:url(/shared/assets/20261226-rally.jpg) center 21%/cover no-repeat;mask-image:linear-gradient(90deg,transparent,#000 43%);z-index:-1}
-.kh-feature > div {width:48%;overflow-wrap:anywhere}
+.kh-switch {width:min(43%,440px);min-width:0;margin-left:auto}
+.kh-switch span {display:none}
+.kh-head select {width:100%;min-width:0;padding:0 28px 0 12px;min-height:44px;border:1px solid #c9d7e4;border-radius:12px;background:white;color:#193656;font:600 15px var(--st-jp);text-overflow:ellipsis}
+.kh-feature {border-radius:24px;background:#e8f4ff;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 46%;align-items:center}
+.kh-feature > div {grid-area:1 / 1;overflow-wrap:anywhere;padding:clamp(18px,2.15vw,36px)}
+/* 固定の縦横比を保つことで、大会名の長さや端末幅で写真の切り取り位置を変えない。 */
+.kh-photo {grid-area:1 / 2;display:block;width:100%;aspect-ratio:8/5;object-fit:cover;mask-image:linear-gradient(90deg,transparent,#000 9%)}
+.kh-feature.kh-no-photo {grid-template-columns:1fr}
+.kh-deadline {display:inline-block;font-size:14px;font-weight:650;color:#324f69;margin-left:14px}
 .kh-feature strong {color:#006449;font-size:14px}
 .kh-feature strong::before {display:inline-block;content:"";background:currentColor;border-radius:50%;width:8px;height:8px;margin-right:8px}
 .kh-feature h2 {font-size:clamp(24px,2.4vw,38px);text-wrap:balance;margin:9px 0;font-weight:800}
+.kh-feature h2 span {display:inline-block;max-width:100%}
 .kh-feature p {font-size:14px;color:#314d6a;font-weight:600}
 .kh-actions {justify-content:flex-start;margin-top:20px;gap:16px;flex-wrap:wrap}
 #entryDesk .kh-actions a,.kh-calendar a b {display:inline-flex;justify-content:center;align-items:center;min-height:46px;font-size:15px;color:#0b4374;font-weight:700}
 #entryDesk .kh-actions a:first-child,.kh-calendar a b {background:var(--kh);color:white;border-radius:26px;padding:0 18px}
-.kh-metrics {display:flex;margin:28px 0 32px}
-.kh-metrics div {flex:1;color:#53687e;font-size:14px;font-weight:700;padding-left:2%}
-.kh-metrics div + div {border-left:1px solid #d6e1ec;padding-left:4%}
-.kh-metrics strong {display:block;font:800 clamp(26px,2.5vw,38px)/1.35 system-ui;color:#102944;font-variant-numeric:tabular-nums}
+.kh-counts {margin:24px 0}
+.kh-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.2fr)}
+.kh-metrics div {color:#405a74;font-size:15px;font-weight:700;padding-left:clamp(8px,1.6vw,28px)}
+.kh-metrics div + div {border-left:1px solid #d6e1ec}
+.kh-metrics strong {display:block;font:800 clamp(26px,2.5vw,38px)/1.4 system-ui;color:#102944;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.kh-metrics div:last-child strong {font-size:clamp(22px,2.25vw,34px);line-height:1.56}
 .kh-metrics small {font:700 13px var(--st-jp);margin-left:5px}
+.kh-metrics span,.kh-note,.kh-empty {color:#506580;font-size:13px;font-weight:500}
+.kh-counts .kh-note {margin-top:16px;line-height:1.65}
+.kh-home .kh-pending,.kh-tools a,.kh-cols summary {display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:700;color:var(--kh);cursor:pointer}
+.kh-home .kh-pending {color:#904300}
+.kh-tools {display:flex;flex-wrap:wrap;gap:4px 24px;border-top:1px solid #dbe4ed;margin-top:24px}
+.kh-cols .kh-empty {padding:20px 0}
+.kh-events {list-style:none;margin:0;padding:0}
+.kh-events li {display:grid;grid-template-columns:minmax(0,1fr) 24% auto;gap:14px;align-items:center;border-bottom:1px solid #e0e7ef;min-height:56px;font-size:15px;font-weight:650;overflow-wrap:anywhere;padding:9px 0}
+.kh-events meter {width:100%;height:9px;appearance:none;background:#e8f1f7;border:none;border-radius:8px}
+.kh-events meter::-webkit-meter-bar {border:0;background:#e8f1f7;height:9px}
+.kh-events meter::-webkit-meter-optimum-value {background:#06765f;border-radius:8px}
+.kh-events meter::-moz-meter-bar {background:#06765f;border-radius:8px}
+.kh-events b {min-width:64px;text-align:right;font-size:19px;font-variant-numeric:tabular-nums}
+.kh-events b small {display:inline;margin-left:4px;font-weight:700}
 .kh-cols,.kh-schedule {display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:clamp(24px,4vw,72px)}
 .kh-cols h2,.kh-month h2 {font-size:20px;font-weight:800;min-height:56px;display:flex;align-items:center;border-bottom:1px solid #dbe4ed}
-#entryDesk :is(.kh-task,.kh-row) {display:flex;width:100%;text-align:left;align-items:center;padding:14px 4px;gap:15px;color:#112b4a;border:0;border-bottom:1px solid #e0e7ef;background:white;font-size:15px;font-weight:700;line-height:1.4;min-height:76px}
-#entryDesk :is(.kh-task,.kh-row):hover {background:#f6f9fc}
-#entryDesk .kh-task svg {width:42px;height:42px;background:#e8f2ff;color:var(--kh);padding:11px;border-radius:13px}
-#entryDesk .kh-task:last-child svg {background:#def4ee;color:#00684d}
+#entryDesk .kh-row {display:flex;width:100%;text-align:left;align-items:center;padding:14px 4px;gap:15px;color:#112b4a;border:0;border-bottom:1px solid #e0e7ef;background:white;font-size:15px;font-weight:700;line-height:1.4;min-height:76px}
+#entryDesk .kh-row:hover {background:#f6f9fc}
 .kh-cols small,.kh-row small {display:block;margin-top:4px;font-size:13px;color:#506580;font-weight:500}
-:is(.kh-task,.kh-row) span {flex:1;min-width:0;overflow-wrap:anywhere}
-:is(.kh-task,.kh-row) i {font:22px system-ui;color:#536c86}
+.kh-row span {flex:1;min-width:0;overflow-wrap:anywhere}
+.kh-row i {font:22px system-ui;color:#536c86}
 .kh-row time {min-width:40px;text-align:center;font-size:12px}
 .kh-row time b {display:block;font:800 24px/1.1 system-ui}
 .kh-row em {font-size:12px;font-style:normal;color:#486079;background:#edf2f7;border-radius:8px;padding:5px 8px}
@@ -625,19 +646,28 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
   #entryDesk .kh-top .ed-top__nav :is(.kh-sub,span) {display:none}
   #entryDesk .kh-top .ed-top__nav small {display:inline;font-size:12px}
   .kh-home {padding:18px 14px}
-  .kh-head {margin-bottom:14px;font-size:13px}
-  .kh-feature {min-height:0;border-radius:18px;padding:116px 16px 16px}
-  .kh-feature::before {inset:0 0 auto;height:150px;background-position:center 23%;mask-image:linear-gradient(black 55%,transparent)}
-  .kh-feature > div {width:100%}
+  .kh-head {margin-bottom:14px;font-size:13px;flex-wrap:wrap}
+  .kh-switch {width:auto;position:relative}
+  .kh-switch span {display:flex;align-items:center;justify-content:center;color:var(--kh);border:1px solid #bdcfe1;border-radius:12px;min-height:44px;padding-inline:12px;font-size:14px}
+  .kh-switch:focus-within {outline:3px solid var(--kh);border-radius:12px}
+  .kh-switch select {position:absolute;inset:0;opacity:0;font-size:16px;cursor:pointer}
+  #entryDesk .kh-head:has(.kh-switch) a {display:none}
+  .kh-feature {border-radius:18px;display:flex;flex-direction:column}
+  .kh-photo {mask-image:none}
+  .kh-feature > div {width:100%;padding:14px 16px 16px}
+  .kh-deadline {margin-left:8px;font-size:13px}
   .kh-feature h2 {margin:6px 0;font-size:22px}
   .kh-actions {margin-top:13px;gap:12px}
   #entryDesk .kh-actions a {font-size:14px}
-  .kh-metrics {margin:20px 0 12px}
-  .kh-metrics div {font-size:12px}
-  .kh-metrics div + div {padding-left:3%}
-  .kh-metrics strong {font-size:23px}
-  .kh-metrics small {margin-left:2px;font-size:11px}
-  #entryDesk :is(.kh-task,.kh-row) {gap:9px}
+  .kh-counts {margin:18px 0 8px}
+  .kh-metrics {grid-template-columns:repeat(2,minmax(0,1fr));row-gap:16px}
+  .kh-metrics div {font-size:14px;padding-left:12px}
+  .kh-metrics div:nth-child(odd) {border:none;padding-left:3px}
+  .kh-metrics span {font-size:12px}
+  .kh-metrics strong,.kh-metrics div:last-child strong {font-size:clamp(21px,6.4vw,27px);line-height:1.45}
+  .kh-metrics small {margin-left:3px;font-size:12px}
+  .kh-events li {gap:8px}
+  #entryDesk .kh-row {gap:9px}
   .kh-month {display:none}
   .kh-calendar {padding:10px}
   .kh-days button {min-width:0;width:100%;max-width:44px}

@@ -12036,13 +12036,48 @@ function resolveEntryNameDifference(tournamentId, data, opts = {}) {
   catch (error) { if (error.nameReviewResult) return error.nameReviewResult; throw error; }
 }
 
-function getEntryDeskList(home = false) {
-  const ts = sqlite.prepare(`SELECT id,name,date,venue,entry_deadline,entries_open,status,court_count,court_rows,court_cols FROM tournaments`).all();
+// 申込統計と同じ確定枠・選手ID・料金を使う。氏名と所属は集計中だけ参照し、ホームには渡さない。
+function homeReception(tid) {
+  const source = getEntryStatisticsSource(tid, {includeDetails:false});
+  const total = require("./lib/entry-statistics").summarize({...source, settings:{}});
+  const groups = new Set(), events = new Map(), ids = new Set(), linkedNames = new Set(), unresolved = new Set();
+  let pending = 0, missing = 0, ungrouped = 0;
+  for (const e of source.entries) {
+    if (e.status === "pending") pending++;
+    if (e.status !== "confirmed") continue;
+    const group = e.group_name === "（申込団体なし）" ? "" : normalizeTeam(e.group_name);
+    if (group) groups.add(group);
+    else ungrouped++;
+    const name = e.event || "種目未設定";
+    if (!events.has(name)) events.set(name, {name, kind:e.kind, count:0});
+    events.get(name).count++;
+    for (const p of e.people) {
+      const nameKey = normalizeName(p.name).normalize("NFKC").replace(/\s/g,"");
+      if (!nameKey) { missing++; continue; }
+      const key = JSON.stringify([nameKey, normalizeTeam(p.team) || group]);
+      if (p.player_id) {
+        ids.add(p.player_id);
+        linkedNames.add(key);
+      } else unresolved.add(key);
+    }
+  }
+  // IDが違う同姓同名は常に別人。未照合枠は同一氏名・所属の名寄せを参考値にだけ使う。
+  const estimate = ids.size + [...unresolved].filter(k => !linkedNames.has(k)).length;
+  return {
+    teams:groups.size, ungrouped, participants:total.unique_players ?? estimate, missing,
+    slots:total.entries, appearances:total.person_slots, unmatched:total.unmatched_players, pending,
+    fee:total.known_fee, estimated:total.estimated_fee_entries, unknown:total.unknown_fee_entries,
+    events:[...events.values()].sort((a,b) => b.count - a.count)
+  };
+}
+
+function getEntryDeskList(home = false, selectedId = "") {
+  const ts = sqlite.prepare(`SELECT id,name,date,venue,entry_deadline,entries_open,status FROM tournaments`).all();
   const cnt = sqlite.prepare(`SELECT e.tournament_id AS tid, COUNT(*) AS n, COUNT(DISTINCT s.id) AS subs
     FROM entrants e LEFT JOIN entry_submissions s ON s.id=e.submission_id AND s.tournament_id=e.tournament_id
     WHERE COALESCE(NULLIF(e.status,''),'confirmed')='confirmed' GROUP BY e.tournament_id`).all();
   const by = {}; cnt.forEach(r => { by[r.tid] = r; });
-  const items = ts.map(t => ({
+  const items = ts.filter(t => t.id !== MANUAL_TID).map(t => ({
     id: t.id, name: t.name, date: t.date || "", venue: t.venue || "", deadline: t.entry_deadline || "",
     entry_open: !!t.entries_open, state: _deskState(t), days_left: _deskDaysLeft(t),
     entries: by[t.id]?.n || 0, teams: by[t.id]?.subs || 0,
@@ -12052,31 +12087,13 @@ function getEntryDeskList(home = false) {
     || (a.state === "closed" ? String(b.date).localeCompare(String(a.date))
       : String(a.deadline || a.date || "9999").localeCompare(String(b.deadline || b.date || "9999"))));
   if (home) {
-    // ホームは代表大会だけを集計する。対戦者名・名簿・スコアの明細は取得しない。
-    const today = _nowJST().slice(0, 10);
-    const ended = new Set(ts.filter(t => ["completed", "cancelled"].includes(t.status)).map(t => t.id));
-    const next = items.filter(t => t.date >= today && !ended.has(t.id)).sort((a,b) => a.date.localeCompare(b.date));
-    const live = new Set(ts.filter(t => t.status === "ongoing").map(t => t.id));
-    const pick = next.find(t => t.date === today && live.has(t.id))
-      || next.find(t => t.date === today) || items.find(t => t.state === "open" && (!t.date || t.date >= today))
-      || next[0] || items[0];
-    if (pick) {
-      const t = ts.find(row => row.id === pick.id);
-      const used = new Set();
-      const active = sqlite.prepare("SELECT table_no,extra_tables,pending_result<>'' AS reported FROM matches WHERE tournament_id=? AND status='on_table'").all(t.id);
-      const capacity = courtCapacity(t);
-      for (const m of active) {
-        for (const n of [m.table_no, ...String(m.extra_tables || "").split(",")].map(Number)) {
-          if (Number.isInteger(n) && n > 0 && n <= capacity) used.add(n);
-        }
-      }
-      pick.progress = {
-        ongoing: live.has(t.id), ended: ended.has(t.id), busy: used.size, free: capacity - used.size,
-        reports: active.filter(m => m.reported).length,
-        finished: sqlite.prepare(`SELECT count(*) AS n FROM matches WHERE tournament_id=? AND status='completed'
-          AND COALESCE(winner_name,'') <> 'BYE' AND COALESCE(loser_name,'') <> 'BYE'`).get(t.id).n,
-      };
-    }
+    // 受付中のうち締切の早い大会を優先し、詳細の集計は表示中の1大会に限る。
+    const today = _nowJST().slice(0,10);
+    const pick = (selectedId ? items.find(t => t.id === selectedId) :
+      items.find(t => t.state === "open") ||
+      items.filter(t => t.date >= today && t.state !== "closed").sort((a,b) => a.date.localeCompare(b.date))[0] ||
+      items.find(t => t.state === "closed" && t.entries > 0) || items[0]);
+    if (pick) pick.reception = homeReception(pick.id);
   }
   return { items };
 }

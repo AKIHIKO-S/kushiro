@@ -17,13 +17,12 @@ test("独立したデモを一度だけ取り込み、3種目の掛け持ちと�
   const st = db.getOperationState(id, true);
   assert.deepEqual([st.player_progress.length, st.total_matches, st.tables.length, st.on_table.length, st.waiting],
     [100,107,24,18,51]);
-  // 大会ホームと実際の台配置が相違しないよう、会場の標準構成で照合する。
-  assert.equal(db.getEntryDeskList().items[0].progress, undefined);
-  for (const count of [40,44,24]) {
-    db.setCourtLayout(id, {court_rows:4, court_cols:count/4});
-    const {busy, free, reports} = db.getEntryDeskList(true).items[0].progress;
-    assert.deepEqual([busy, free, reports], [st.on_table.length, count - st.on_table.length, 0]);
-  }
+  // 受付人数と出場枠が混ざらず、ホームには運営中の台情報を含めない。
+  assert.equal(db.getEntryDeskList().items[0].reception, undefined);
+  const home = db.getEntryDeskList(true).items[0];
+  assert.equal(home.progress, undefined);
+  assert.equal(home.reception.participants, 100);
+  assert.equal(home.reception.slots, 112);
   assert.equal(st.player_progress.filter(p => Object.keys(p.events).length === 3).length, 8);
   const pair = st.on_table.find(m => m.player1_partner_id);
   assert.ok(db.getPlayerSurvivalByEvent(pair.player1_partner_id, id)[pair.event].has_active_match);
