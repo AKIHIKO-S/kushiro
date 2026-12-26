@@ -5922,29 +5922,37 @@ app.post("/api/public/tournaments/:id/watch/status",
       return res.status(400).json({error:"応援する選手を確認してください。"});
     res.json({enabled:PUSH_ENABLED,...db.spectatorPush.status(req.params.id,res.locals.watchSub,players)});
   });
-app.post("/api/public/tournaments/:id/watch/test",
+const watchTestGuards=[
   rateLimit({windowMs:60000,max:30}),requirePublicTournament,watchDevice,
   rateLimit({windowMs:60000,max:3,message:"テスト通知は1分間に3回までです。少し待ってからお試しください。",
     keyFor:req=>crypto.createHash("sha256").update(req.body.subscription.endpoint).digest("hex")}),
-  async(req,res)=>{
+];
+app.post("/api/public/tournaments/:id/watch/test",...watchTestGuards,watchTestHandler(false));
+app.post("/api/public/tournaments/:id/watch/call",...watchTestGuards,watchTestHandler(true));
+function watchTestHandler(replay) {
+  return async(req,res)=>{
     if (!watchDemo(req.params.id)) return res.status(404).json({error:"デモ大会だけで利用できます。"});
     if (!PUSH_ENABLED) return res.status(503).json({error:"通知が利用できません。"});
     const {match_id,table_no,player_id,test_id}=req.body;
-    if (test_id!==undefined && (typeof test_id!=="string" || !/^[a-f0-9]{32}$/.test(test_id)))
+    if ((replay || test_id!==undefined) && (typeof test_id!=="string" || !/^[a-f0-9]{32}$/.test(test_id)))
       return res.status(400).json({error:"テスト通知をやり直してください。"});
     const m=typeof match_id==="string" && db.getMatch(match_id);
     if (!m || m.tournament_id!==req.params.id || m.status!=="on_table" || !m.table_no || m.table_no!==table_no)
       return res.status(409).json({error:"台の状況が変わりました。更新後に再度お試しください。"});
     try {
-      const opponent=await require("./lib/spectator-push").sendTest(db,m,res.locals.watchSub,
+      const push=require("./lib/spectator-push");
+      const deliver=replay?push.replayCall:push.sendTest;
+      const opponent=await deliver(db,m,res.locals.watchSub,
         typeof player_id==="string"?player_id:null,spectatorSender(),test_id);
+      if (!opponent) return res.status(409).json({error:"この試合の応援登録を確認できません。選手を確認して再登録してください。",registration:true});
       res.json({ok:true,table_no:m.table_no,opponent});
     } catch(e) {
       if ([404,410].includes(e.statusCode))
         return res.status(410).json({error:"通知先が失効しました。「通知の状態を確認」から再登録してください。"});
       res.status(502).json({error:"配信サービスに送信できませんでした。時間をおいてお試しください。"});
     }
-  });
+  };
+}
 app.post("/api/push/subscribe", rateLimit({ windowMs: 60000, max: 30 }), (req, res) => {
   if (!sessionHas(req, "player")) return res.status(401).json({ error: "選手本人のログインが必要です" });
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {

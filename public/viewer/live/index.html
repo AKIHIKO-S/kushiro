@@ -475,6 +475,15 @@
       <button type="button" class="lv-btn" id="watchTestSend" aria-describedby="watchTestMatch watchTestHint">テスト通知を送る</button>
     </div>
     <div id="watchTestResult" role="status" aria-live="polite"></div>
+    <details id="watchCalls" hidden>
+      <summary>応援選手の呼び出しを試す<span id="callProgress"></span></summary>
+      <p>各種目で1人ずつ選び、まとめて登録します。登録済みの選手は残ります。通知は7日間有効です。</p>
+      <div id="callRows"></div>
+      <button class="lv-btn" id="callRegister" type="button">応援選手を登録</button>
+      <button class="lv-btn" id="callHelp" type="button" hidden>通知を許可する手順を見る</button>
+      <p>登録後に「呼び出す」を押し、通知をタップして試合を確認してください。進行中の試合の呼び出しをこの端末だけで再現します。テスト通知と合わせて1分に3回までです。</p>
+      <div id="callNote" role="status"></div>
+    </details>
   </div>
   <details id="watchGuide" hidden>
     <summary>通知の設定手順<span id="watchQrLabel" hidden>・デモ用QRコード</span></summary>
@@ -545,6 +554,7 @@
 <script src="/shared/event-gender.js"></script>
 <script src="/shared/court-board.js?v=20261226-events"></script>
 <script src="/viewer/live/watch-check.js"></script>
+<script src="/viewer/live/watch-calls.js"></script>
 <script src="/viewer/live/watch.js"></script>
 <script>
 const { h, api, clear, fmtDate } = TT;
@@ -1107,7 +1117,13 @@ const LV = {
     const dialog = overlay.querySelector("dialog") || h("dialog", { className: "lv-overlay",
       "aria-labelledby": "lvDetailTitle", "data-match": String(m.id),
       onClick: e => { if (e.target === dialog) dialog.close(); } });
-    if (fromTest) dialog.dataset.fromTest="true";
+    if (fromTest) {
+      dialog.dataset.fromTest="true";
+      if (LVWatch.opened(m)) {
+        dialog.dataset.demoCall="true";
+        dialog.addEventListener("close",()=>document.querySelector("#watchCalls summary")?.focus(),{once:true});
+      }
+    }
     dialog.dataset.finished=String(m.status==="completed");
     const scroll = dialog.firstChild?.scrollTop || 0;
     const setsList = (m.sets || []).map((s, i) =>
@@ -1142,6 +1158,7 @@ const LV = {
         h("button", { className: "lv-overlay-close", "aria-label": "閉じる",
           onClick: closeFn }, "×"),
       ),
+      dialog.dataset.demoCall ? h("div",{className:"lv-detail-row watch-tested"},"応援選手のデモ呼び出しを確認しました。",h("button",{type:"button",className:"lv-btn",onClick:closeFn},"呼び出しテストに戻る")) :
       dialog.dataset.fromTest ? h("div",{className:"lv-detail-row watch-tested"},"テスト通知から開いた試合です。") : null,
       h("div", { className: "lv-detail-row" },
         h("div", { className: "lv-detail-label" }, "選手1"),

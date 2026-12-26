@@ -17,7 +17,7 @@ function watchCheck({supported,read,updateLabel}) {
     if (qr.open && !qr.hidden && !img.hasAttribute("src"))
       img.src="/api/qr.svg?size=320&text="+encodeURIComponent(demoLink.href);
   };
-  let fromQr=new URLSearchParams(location.search).get("demo")==="notify";
+  let fromQr=new URLSearchParams(location.search).get("demo")==="notify" && !new URLSearchParams(location.search).has("calls");
   function showGuide(demo) {
     guide.hidden=!current;
     qr.hidden=el("watchQrLabel").hidden=el("watchGuideTest").hidden=!demo;
@@ -41,7 +41,7 @@ function watchCheck({supported,read,updateLabel}) {
     denied:"通知が拒否されています",unsupported:"この環境では送信不可",permission:"許可されていません",
     subscription:"端末の登録に失敗",expired:"通知先が失効",network:"送信結果を確認できません",
     busy:"回数制限に到達",failed:"配信サービスへの送信失敗",changed:"試合の変更で送信中止",
-    disabled:"サービス停止中",invalid:"登録内容を確認してください"
+    registration:"応援登録を確認してください",disabled:"サービス停止中",invalid:"登録内容を確認してください"
   };
   function line(name,value,warn=false) {
     const dd=el("watch"+name);

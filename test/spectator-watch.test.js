@@ -273,3 +273,52 @@ test("テスト通知の受付と受信を区別し、端末には識別子・�
     assert.equal(messages.at(-1).watchReceipt.testId,testId);
   }
 });
+
+test("デモ呼出は登録端末の応援選手に限り、相方を含め通常呼出と同じ相手・台・試合を案内する",async t=>{
+  const server=app.listen(0,"127.0.0.1");
+  const cleanup=[];
+  t.after(async()=>{
+    try { for(const register of cleanup) await register([]); }
+    finally { server.close(); }
+  });
+  await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  const sent=[];
+  t.mock.method(require("../lib/push-client"),"sendNotification",async(sub,body)=>sent.push({sub,...JSON.parse(body)}));
+  const active=db.getMatchesByTournament(tid).filter(m=>m.status==="on_table");
+  const call=(sub,m,p,testId)=>fetch(base+"/api/public/tournaments/"+tid+"/watch/call",{
+    method:"POST",headers:{"Content-Type":"application/json",Origin:base},
+    body:JSON.stringify({subscription:sub,match_id:m.id,table_no:m.table_no,player_id:p,test_id:testId}),
+  });
+  const follow=async(sub,players)=>{
+    const register=list=>fetch(base+"/api/public/tournaments/"+tid+"/watch",{
+      method:"POST",headers:{Origin:base,"Content-Type":"application/json"},
+      body:JSON.stringify({subscription:sub,players:list}),
+    });
+    assert.equal((await register(players)).status,200);
+    cleanup.push(register);
+  };
+  for (const event of ["男子シングルス","女子シングルス","男子ダブルス","女子ダブルス","混合ダブルス"]) {
+    const m=active.find(x=>x.event===event),sub=device(),other=device(),before=db.getMatch(m.id);
+    const player=m.player2_partner_id || m.player2_id;
+    const testId=crypto.randomBytes(16).toString("hex");
+    await follow(other,[player]);
+    if (event==="男子シングルス") assert.equal((await call(device(),m,player,testId)).status,409);
+    await follow(sub,[player]);
+    if (event==="男子シングルス") {
+      assert.equal((await call(sub,m,m.player1_id,testId)).status,409);
+      assert.equal((await call({...device(),endpoint:sub.endpoint},m,player,testId)).status,409);
+      assert.equal((await call(device(),m,player)).status,400);
+    }
+    assert.equal(sent.length,0);
+    assert.equal((await call(sub,m,player,testId)).status,200);
+    assert.equal(sent.length,1);
+    const n=sent.pop();
+    assert.deepEqual(n.sub,sub);
+    assert.equal(n.title,"【デモ呼出】"+m.table_no+"番台");
+    assert.equal(n.url,"/viewer/live/?t="+tid+"&match="+m.id+"&test=1#call="+testId);
+    assert.equal(n.testId,testId);
+    assert.equal(n.body,"対戦相手　"+m.player1_name.split(" / ").map(x=>x.split(" ")[0]).join("・"));
+    assert.deepEqual(db.getMatch(m.id),before);
+  }
+});

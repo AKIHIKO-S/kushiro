@@ -19,7 +19,14 @@ const LVWatch = (()=>{
     read:()=>({demo:!!state?.watch_demo,players:[...selected],expires,busy:!!renewing || !!sending}),
     updateLabel
   });
+  const calls=watchDemoCalls({
+    read:()=>({state,players:selected,busy:!!sending || !!renewing,verified:enabled() && check.confirmed()===true,
+      supported:supported() && Notification.permission!=="denied"}),
+    register:players=>registerPlayers(players,true),
+    send:row=>sendTest(row)
+  });
   function updateLabel() {
+    calls.render();
     const label=!enabled()?"オフ":check.confirmed()===true?"中":"を確認";
     byId("watchPlayers").textContent=selected.size ? "応援 "+selected.size+"人・通知"+label : "応援・通知";
   }
@@ -46,6 +53,7 @@ const LVWatch = (()=>{
     try { record=JSON.parse(localStorage.getItem(key(id))); } catch {}
     selected=new Set(Array.isArray(record?.players)?record.players:[]);
     expires=record?.expires || 0;
+    calls.reset(id);
     check.reset(id);
     updateLabel();
     if (id && enabled()) check.inspect();
@@ -54,6 +62,7 @@ const LVWatch = (()=>{
     const changed=state?.watch_demo!==s.watch_demo;
     state=s;
     syncTest(s);
+    calls.sync(s);
     if (changed) check.render();
     updateLabel();
     const active=selected.size?s.on_table.filter(m=>ids(m).some(pid=>selected.has(pid))):[];
@@ -133,9 +142,11 @@ const LVWatch = (()=>{
     send.disabled=!m || !!renewing;
     byId("watchTestMatch").textContent=m?m.table_no+"番台　"+m.event:"テストできる試合がありません";
   }
-  send.onclick=async()=>{
+  send.onclick=()=>sendTest();
+  async function sendTest(row) {
     if (sending || renewing || !state?.watch_demo) return;
-    const m=testMatch(state);
+    const choice=row && calls.choice(row);
+    const m=row?choice?.m:testMatch(state);
     if (!m) return;
     const token=sending=Symbol();
     const testId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
@@ -143,9 +154,12 @@ const LVWatch = (()=>{
     check.record(testId,"preparing");
     let phase="subscription";
     const id=tournament;
-    const player_id=ids(m).find(pid=>selected.has(pid));
+    const player_id=choice?.player || ids(m).find(pid=>selected.has(pid));
+    if (row) calls.progress(row,testId,"start");
+    const output=row?calls.note:result;
+    byId("watchPlayers").disabled=true;
     send.disabled=true;
-    result.textContent="通知を準備しています…";
+    output.textContent="通知を準備しています…";
     try {
       if (!supported()) throw Error("このブラウザでは通知を利用できません。iPhoneはSafariの共有からホーム画面に追加して開き、AndroidはChromeでお試しください。");
       if (Notification.permission==="denied") throw Error("端末の設定でこのサイトの通知を許可してからお試しください。");
@@ -154,37 +168,39 @@ const LVWatch = (()=>{
       if (!sub) throw Error("通知先を登録できませんでした。通知の状態を確認してください。");
       phase="network";
       check.record(testId,"sending");
-      result.textContent="テスト通知を送信中…";
-      const res=await fetch(apiPath(id)+"/watch/test",{method:"POST",headers:{"Content-Type":"application/json"},
+      output.textContent="テスト通知を送信中…";
+      const res=await fetch(apiPath(id)+(row?"/watch/call":"/watch/test"),{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({test_id:testId,match_id:m.id,table_no:m.table_no,player_id,subscription:sub.toJSON()}),
         signal:AbortSignal.timeout(15000)});
       const r=await res.json();
       if (sending!==token) return;
       if (!res.ok || !r.ok) {
-        phase=({400:"invalid",409:"changed",410:"expired",429:"busy",503:"disabled"})[res.status] || "failed";
+        phase=r.registration?"registration":({400:"invalid",409:"changed",410:"expired",429:"busy",503:"disabled"})[res.status] || "failed";
         if (phase==="expired") {
           invalid=await signature(sub);
           try { localStorage.setItem(invalidKey,invalid); } catch {}
         }
         throw Error(r.error || "テスト通知を送信できませんでした。");
       }
+      if (row) calls.progress(row,testId,"sent");
       check.record(testId,"accepted");
-      result.textContent="配信サービスが受け付けました。「"+r.table_no+"番台　"+r.opponent+"」の通知をタップして、この試合が開くか確認してください。";
+      output.textContent="配信サービスが受け付けました。「"+r.table_no+"番台　"+r.opponent+"」の通知をタップして、この試合が開くか確認してください。";
     } catch(e) {
       if (sending!==token) return;
       if (!supported()) phase="unsupported";
       else if (Notification.permission==="denied") phase="denied";
       else if (Notification.permission!=="granted") phase="permission";
       check.record(testId,phase);
-      result.textContent=e.name==="Error"?e.message:"送信を確認できませんでした。通信状態と端末の通知設定を確認してください。";
+      output.textContent=e.name==="Error"?e.message:"送信を確認できませんでした。通信状態と端末の通知設定を確認してください。";
     } finally {
       if (sending===token) {
         sending=null;
+        byId("watchPlayers").disabled=false;
         syncTest(state);
         check.inspect();
       }
     }
-  };
+  }
   // 通知先だけを直すときに空の選手リストを送ると、大会側では解除になるため送らない。
   async function savePlayers(id,players,push,token) {
     let until=0;
@@ -207,11 +223,14 @@ const LVWatch = (()=>{
     if (state) sync(state);
     return stored;
   }
-  renew.onclick=async()=>{
-    if (renewing || sending || !tournament || renew.disabled) return;
-    const token=renewing=Symbol(),id=tournament,players=[...selected];
+  renew.onclick=()=>registerPlayers([...selected],false);
+  async function registerPlayers(players,demo) {
+    if (renewing || sending || !tournament || (!players.length && demo)) return;
+    const token=renewing=Symbol(),id=tournament;
+    const output=demo?calls.note:renewal;
+    calls.render();
     byId("watchPlayers").disabled=send.disabled=renew.disabled=true;
-    renewal.textContent="通知先を確認しています…";
+    output.textContent="通知先を確認しています…";
     try {
       const stored=await savePlayers(id,players,true,token);
       if (renewing!==token) return;
@@ -222,23 +241,24 @@ const LVWatch = (()=>{
         result.textContent="";
         check.renewed();
       }
-      renewal.textContent=(ok?(players.length?players.length+"人の応援通知を再登録しました。":"この端末の通知先を確認しました。")+
-        (state?.watch_demo?"「テスト通知を送る」で受信を確認してください。":""):
+      output.textContent=(ok?(players.length?players.length+"人の応援通知を"+(demo?"登録しました。":"再登録しました。"):"この端末の通知先を確認しました。")+
+        (demo?"試したい種目の「呼び出す」を押してください。":state?.watch_demo?"「テスト通知を送る」で受信を確認してください。":""):
         "登録状態を確認できません。「再確認」を押してください。")+
         (stored?"":"端末に応援設定を保存できませんでした。");
     } catch(e) {
       if (renewing!==token) return;
-      renewal.textContent=e.name==="Error"?e.message:"登録できませんでした。通信状態と通知の許可を確認してください。";
+      output.textContent=e.name==="Error"?e.message:"登録できませんでした。通信状態と通知の許可を確認してください。";
       await check.inspect();
     } finally {
       if (renewing===token) {
         renewing=null;
         byId("watchPlayers").disabled=false;
         if (state) syncTest(state);
+        calls.render();
         check.render();
       }
     }
-  };
+  }
   function roster(rows) {
     const players=new Map();
     for (const m of rows) for (const k of ["player1","player2"]) {
@@ -375,5 +395,5 @@ const LVWatch = (()=>{
   }
   byId("watchPlayers").onclick=()=>open(false);
   byId("watchDraw").onclick=()=>open(true);
-  return {select,sync};
+  return {select,sync,opened:calls.opened};
 })();

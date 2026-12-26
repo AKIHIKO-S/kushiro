@@ -89,3 +89,24 @@ body:has(.watch-panel[open]) {overflow:hidden}
 #watchRenewHint {font-size:13px;color:var(--lv-sub)}
 #watchRenewResult:not(:empty) {font-weight:700;padding-bottom:10px}
 #watchRenew:disabled {opacity:.6;cursor:default}
+
+/* 観戦デモは1種目1行。小画面でも選手と呼び出しボタンを隣に置く。 */
+#watchCalls {border-top:1px solid var(--lv-line);margin-top:8px;font-size:14px;color:var(--lv-header)}
+#watchCalls summary {font-weight:700;cursor:pointer;padding:12px 0;min-height:44px;box-sizing:border-box}
+#callProgress {display:inline-block;margin-left:10px;color:var(--lv-sub);font-size:13px}
+#watchCalls p {margin:0 0 8px;line-height:1.6}
+.call-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:9px 0;border-top:1px solid var(--lv-line)}
+.call-row>div {grid-column:1/-1;display:flex;justify-content:space-between;align-items:center}
+.call-row span {color:var(--lv-sub);font-size:13px}
+#watchCalls button,#watchCalls select {min-height:44px;min-width:0;font-size:14px;padding:6px 10px}
+#watchCalls select {width:100%;max-width:none;font-size:16px}
+#watchCalls button:disabled {color:#536175;background:#eef1f4;border-color:#c4ceda;cursor:default}
+#watchCalls button.active:enabled {color:white;background:var(--lv-header)}
+#watchCalls [hidden] {display:none}
+.watch-tested button,#callHelp {display:block;min-height:44px;margin-top:6px}
+#callRegister {width:100%;margin:3px 0 8px;white-space:normal}
+#callNote:not(:empty) {padding:10px;background:#eaf0f6;font-weight:700;overflow-wrap:anywhere}
+@media(min-width:760px){
+  .call-row {grid-template-columns:1fr 1fr auto;align-items:center;gap:20px}
+  .call-row>div {grid-column:auto}
+}
