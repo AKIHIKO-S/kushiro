@@ -214,7 +214,7 @@
             () => handlers.open(m), {className:"od-running "+tone(m.event)}))));
     }
     function draw(focus) {
-      switcher.replaceChildren(choices(["A 台配置","B 呼出順","C 選手別",...(TT.matchPaper ? ["D 原本照合"] : [])],ui.tab, i => {
+      switcher.replaceChildren(choices(["台配置","呼出順","選手別",...(TT.matchPaper ? ["原本照合"] : [])],ui.tab, i => {
         ui.tab = i; ui.reason = ""; draw("v"+i);
       }, "v"));
       panel.replaceChildren(ui.tab === 0 ? el("a",map,queue()) : ui.tab === 1 ? sequence() : ui.tab===3 ? TT.matchPaper.ledger(s,handlers) : queue());

@@ -31,7 +31,7 @@ function exercise() {
       await click("テスト票を1枚印刷",1);
       await click("用紙を確認して大会運営へ",2);
     } else {
-      await click("D 原本照合",3);
+      await click("原本照合",3);
       await click("自動印刷を設定",4);
       await click("台に呼び出した時だけ印刷",5);
     }

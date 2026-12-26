@@ -12036,8 +12036,8 @@ function resolveEntryNameDifference(tournamentId, data, opts = {}) {
   catch (error) { if (error.nameReviewResult) return error.nameReviewResult; throw error; }
 }
 
-function getEntryDeskList() {
-  const ts = sqlite.prepare(`SELECT id,name,date,venue,entry_deadline,entries_open,status FROM tournaments`).all();
+function getEntryDeskList(home = false) {
+  const ts = sqlite.prepare(`SELECT id,name,date,venue,entry_deadline,entries_open,status,court_count,court_rows,court_cols FROM tournaments`).all();
   const cnt = sqlite.prepare(`SELECT e.tournament_id AS tid, COUNT(*) AS n, COUNT(DISTINCT s.id) AS subs
     FROM entrants e LEFT JOIN entry_submissions s ON s.id=e.submission_id AND s.tournament_id=e.tournament_id
     WHERE COALESCE(NULLIF(e.status,''),'confirmed')='confirmed' GROUP BY e.tournament_id`).all();
@@ -12051,6 +12051,33 @@ function getEntryDeskList() {
   items.sort((a, b) => rank[a.state] - rank[b.state]
     || (a.state === "closed" ? String(b.date).localeCompare(String(a.date))
       : String(a.deadline || a.date || "9999").localeCompare(String(b.deadline || b.date || "9999"))));
+  if (home) {
+    // ホームは代表大会だけを集計する。対戦者名・名簿・スコアの明細は取得しない。
+    const today = _nowJST().slice(0, 10);
+    const ended = new Set(ts.filter(t => ["completed", "cancelled"].includes(t.status)).map(t => t.id));
+    const next = items.filter(t => t.date >= today && !ended.has(t.id)).sort((a,b) => a.date.localeCompare(b.date));
+    const live = new Set(ts.filter(t => t.status === "ongoing").map(t => t.id));
+    const pick = next.find(t => t.date === today && live.has(t.id))
+      || next.find(t => t.date === today) || items.find(t => t.state === "open" && (!t.date || t.date >= today))
+      || next[0] || items[0];
+    if (pick) {
+      const t = ts.find(row => row.id === pick.id);
+      const used = new Set();
+      const active = sqlite.prepare("SELECT table_no,extra_tables,pending_result<>'' AS reported FROM matches WHERE tournament_id=? AND status='on_table'").all(t.id);
+      const capacity = courtCapacity(t);
+      for (const m of active) {
+        for (const n of [m.table_no, ...String(m.extra_tables || "").split(",")].map(Number)) {
+          if (Number.isInteger(n) && n > 0 && n <= capacity) used.add(n);
+        }
+      }
+      pick.progress = {
+        ongoing: live.has(t.id), ended: ended.has(t.id), busy: used.size, free: capacity - used.size,
+        reports: active.filter(m => m.reported).length,
+        finished: sqlite.prepare(`SELECT count(*) AS n FROM matches WHERE tournament_id=? AND status='completed'
+          AND COALESCE(winner_name,'') <> 'BYE' AND COALESCE(loser_name,'') <> 'BYE'`).get(t.id).n,
+      };
+    }
+  }
   return { items };
 }
 function getEntryDesk(tournamentId, { summary = false, submissionId = "" } = {}) {

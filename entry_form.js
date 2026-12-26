@@ -9,6 +9,17 @@ const { escapeHtml, escapeJs, escapeJsId, jsonForScript } = require("./lib/text"
 const { eventName: _eventName } = require("./lib/events");
 const { isMiddleSchoolEntry } = require("./lib/entry-player-link");
 const siteTone = require("./lib/site-tone");
+const entryControlsCss = `<style>
+  /* 申込、控え、変更、再送信で同じ主操作色にする。印刷と警告の色は維持。 */
+  @media screen {
+    :root { --st-navy:#074e49; --st-navy-d:#043e38; --st-blue:#006356; --st-sky:#eaf7f3; --st-rule:1px solid #ccdedb; }
+    body :is(.submit-btn,.bulk-sheet .bk-foot .bk-ok) {min-height:50px;background:#006356;border-radius:14px}
+    body :is(.form-section,.event-block) :is(button,input:not([type=checkbox],[type=radio]),select,textarea) {border-radius:10px;min-height:44px}
+    body :is(.form-header h1,.form-section h2) {letter-spacing:normal;line-height:1.4;text-wrap:pretty}
+    body :focus-visible {outline:3px solid #006356;outline-offset:2px}
+    @media(max-width:680px) { body :is(input,select,textarea) {font-size:16px} }
+  }
+</style>`;
 const { releaseVersionLabel } = require("./lib/release-version");
 const associationLink = '<a style="display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin-left:auto;flex:none;padding:0 9px;border:1px solid #a8b3c0;border-radius:4px;background:white;color:#14294a;font-size:13px;font-weight:700;text-decoration:none;white-space:nowrap" href="https://www.kushirotta.jp/" target="_blank" rel="noopener noreferrer" aria-label="協会サイト（新しいタブで開く）">協会サイト</a>';
 
@@ -1586,6 +1597,7 @@ function buildEntryFormHTML(tournament, events, opts) {
   ${participantFeeStyles}
 </style>
 ${turnstileSitekey ? '<script' + scriptAttr + ' src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
+${entryControlsCss}
 </head>
 <body>
 <div class="form-header">
@@ -4488,7 +4500,9 @@ function buildEntryUnavailableHTML(tournamentId, nonce) {
   a { color: var(--st-navy); }
   #check { min-height: 44px; padding: .5rem 1rem; font: inherit; border: 1px solid var(--st-navy); border-radius: 4px; color: var(--st-navy); background: var(--st-white); }
   #receipt { color: var(--st-navy); font-size: 1.4rem; font-weight: 700; overflow-wrap: anywhere; }
-</style></head><body><main>
+</style>
+${entryControlsCss}
+</head><body><main>
 <small class="ktta-release">${releaseVersionLabel()}</small> ${associationLink}
 <h1>大会申込の確認</h1>
 <p id="unavailable">公開されている申込フォームが見つかりません。</p>
@@ -4627,6 +4641,7 @@ function buildEntryLandingHTML(tournaments) {
   .st-brand small{display:block;font-family:var(--st-num);font-size:10.5px;font-weight:700;color:var(--st-mute);}
   :focus-visible{outline:3px solid var(--st-blue);outline-offset:2px;}
 </style>
+${entryControlsCss}
 </head>
 <body>
 <main class="wrap">
@@ -4818,6 +4833,7 @@ function buildApplicantStatusHTML(tournamentId = "", openTournaments = [], { rec
   #editBody input:focus,#editBody select:focus{background:#fff;border-color:var(--st-navy);}
   ${participantFeeStyles}
 </style>
+${entryControlsCss}
 </head>
 <body>
 <div class="wrap">

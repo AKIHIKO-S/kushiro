@@ -191,3 +191,21 @@
   .od-guide .od-match,.od-guide button {flex-basis:100%}
 }
 .od-desk .od-queue .od-guide button {color:inherit;border-color:currentColor}
+
+/* 操作列と呼出順は分ける。切替時にもボタンの位置を保つ。 */
+.od-desk .od-top {border:0;padding-top:10px;gap:12px}
+.od-desk .od-head {border-top:none;border-bottom:1px solid var(--od-rule)}
+.od-desk .od-switch {background:#e9eff6;border-radius:14px;padding:4px;gap:2px}
+.od-desk .od-switch button {margin:0;border:none;background:none;border-radius:10px}
+.od-desk .od-switch button[aria-pressed=true] {background:white;color:#064f9a;box-shadow:0 1px 4px #1138541a}
+.od-desk .od-controls button,.od-desk .od-line button,.od-desk .od-free button {border-radius:11px;min-height:44px}
+.od-desk .od-line {background:white;border-bottom:1px solid #dbe4ef;padding-block:12px}
+.od-desk .od-line .od-go {background:#075bb3;border-color:#075bb3;color:white}
+.od-desk .od-line .od-ok {color:#00624c;background:#e4f6ef;border-radius:7px;padding:4px}
+.od-desk .od-queue input {min-height:44px;border-radius:12px}
+.od-desk .od-queue .od-rows {scroll-padding-bottom:76px}
+@media(max-width:680px){
+  .od-desk .od-switch button {padding:5px;font-size:13px}
+  .od-desk .od-top {gap:8px}
+  .od-desk .od-controls {gap:4px}
+}

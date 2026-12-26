@@ -2248,7 +2248,7 @@ app.get("/api/tournaments/:id/submissions", requireAdmin, (req, res) => {
 // 受付台帳(申込集計モードの受付画面)。電話・メールは返さない
 app.get("/api/entry-desk/tournaments", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.json(db.getEntryDeskList());
+  res.json(db.getEntryDeskList(req.query.view === "home"));
 });
 app.get("/api/tournaments/:id/desk", requireAdmin, (req, res) => {
   const submissionId = typeof req.query.submission_id === "string" ? req.query.submission_id : "";

@@ -514,3 +514,152 @@ html[data-app-mode="full"] .op-tools-body { background: var(--st-paper); border:
 .ed-rtab thead th { background: var(--st-paper); font-weight: 700; }
 .ed-sort-button { border:0; padding:0; background:transparent; color:inherit; text-align:inherit; font:inherit; cursor:pointer; }
 .ed-sort-button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+
+/* 大会ホーム、受付、進行で同じ場所に同じ操作を置く。ナビは各端末で一つだけ。 */
+#entryDesk {--kh:#075db6;--tint:#e6f1ff;--hd:68px;background:white;color:#102944;line-height:1.55;font-feature-settings:normal}
+#entryDesk:is([data-page=list],[data-page=desk],[data-page=statistics]) {--kh:#006356;--tint:#def4ee;--st-navy:#074e49;--st-blue:#006356;--st-sky:#ecf7f4}
+#entryDesk .kh-top {display:flex;align-items:center;flex-flow:row nowrap;position:sticky;top:0;min-height:var(--hd);height:auto;gap:8px;padding:6px clamp(10px,2.5vw,40px);background:white;border-bottom:1px solid #dce4ec;box-shadow:none}
+#entryDesk .kh-top > * {order:initial;margin:0;flex:none}
+#entryDesk .kh-top .ed-top__brand {margin-right:auto;gap:6px;padding:0}
+#entryDesk .kh-top :is(.ed-top__sub,.ed-top__name,.ed-top__role,.ed-top__org small) {display:none}
+#entryDesk .kh-top .ed-top__org {font-size:16px;color:#122b48}
+#entryDesk .kh-top .ed-top__who {border:none;padding:0}
+#entryDesk .kh-top :is(.admin-bell,.ed-top__out,.ed-association) {min-height:44px;min-width:44px;background:#f2f6fa;border:0;border-radius:24px;color:#16365a;font-weight:700}
+#entryDesk .kh-top .ed-association {background:white;color:var(--kh)}
+#entryDesk .ed-top__nav {display:flex;flex-flow:row nowrap;gap:4px;align-items:center;align-self:center;order:0;overflow:visible;border:none}
+#entryDesk .kh-top .ed-top__nav {order:-1;position:absolute;left:50%;transform:translateX(-50%)}
+#entryDesk .ed-top__nav :is(b,.kh-side,small), #entryDesk .kh-nav::after {display:none}
+#entryDesk .ed-top__nav .kh-nav {min-height:44px;gap:7px;justify-content:center;flex:none;line-height:1.3;font-size:14px;border-radius:12px;padding:0 12px;color:#173351}
+#entryDesk :is(.kh-nav,.kh-head,.kh-task) svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;flex:none}
+#entryDesk .ed-top__nav a:is([aria-current],:hover) {color:var(--kh);background:var(--tint)}
+#entryDesk main {max-width:1296px;margin-inline:auto;min-width:0}
+#entryDesk main :is(.ed-btn,.ed-chip,input.ed-search,select,.ed-more__row) {border-radius:11px;min-height:44px}
+#entryDesk .ed-btn--main {background:var(--kh);border-color:var(--kh);border-radius:28px}
+#entryDesk .ed-head {padding-top:28px}
+#entryDesk .ed-head h1 {font-size:clamp(23px,2.25vw,34px);font-weight:800;color:#122a45;overflow-wrap:anywhere}
+#entryDesk .ed-more__row {text-decoration:none}
+#entryDesk .ed-more__row:hover {background:var(--tint)}
+#entryDesk main > .admin-mode {margin:20px var(--gut) 0}
+#entryDesk[data-page=home] main {max-width:1380px}
+.kh-home {padding:clamp(18px,3vw,48px);padding-top:30px}
+.kh-home :is(h1,h2,p),.kh-schedule h2 {margin:0;line-height:1.35}
+.kh-home a,.kh-schedule a {text-decoration:none}
+.kh-head,.kh-actions,.kh-cols h2,.kh-calendar > div:first-child,.kh-calendar a {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.kh-head {margin-bottom:20px;color:#4b637b;font-size:14px;font-weight:600}
+.kh-head h1 {font-size:clamp(26px,2.5vw,36px);font-weight:800;color:#102944}
+#entryDesk :is(.kh-head,.kh-cols h2) a {display:inline-flex;align-items:center;min-height:44px;gap:7px;color:var(--kh);font-weight:700;font-size:14px}
+.kh-feature {border-radius:24px;isolation:isolate;position:relative;background:#e8f4ff;overflow:hidden;padding:clamp(24px,3vw,44px);display:grid;align-items:center;min-height:260px}
+.kh-feature::before {content:"";position:absolute;inset:0 0 0 38%;background:url(/shared/assets/20261226-rally.jpg) center 21%/cover no-repeat;mask-image:linear-gradient(90deg,transparent,#000 43%);z-index:-1}
+.kh-feature > div {width:48%;overflow-wrap:anywhere}
+.kh-feature strong {color:#006449;font-size:14px}
+.kh-feature strong::before {display:inline-block;content:"";background:currentColor;border-radius:50%;width:8px;height:8px;margin-right:8px}
+.kh-feature h2 {font-size:clamp(24px,2.4vw,38px);text-wrap:balance;margin:9px 0;font-weight:800}
+.kh-feature p {font-size:14px;color:#314d6a;font-weight:600}
+.kh-actions {justify-content:flex-start;margin-top:20px;gap:16px;flex-wrap:wrap}
+#entryDesk .kh-actions a,.kh-calendar a b {display:inline-flex;justify-content:center;align-items:center;min-height:46px;font-size:15px;color:#0b4374;font-weight:700}
+#entryDesk .kh-actions a:first-child,.kh-calendar a b {background:var(--kh);color:white;border-radius:26px;padding:0 18px}
+.kh-metrics {display:flex;margin:28px 0 32px}
+.kh-metrics div {flex:1;color:#53687e;font-size:14px;font-weight:700;padding-left:2%}
+.kh-metrics div + div {border-left:1px solid #d6e1ec;padding-left:4%}
+.kh-metrics strong {display:block;font:800 clamp(26px,2.5vw,38px)/1.35 system-ui;color:#102944;font-variant-numeric:tabular-nums}
+.kh-metrics small {font:700 13px var(--st-jp);margin-left:5px}
+.kh-cols,.kh-schedule {display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:clamp(24px,4vw,72px)}
+.kh-cols h2,.kh-month h2 {font-size:20px;font-weight:800;min-height:56px;display:flex;align-items:center;border-bottom:1px solid #dbe4ed}
+#entryDesk :is(.kh-task,.kh-row) {display:flex;width:100%;text-align:left;align-items:center;padding:14px 4px;gap:15px;color:#112b4a;border:0;border-bottom:1px solid #e0e7ef;background:white;font-size:15px;font-weight:700;line-height:1.4;min-height:76px}
+#entryDesk :is(.kh-task,.kh-row):hover {background:#f6f9fc}
+#entryDesk .kh-task svg {width:42px;height:42px;background:#e8f2ff;color:var(--kh);padding:11px;border-radius:13px}
+#entryDesk .kh-task:last-child svg {background:#def4ee;color:#00684d}
+.kh-cols small,.kh-row small {display:block;margin-top:4px;font-size:13px;color:#506580;font-weight:500}
+:is(.kh-task,.kh-row) span {flex:1;min-width:0;overflow-wrap:anywhere}
+:is(.kh-task,.kh-row) i {font:22px system-ui;color:#536c86}
+.kh-row time {min-width:40px;text-align:center;font-size:12px}
+.kh-row time b {display:block;font:800 24px/1.1 system-ui}
+.kh-row em {font-size:12px;font-style:normal;color:#486079;background:#edf2f7;border-radius:8px;padding:5px 8px}
+.kh-row em.kh-open {color:#00634a;background:#dff6ee}
+.kh-schedule {padding:6px var(--gut) 24px;grid-template-columns:minmax(0,.93fr) minmax(0,1.07fr);align-items:start}
+.kh-schedule:empty {display:none}
+.kh-all {margin:0 var(--gut) 12px;font-size:21px}
+.kh-calendar {padding:18px 22px;background:#eef8f5;border-radius:22px}
+.kh-calendar h2 {margin-right:auto;font-size:21px}
+.kh-calendar button {display:grid;place-items:center;min-width:44px;min-height:44px;background:transparent;border:none;color:#133c46;font:600 24px system-ui;border-radius:24px;padding:0}
+.kh-calendar button:hover {background:#d7eee9}
+.kh-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:center;text-align:center;font:600 16px system-ui;margin:8px 0 14px;row-gap:3px}
+.kh-days > span {display:grid;place-items:center;min-height:44px}
+.kh-days small {color:#52687a;padding:6px 0}
+.kh-days button {position:relative;background:white;color:var(--kh);font-size:16px;width:44px;justify-self:center}
+.kh-days button::after {content:"";position:absolute;bottom:5px;width:5px;height:5px;border-radius:50%;background:currentColor}
+.kh-days button[aria-pressed=true] {background:var(--kh);color:white}
+.kh-calendar a {font-weight:700;border-top:1px solid #cbdfda;padding:15px 0 0;overflow-wrap:anywhere}
+.kh-calendar a b {white-space:nowrap;font-size:14px}
+@media(min-width:1200px){
+  #entryDesk[data-page=home] main {padding-left:222px;max-width:1660px}
+  #entryDesk[data-page=home] .kh-top .ed-top__nav {position:fixed;align-self:stretch;transform:none;inset:var(--hd) auto 0 0;display:flex;flex-flow:column nowrap;width:222px;padding:22px 15px;align-items:stretch;overflow:auto;background:#f5f8fc;border-right:1px solid #e1e9f2}
+  #entryDesk[data-page=home] .ed-top__nav .kh-nav {display:flex;justify-content:flex-start;font-size:15px;gap:12px}
+  #entryDesk[data-page=home] .ed-top__nav b {display:block;color:#506783;font-size:12px;margin:22px 12px 6px}
+}
+@media(max-width:1279px) and (min-width:681px){
+  #entryDesk .kh-top {flex-wrap:wrap;gap:0 10px}
+  #entryDesk .kh-top .ed-top__nav {position:static;order:9;transform:none;justify-content:center;width:100%;flex:1 0 100%}
+  #entryDesk {--hd:110px}
+}
+@media(min-width:1200px) and (max-width:1279px){#entryDesk[data-page=home] {--hd:68px}}
+@media(max-width:900px){
+  .kh-cols,.kh-schedule {grid-template-columns:1fr}
+  .kh-schedule {gap:12px}
+  .kh-calendar {padding-inline:14px}
+  .kh-month .kh-row {min-height:68px}
+  #entryDesk .kh-top .ed-top__nav .kh-nav {padding-inline:8px;font-size:13px;gap:4px}
+}
+@media(max-width:680px){
+  html:is(.desk-on,.desk-head-only) {scroll-padding-bottom:calc(82px + env(safe-area-inset-bottom))}
+  html:is(.desk-on,.desk-head-only) body {padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+  #entryDesk {--hd:60px;--gut:14px}
+  #entryDesk .kh-top {gap:4px;padding:5px 10px}
+  #entryDesk .kh-top .ed-top__org {display:none}
+  #entryDesk .kh-top .ed-top__platform {padding:0;border:0}
+  #entryDesk .kh-top .ed-top__platform-compact img {display:none}
+  #entryDesk .kh-top .ed-top__logo {width:34px;height:34px}
+  #entryDesk .kh-top :is(.ed-association,.ed-top__out) {font-size:12px;padding:0 5px}
+  #entryDesk .kh-top .ed-top__nav {position:fixed;inset:auto 0 0;transform:none;display:grid;grid-template-columns:repeat(5,1fr);width:100%;gap:0;border-top:1px solid #dbe4ed;background:white;padding:5px 4px calc(5px + env(safe-area-inset-bottom))}
+  #entryDesk .kh-top .ed-top__nav .kh-nav {flex-direction:column;padding:6px 0;gap:4px}
+  #entryDesk .kh-top .ed-top__nav :is(.kh-sub,span) {display:none}
+  #entryDesk .kh-top .ed-top__nav small {display:inline;font-size:12px}
+  .kh-home {padding:18px 14px}
+  .kh-head {margin-bottom:14px;font-size:13px}
+  .kh-feature {min-height:0;border-radius:18px;padding:116px 16px 16px}
+  .kh-feature::before {inset:0 0 auto;height:150px;background-position:center 23%;mask-image:linear-gradient(black 55%,transparent)}
+  .kh-feature > div {width:100%}
+  .kh-feature h2 {margin:6px 0;font-size:22px}
+  .kh-actions {margin-top:13px;gap:12px}
+  #entryDesk .kh-actions a {font-size:14px}
+  .kh-metrics {margin:20px 0 12px}
+  .kh-metrics div {font-size:12px}
+  .kh-metrics div + div {padding-left:3%}
+  .kh-metrics strong {font-size:23px}
+  .kh-metrics small {margin-left:2px;font-size:11px}
+  #entryDesk :is(.kh-task,.kh-row) {gap:9px}
+  .kh-month {display:none}
+  .kh-calendar {padding:10px}
+  .kh-days button {min-width:0;width:100%;max-width:44px}
+  .kh-days {margin:4px 0 10px}
+}
+@media(max-width:355px){
+  #entryDesk .kh-top {padding-inline:4px;gap:2px}
+  #entryDesk .kh-top .ed-top__brand {gap:2px}
+  #entryDesk .kh-top .ed-top__logo {width:26px;height:26px}
+  #entryDesk .kh-top :is(.ed-association,.ed-top__out) {font-size:11px;padding:0 3px}
+}
+@media print {#entryDesk .kh-top {display:none!important}}
+/* 受付詳細の横に残る一覧も、画面全体と同じ順序で折り返す。 */
+/* ロゴや文字幅が端末で変わっても中央のメニューと重ならないようにする。 */
+@media(min-width:1280px){
+  #entryDesk:not([data-page=home]) .kh-top .ed-top__brand {order:-2}
+  #entryDesk:not([data-page=home]) .kh-top .ed-top__nav {position:static;transform:none;margin-right:auto}
+}
+@media(min-width:1280px) and (max-width:1500px){
+  #entryDesk:not([data-page=home]) .kh-top .ed-top__nav .kh-nav {padding-inline:7px;gap:5px;font-size:13px}
+}
+@media(min-width:681px){
+  #entryDesk.is-drawer .kh-top {flex-wrap:wrap}
+  #entryDesk.is-drawer .kh-top .ed-top__nav {position:static;transform:none;order:9;flex-wrap:wrap;flex-basis:100%}
+}

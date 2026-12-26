@@ -322,6 +322,22 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 .cb-many:not(.is-zoom) .cb-floor .cb-hq {display:none}
 .cb-many:not(.is-zoom) .cb-grid {grid-template-columns:repeat(auto-fit,minmax(min(46%,155px),1fr))}
 .cb-many:not(.is-zoom) .cb-cell {grid-area:auto!important}
+/* 40・44台は会場の列をそのまま使い、幅が足りない場合だけミニマップに戻す。 */
+@container court-map (max-width:699px) {
+  .cb-arena:not(.is-zoom) .cb-minimap {display:grid}
+  .cb-arena:not(.is-zoom) .cb-floor {grid-template:"floor" / minmax(0,1fr)}
+  .cb-arena:not(.is-zoom) .cb-floor .cb-hq {display:none}
+  .cb-arena:not(.is-zoom) .cb-grid {grid-template-columns:repeat(auto-fit,minmax(min(46%,155px),1fr))}
+  .cb-arena:not(.is-zoom) .cb-cell {grid-area:auto!important}
+}
+@container court-map (min-width:700px) {
+  .cb-arena:not(.is-zoom) .cb-tile {min-height:92px;padding:6px 3px;gap:2px}
+  .cb-arena:not(.is-zoom) .cb-pair {font-size:13px;text-align:center;line-height:1.3}
+  .cb-arena:not(.is-zoom) .cb-opponent {justify-content:center;padding-block:2px}
+  .cb-arena:not(.is-zoom) .cb-head {display:flex;gap:2px;justify-content:space-around}
+  .cb-arena:not(.is-zoom) .cb-add span {display:none}
+  .cb-arena:not(.is-zoom) .cb-head .cb-clock {flex-basis:100%;text-align:center}
+}
 .cb-minimap .cb-hq {padding:3px;font-size:12px}
 .cb-minimap:not(.cb-hq-left,.cb-hq-right) .cb-hq {width:32%;margin:auto}
 .cb-minimap .cb-keys {overflow:auto;grid-template-columns:repeat(var(--cb-cols),minmax(30px,1fr))}
@@ -354,4 +370,21 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
   .cb-board .cb-summary b {font-size:15px}
   .cb-board .cb-scroll {padding:10px 0}
   .cb-viewer .cb-map-title button {font-size:13px;padding-inline:7px}
+}
+
+/* 台の状態は会場全体で共通。大会進行の呼出欄では種目名の文字で区別する。 */
+@media screen {
+  .cb-board .cb-map {background:#eff5fb;border:0;border-radius:18px;padding:clamp(8px,1.2vw,18px);min-width:0}
+  .cb-board .cb-grid .cb-cell,.cb-board .cb-key {border-radius:8px}
+  .cb-board .cb-grid .is-live,.cb-board .cb-key:not(.is-empty) {
+    background:#164e83;color:white;border-color:#164e83;--event-ink:white
+  }
+  .cb-board .cb-grid .is-empty,.cb-board .cb-key.is-empty {background:white;border:1px solid #8caecc;color:#134b83}
+  .cb-board .cb-grid .cb-cell.has-alert,.cb-board .cb-key.has-alert {
+    background:#ffedc4;color:#633a00;--event-ink:#633a00;border-color:#c99338
+  }
+  .cb-board .cb-grid .cb-cell[aria-current],.cb-board .cb-key[aria-current] {outline:3px solid #007d64;outline-offset:1px}
+  .cb-board .cb-grid button.cb-cell:focus-visible {outline:3px solid #d87000;outline-offset:0}
+  .cb-board .cb-grid .cb-cell.is-live :is(.cb-number,.cb-event,.cb-clock,.cb-tile) {color:inherit}
+  .cb-board .cb-map-title {border:none}
 }

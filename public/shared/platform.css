@@ -1,0 +1,33 @@
+/* 管理・観戦・審判で共通の操作。一覧と台の位置を照合できるよう、印刷時は帳票側を優先。 */
+@media screen {
+  :root {--kt-action:#075cb5;--kt-tint:#e6f1ff;--kt-line:#dbe4ef;--kt-ink:#112b47}
+  :focus-visible {outline:3px solid var(--kt-action);outline-offset:2px}
+  :is(button,a,input,select,summary) {touch-action:manipulation}
+  :is(.btn,.lv-btn,.lv-select,.kl button,.kl select,.ref-home,.back,.modal .input,.modal .btn,.tab-panel .input) {
+    border-radius:11px;min-height:44px
+  }
+  :is(.btn-primary,.modal .btn-primary,.auth-gate .btn-primary) {background:var(--kt-action);color:white;border-color:var(--kt-action)}
+  :is(.modal,.kl,.tab-panel,.lv-shell,.hero,.ref-head,main) :is(h1,h2,.card-title) {letter-spacing:normal;text-wrap:pretty}
+  .modal-bg .modal {border-radius:20px}
+  .modal .modal-head,.modal .modal-foot {border-color:var(--kt-line)}
+  #tab-operations .card-head {gap:12px;flex-wrap:wrap;border-color:var(--kt-line)}
+  #tab-operations #opTitle {font-size:clamp(22px,2.3vw,34px);letter-spacing:0;line-height:1.35;color:var(--kt-ink)}
+  #tab-operations .card-head :is(.btn,summary) {min-height:44px;border-radius:12px;align-content:center}
+  html.desk-head-only body.ops-wide .container {max-width:1660px}
+  html.desk-head-only body,body:has(>.kl),body:has(>main #idQueue) {background:white;color:var(--kt-ink)}
+  body:has(>.kl,>main #idQueue) > header {border-bottom:1px solid var(--kt-line)}
+  body:has(>.kl,>main #idQueue) header a {min-height:44px;display:inline-flex;align-items:center}
+  :is(.kl,main:has(#idQueue)) :is(button,select,input:not([type=checkbox],[type=radio])) {border-radius:10px;min-height:44px}
+  :is(.kl,main:has(#idQueue)) h1 {font-size:clamp(24px,2.4vw,34px);color:var(--kt-ink)}
+  :is(.kl,main:has(#idQueue)) :is(.primary,button[aria-pressed=true]) {background:var(--kt-action);border-color:var(--kt-action);color:white}
+  .tabs .tabs-in .tab,.v-bnav .v-bnav-btn {min-height:46px;border:0;border-radius:11px}
+  .tabs .tabs-in .tab.active,.v-bnav .v-bnav-btn.active {background:var(--kt-tint);color:#064fa1}
+  .lv-controls :is(.lv-select,.lv-btn),.search-bar .input {border-radius:12px;min-height:44px}
+  .lv-controls,.search-bar-in {gap:8px}
+  .ref-head .ref-home {align-content:center}
+  @media(max-width:680px) {
+    :is(.modal,.kl,.tab-panel,.lv-controls,.search-bar-in,main) :is(input[type=text],input[type=search],input[type=email],select,textarea) {font-size:16px}
+    #tab-operations .card-head {gap:6px}
+    .modal-bg .modal {max-height:calc(100dvh - 24px)}
+  }
+}

@@ -303,7 +303,10 @@ Object.assign(A, {
  const hash = location.hash.slice(1);
  if (!hash) { A.showTab("tournaments", true); return; }
  const [type, id, historyTournamentId] = hash.split("/");
- if (type === "operations") {
+ if (type === "teams") {
+   A.setPlayerMode("teams");
+   return A.showTab("players", true);
+ } else if (type === "operations") {
    let tournamentId = id;
    try { if (id) tournamentId = decodeURIComponent(id); } catch (_) {}
    return A.showTab("operations", true, tournamentId);
@@ -317,6 +320,7 @@ Object.assign(A, {
      A.showTab("tournaments", true);
    }
  } else {
+   if (type === "players" && A.playerMode === "teams") A.setPlayerMode("ledger");
    const tab = A.showTab(["tournaments","entries","players","operations","entrants","bracket-mgmt","import","coaches"].includes(type) ? type : "tournaments", true);
    if (type === "players" && id) {
      await Promise.all([tab, historyTournamentId ? A.loadList("tournaments") : null]);
@@ -334,7 +338,7 @@ Object.assign(A, {
    const page = location.hash;
    A.loadingAction = true;
    try {
-     if (A.entryOnly) await A.loadPage("#desk");
+     if (A.entryOnly || !A[name]) await A.loadPage("#desk");
    } catch (_) {
      toast("読み込めませんでした。もう一度押してください。", "err");
      return;

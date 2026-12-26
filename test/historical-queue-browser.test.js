@@ -40,11 +40,18 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   await fits("受付一覧");
   assert.equal(await page.locator("script[src*='admin-app'],link[href*='player-ledger'],link[href*='entry-statistics'],script[src*='player-ledger'],script[src*='entry-statistics'],script[src*='kushiro'],script[src*='bracket-layout']").count(),0);
   await page.route("**/admin/player-ledger.js*",route=>route.abort(),{times:1});
-  await page.locator('.ed-top a[href="#players"]').first().click();
+  // スマホの下部ナビでは選手と統計は「その他」から開く。
+  const more = () => page.locator('.ed-top a[href="#more"]').click();
+  await more();
+  await page.locator('main a[href="#players"]').click();
   await page.click("#pageLoadRetry");
   await page.locator("#plRosterText").waitFor();
   await page.goBack();
+  await page.locator('main a[href="#players"]').waitFor();
+  await page.goBack();
   await waitList();
+  await page.goForward();
+  await page.locator('main a[href="#players"]').waitFor();
   await page.goForward();
   await page.locator("#plRosterText").waitFor();
   // 統計が受付への遷移中に返った場合も、開こうとした大会を維持する。
@@ -76,7 +83,8 @@ test("375pxの受付一覧から未照合64枠を検索し、原本の略称とI
   await page.evaluate(id=>{location.hash="#desk/"+id;},cup.id);
   await page.waitForFunction(()=>window.KTTASubEditor && window.openKushiro && document.querySelector('.ed-top a[href^="#desk"][aria-current="page"]'));
   assert.equal(new URL(page.url()).hash,"#desk/"+cup.id);
-  await page.locator('.ed-top a[href^="#statistics"]').first().click();
+  await more();
+  await page.locator('main a[href="#statistics"]').click();
   await page.locator(".es-refresh").first().waitFor();
   await page.evaluate(()=>{location.hash="#list";});
   await waitList();

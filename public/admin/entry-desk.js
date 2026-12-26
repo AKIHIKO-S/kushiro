@@ -100,20 +100,11 @@
 
   const isFull = () => !app().entryOnly;   // 大会運営モード(ベータ版)
   function top(active) {
+    if (S.root) S.root.setAttribute("data-page",active);
     // 統計だけにある「集計表の大会」は受付の画面を持たないので、受付の行き先にしない
     const last = (S.tid && !S.tid.startsWith("participation:") ? S.tid : "") || store.get("ktta.desk.last");
-    const nav = isFull()
-      ? [h("a", { href: "#list", "aria-current": active === "list" || active === "tour" ? "page" : null }, "大会"),
-         h("a", { href: "#operations", "aria-current": active === "operations" ? "page" : null }, "進行"),
-         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB"),
-         h("a", { href: "#coaches", "aria-current": active === "coaches" ? "page" : null }, "監督・申請"),
-         h("a", { href: "/viewer", target: "_blank", rel: "noopener" }, "観戦画面"),
-         h("a", { href: "#more", "aria-current": active === "more" ? "page" : null }, "その他")]
-      : [h("a", { href: "#list", "aria-current": active === "list" ? "page" : null }, "大会"),
-         h("a", { href: last ? "#desk/" + last : "#list", "aria-current": active === "desk" ? "page" : null }, "受付"),
-         h("a", { href: "#statistics" + (last ? "/" + encodeURIComponent(last) : ""), "aria-current": active === "statistics" ? "page" : null }, "統計"),
-         h("a", { href: "#players", "aria-current": active === "players" ? "page" : null }, "選手DB")];
-    return h("header", { class: "ed-top" },
+    const nav = navigation(active === "tour" ? "list" : active, last);
+    return h("header", { class: "ed-top kh-top", "data-page":active },
       h("a", { class: "ed-top__brand", href: "#list" },
         h("img", { class: "ed-top__logo", src: "/shared/assets/ktta-logo-256.png", alt: "" }),
         h("span", { class: "ed-top__org" }, "釧路卓球協会", h("small", { lang: "en" }, "KUSHIRO TABLE TENNIS ASSOCIATION")),
@@ -126,7 +117,7 @@
       h("span", { class: "ed-top__sub" }, isFull() ? "大会運営(ベータ版)" : "申込の受付"),
       root.TT.associationLink?.(),
       (app().buildBell ? app().buildBell() : null),   // 通知の鈴(新しい申込・変更の数)
-      (app().buildModeSwitch ? (() => { const sw = app().buildModeSwitch(); return sw && sw.hidden ? null : sw; })() : null),   // 申込集計 / 大会運営(ベータ版) の切替
+
       h("nav", { class: "ed-top__nav", "aria-label": "主な画面" }, nav),
       who());
   }
@@ -149,6 +140,7 @@
   function accountSheet() {
     const s = app().session;
     sheet("アカウント", [
+      app().buildModeSwitch?.(),
       s ? h("p", { class: "ed-sub", style: "margin:8px 0 14px" }, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）") : null,
       h("div", { class: "ed-btns" },
         s?.owner && s.kind === "account" ? h("button", { class: "ed-btn", type: "button",
@@ -183,21 +175,155 @@
     return h("a", {class:"ed-btn ed-btn--main",href:"/admin/historical-results.html?tournament="+encodeURIComponent(t.id)}, "過去結果の確認・入力");
   }
 
+  // 同じ行き先を画面幅に合わせて、左メニュー・上部タブ・下部タブに並べ替える。
+  const icons = {
+    home:"M3 10L12 3L21 10V21H15V14H9V21H3Z",
+    list:"M3 5H21V21H3ZM3 10H21M8 3V7M16 3V7M8 15H10M14 15H16",
+    desk:"M8 5H4V21H20V5H16M9 3H15V7H9ZM8 12H16M8 16H14",
+    statistics:"M4 20V12H7V20ZM11 20V4H14V20ZM18 20V9H21V20Z",
+    operations:"M2 5H22V19H2ZM12 5V19M2 12H22",
+    players:"M16 8A4 4 0 1 1 8 8A4 4 0 1 1 16 8M4 21A8 7 0 0 1 20 21",
+    teams:"M12 8A4 4 0 1 1 4 8A4 4 0 1 1 12 8M2 21Q2 15 8 15T15 21M16 5Q22 8 16 12M17 15Q22 16 22 21",
+    history:"M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V13L16 15",
+    more:"M4 12h1M11 12h1M18 12h1",
+    league:"M7 4H17V10A5 5 0 0 1 7 10ZM7 6H3Q3 13 7 12M17 6H21Q21 13 17 12M12 15V20M7 21H17",
+  };
+  function glyph(key) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = doc.createElementNS(ns,"svg"), path = doc.createElementNS(ns,"path");
+    svg.setAttribute("viewBox","0 0 24 24");
+    svg.setAttribute("aria-hidden","true");
+    path.setAttribute("d",icons[key] || icons.teams);
+    svg.append(path);
+    return svg;
+  }
+  function navigation(active, last) {
+    const link = (key, label, to, short, extra = "") => h("a", {
+      href: to || "#"+key, class: "kh-nav "+extra, "aria-current": active === key ? "page" : null,
+    }, glyph(key), h("span", {}, label), short ? h("small", {}, short) : null);
+    return [
+      link("home","大会ホーム","#home","ホーム"), link("list","大会一覧","#list","大会"),
+      h("b",{},"申込集計"), link("desk","申込受付",active === "desk" && !isFull() && last ? "#desk/"+encodeURIComponent(last) : "#reception","受付"),
+      link("statistics","申込統計","#statistics"+(last ? "/"+encodeURIComponent(last) : ""),"統計","kh-sub"),
+      link("players","選手DB",null,null,"kh-sub"), link("teams","チームDB",null,null,"kh-side"),
+      h("b",{},"大会運営"), link("operations",isFull()?"大会進行":"台の割り当て",null,isFull()?"進行":"台割"),
+      link("history","過去結果","/admin/historical-results.html?queue=1",null,"kh-side"),
+      link("league","くしろリーグ","#league",null,"kh-side"),
+      isFull() ? link("coaches","監督・申請",null,null,"kh-side") : null,
+      link("more","その他",null,"その他"),
+    ];
+  }
+
+  const dayKey = () => new Date().toLocaleDateString("sv-SE", {timeZone:"Asia/Tokyo"});
+  const tournamentHref = (t, desk = false) => (isFull() ? desk ? "#reception/" : "#t/" : "#desk/") + encodeURIComponent(t.id);
+  const stateText = {open:"受付中",before:"受付前",closed:"受付終了"};
+  function dateRow(t, desk) {
+    return h("a",{class:"kh-row",href:tournamentHref(t,desk)},
+      h("time",{datetime:t.date || null},t.date ? [+t.date.slice(5,7)+"月", h("b",{},+t.date.slice(8,10))] : "未定"),
+      h("span",{},h("strong",{},t.name),h("small",{},t.venue || "会場未定")),
+      h("em",{class:"kh-"+t.state},stateText[t.state]), h("i",{"aria-hidden":"true"},"›"));
+  }
+  async function showHome() {
+    S.view = "home";
+    frame("home",h("p",{class:"ed-loading",role:"status"},"大会を確認中…"));
+    const main = S.main;
+    const first = app().firstTournaments;
+    app().firstTournaments = null;
+    let data;
+    try { data = await (first || api().get("/api/entry-desk/tournaments?view=home")); } catch (_) {}
+    if (S.view !== "home" || main !== S.main) return;
+    if (!Array.isArray(data?.items)) return main.replaceChildren(failBox("大会を読み込めませんでした。",showHome));
+    const today = dayKey(), items = data.items;
+    const t = items.find(t=>t.progress) || items[0];
+    const upcoming = items.filter(x=>x!==t && x.date>=today).sort((a,b)=>a.date.localeCompare(b.date));
+    const p = t?.progress;
+    const op = t ? "#operations/"+encodeURIComponent(t.id) : "#list";
+    const live = isFull() && !p?.ended && (p?.ongoing || t?.date === today);
+    const metric = (label,n,unit) => h("div",{},label,h("strong",{},n ?? "—",h("small",{},unit)));
+    const task = (key,title,note,href,onclick) => h(href?"a":"button",{class:"kh-task",href,onclick,type:href?null:"button"},
+      glyph(key),h("span",{},title,h("small",{},note)),h("i",{"aria-hidden":"true"},"›"));
+    const wrap = h("div",{class:"kh-home"},
+      h("div",{class:"kh-head"}, h("div",{},h("h1",{},"大会ホーム"),today.slice(0,4)+"年"+jpDate(today,true)),h("a",{href:"#list"},glyph("list"),"大会一覧")),
+      h("section",{class:"kh-feature"},
+        h("div",{},h("strong",{},t ? live ? p?.ongoing?"大会進行中":"本日開催" : t.date && t.date < today ? "過去の大会" : stateText[t.state] : "大会の準備"),
+          h("h2",{},t?.name || "大会を登録してください"),
+          h("p",{},t ? [t.date ? t.date.slice(0,4)+"年"+jpDate(t.date,true) : "日付未定",t.venue].filter(Boolean).join("　") : ""),
+          h("div",{class:"kh-actions"}, h("a",{href:t ? live ? op : tournamentHref(t,true) : "#list"},t ? live?"進行を開く":"受付を開く":"大会一覧へ","　→"),
+            t && isFull() ? h("a",{href:tournamentHref(t)},"組合せ・詳細") : null))),
+      t ? h("div",{class:"kh-metrics"},metric("出場確定",t.entries,"枠"),
+        isFull() ? [metric("使用中",p?.busy,"台"),metric("空き",p?.free,"台"),metric("終了",p?.finished,"試合")]
+          : [metric("申込",t.teams,"団体"),metric("受付中",items.filter(i=>i.state==="open").length,"大会")]) : null,
+      h("div",{class:"kh-cols"},
+        h("section",{},h("h2",{},"本部での確認"),
+          isFull() && p?.reports ? task("operations","結果報告 "+p.reports+"件","報告を確認して勝敗を確定",op) : null,
+          task("desk","申込の確認","団体別の受付・要確認・出場確定",t?tournamentHref(t,true):"#list"),
+          task("history","過去結果の照合","選手IDと対戦結果を確認","/admin/historical-results.html?queue=1"),
+          task("league","くしろリーグ","編成・昇降格・団体戦の記録","#league")),
+        h("section",{},h("h2",{},"次の大会",h("a",{href:"#list"},"すべて見る")),
+          upcoming.length ? upcoming.slice(0,4).map(x=>dateRow(x,false)) : h("p",{},"今後の大会はまだありません。"))));
+    main.replaceChildren(wrap);
+  }
+
+  // 月を移動しても元の検索・絞り込み・並び順は変えない。同日開催は全大会を表示。
+  function calendar(box, items, desk) {
+    const dated = items.filter(x=>/^\d{4}-\d\d-\d\d$/.test(x.date)).sort((a,b)=>a.date.localeCompare(b.date));
+    if (!dated.length) return box.replaceChildren();
+    const today = dayKey();
+    let picked = (dated.find(x=>x.date>=today) || dated.at(-1)).date;
+    function draw(month, focus) {
+      const start = new Date(month+"-01T00:00:00Z");
+      const shift = n => new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+n,1)).toISOString().slice(0,7);
+      const monthItems = dated.filter(x=>x.date.startsWith(month));
+      const label = start.getUTCFullYear()+"年 "+(start.getUTCMonth()+1)+"月";
+      const move = (n,title) => h("button",{type:"button","aria-label":title,onclick:()=>{
+        const next = shift(n);
+        picked = dated.find(x=>x.date.startsWith(next))?.date;
+        draw(next,title);
+      }},n<0?"‹":"›");
+      const days = Array.from({length:new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).getUTCDate()},(_,i)=>{
+        const d = month+"-"+String(i+1).padStart(2,"0");
+        const matches = monthItems.filter(x=>x.date===d);
+        return matches.length ? h("button",{type:"button","aria-pressed":String(d===picked),"aria-label":jpDate(d,true)+" "+matches.length+"大会",
+          onclick:()=>{picked=d;draw(month,jpDate(d,true)+" "+matches.length+"大会");}},i+1) : h("span",{},i+1);
+      });
+      const selected = monthItems.filter(x=>x.date===picked);
+      box.replaceChildren(h("section",{class:"kh-calendar"},
+        h("div",{},h("h2",{"aria-live":"polite"},label),move(-1,"前の月"),move(1,"次の月")),
+        h("div",{class:"kh-days"},Array.from("日月火水木金土",v=>h("small",{},v)),Array.from({length:start.getUTCDay()},()=>h("span",{})),days),
+        selected.length ? selected.map(t=>h("a",{href:tournamentHref(t,desk)},t.name,h("b",{},"詳細 ›"))) : h("p",{},"この月の大会はありません。")),
+        h("section",{class:"kh-month"},h("h2",{},label+"の大会"),monthItems.map(t=>dateRow(t,desk)),
+          dated.some(x=>x.date.slice(0,7)>month) ? [h("h2",{},"次の開催予定"),dated.filter(x=>x.date.slice(0,7)>month).slice(0,3).map(t=>dateRow(t,desk))] : null));
+      if (focus) Array.from(box.querySelectorAll("button")).find(b=>b.getAttribute("aria-label")===focus)?.focus({preventScroll:true});
+    }
+    draw(picked.slice(0,7));
+  }
+
   // ── 大会を選ぶ ──
   async function showList() {
+    const path = root.location?.hash;
+    const desk = path === "#reception", league = path === "#league";
     S.view = "list";
-    frame("list", h("p", { class: "ed-loading" }, "大会を読み込んでいます…"));
+    frame(desk ? "desk" : league ? "league" : "list", h("p", { class: "ed-loading" }, "大会を読み込んでいます…"));
+    const main = S.main;
     let d = null;
     const first = app().firstTournaments;
     app().firstTournaments = null;
     try { d = await (first || api().get("/api/entry-desk/tournaments")); } catch (_) {}
-    if (S.view !== "list") return;
+    if (S.view !== "list" || main !== S.main) return;
     if (!d || !Array.isArray(d.items)) {
       S.main.textContent = "";
       S.main.append(failBox(d && d.error ? d.error : "大会を読み込めませんでした。ログインし直すと直ることがあります。", showList));
       return;
     }
-    const labels = { open: "受付中", before: "受付前", closed: "受付終了" };
+    if (league) {
+      const cups = d.items.filter(t=>/くしろリーグ/.test(t.name));
+      main.replaceChildren(h("div",{class:"ed-head"},h("h1",{},"くしろリーグ"),h("a",{href:"#list"},"大会一覧へ")),
+        h("div",{class:"ed-more"},cups.length ? cups.map(t=>h("a",{class:"ed-more__row",href:"/admin/kushiro.html?tournament="+encodeURIComponent(t.id)+"&from=%23league"},
+          h("b",{},t.name),h("span",{},t.date || "日付未定"))) : "該当する大会がありません。"));
+      return;
+    }
+    const labels = stateText;
+    const schedule = h("div",{class:"kh-schedule"});
     // 大会の一覧: 名前で探す・状態で絞る・並べ替え(既定は受付中→受付前→終了の順)
     const LSORTS = [["", "標準（受付中を優先）"], ["date_desc", "大会日が新しい順"], ["date_asc", "大会日が古い順"], ["deadline", "締切が近い順"],
       ["name", "大会名の順"], ["entries", "出場が多い順"]];
@@ -213,11 +339,13 @@
         entries: (a, b) => (b.entries || 0) - (a.entries || 0),
       }[S.lsort];
       if (by) items = items.slice().sort(by);
+      S.main.querySelector(".kh-all").textContent = q ? "検索結果" : "大会の一覧";
+      if (q) schedule.replaceChildren(); else calendar(schedule, items, desk);
       listBox.textContent = "";
       const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 1);
       const old = items.filter(t => t.state === "closed" && t.date && new Date(t.date + "T00:00:00") < cutoff);
       const recent = items.filter(t => !old.includes(t));
-      const row = t => h("a", { class: "ed-tl__row", href: (isFull() ? "#t/" : "#desk/") + encodeURIComponent(t.id) },
+      const row = t => h("a", { class: "ed-tl__row", href: tournamentHref(t,desk) },
           h("span", { class: "ed-tl__name" }, t.name || "(名前なし)"),
           h("span", { class: "ed-tl__meta" },
             t.date ? h("time", { datetime: t.date }, jpDate(t.date, true)) : h("span", {}, "日付未定"),
@@ -241,7 +369,7 @@
     S.main.textContent = "";
     // 素の append は null を「null」という文字にするので、出さない部品は先に外す(大会が1件以下のとき)
     S.main.append(...[
-      h("div", { class: "ed-head" }, h("h1", {}, isFull() ? "運営する大会を選ぶ" : "受付する大会を選ぶ"),
+      h("div", { class: "ed-head" }, h("h1", {}, desk ? "申込受付" : "大会一覧"),
         h("div", {class:"ed-filters"},
           h("a", {class:"ed-btn",href:"/admin/historical-results.html?queue=1"}, "未照合の選手"),
           isFull() ? null : h("button", { class: "ed-btn ed-btn--main", type: "button", onclick: () => app().fromList("newTournament") }, "大会をつくる"))),
@@ -252,7 +380,7 @@
           h("label", { class: "ed-sel" }, h("span", {}, "並び順"),
             h("select", { "aria-label": "大会の並び順", onchange: (e) => { S.lsort = e.target.value; renderTl(); } },
               LSORTS.map(o => h("option", { value: o[0], selected: S.lsort === o[0] ? "" : null }, o[1])))))) : null,
-      listBox].filter(Boolean));
+      schedule, h("h2",{class:"kh-all"},S.lq ? "検索結果" : "大会の一覧"), listBox].filter(Boolean));
     renderTl();
   }
 
@@ -446,7 +574,13 @@
         item("外部の申込フォーム", "他団体・外部大会の申込フォームへのリンク一覧", go("external-forms")),
         item("以前の申込一覧", "これまでの申込一覧の画面", go("entries")),
         item("システム管理（オーナー）", "バックアップ・運営アカウント・選手登録台帳との統合", () => app().openOwnerPanel())]);
+    items.unshift(...[
+      ["大会一覧","#list"],["申込受付","#reception"],["申込統計","#statistics"],["選手DB","#players"],["チームDB","#teams"],
+      ["過去結果","/admin/historical-results.html?queue=1"],["くしろリーグ","#league"],
+      ...(isFull() ? [["監督・申請","#coaches"],["観戦画面","/viewer/live/"]] : []),
+    ].map(([name,href])=>h("a",{class:"ed-more__row",href},h("b",{},name),h("span",{},"›"))));
     frame("more", [
+      app().buildModeSwitch?.(),
       h("div", { class: "ed-head" }, h("h1", {}, "その他")),
       s ? h("div", { class: "ed-account" },
         h("span", {}, "ログイン中: ", h("b", {}, s.label), "（" + s.role + "）"),
@@ -481,7 +615,7 @@
   function hide(type) {
     doc.documentElement.classList.remove("desk-on");
     S.view = "";
-    if (isFull() || type === "players") {
+    if (isFull() || type === "players" || type === "teams" || type === "operations") {
       // 大会運営モード(ベータ版): 既存の画面(進行・選手DB・監督)も、上は新しいヘッダー(協会サイト調)に揃える
       if (S.backBar) { S.backBar.remove(); S.backBar = null; }
       ensureRoot();
@@ -1373,7 +1507,9 @@
     if (root.EntryStatistics) root.EntryStatistics.stop();
     if (type === "spectator-trial") { showSpectatorTrial(); return true; }
     if (type === "statistics") { showStatistics(id ? decodeURIComponent(id) : store.get("ktta.desk.last")); return true; }
-    if (type === "list" || type === "" || type === "tournaments") { showList(); return true; }
+    if (!type || type === "home") { showHome(); return true; }
+    if (type === "reception" && id) { showDesk(decodeURIComponent(id)); return true; }
+    if (type === "list" || type === "reception" || type === "league" || type === "tournaments") { showList(); return true; }
     if (isFull()) {
       // 大会運営モード(ベータ版): 大会のページだけここで持つ。進行・選手DB・監督は既存の画面へ進む
       if ((type === "t" || type === "desk" || type === "tournament") && id) { showFullTournament(decodeURIComponent(id)); return true; }

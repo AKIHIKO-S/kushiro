@@ -14,7 +14,7 @@ function render(entryOnly) {
     set textContent(text) { this.children = text ? [{ text }] : []; }
   }
   const body = new Element("body");
-  const window = { document: { body, documentElement: new Element("html"), createElement: tag => new Element(tag), createTextNode: text => ({ text }) },
+  const window = { document: { body, createElementNS: (_,tag)=>new Element(tag), documentElement: new Element("html"), createElement: tag => new Element(tag), createTextNode: text => ({ text }) },
     localStorage: { getItem() { return ""; } },
     A: { entryOnly, session: { label: "試演担当", role: "運営", kind: "key", owner: false } },
     TT: { api: new Proxy({}, { get() { throw new Error("トライアルの入口は本番データを取得・変更しない"); } }) } };
@@ -29,7 +29,9 @@ function render(entryOnly) {
 test("申込集計の主ナビには観戦タブを出さず、観戦トライアルのURLは維持する", () => {
   const all = render(true);
   const nav = all.find(e => e.tag === "nav");
-  assert.deepEqual(nav.children.map(e => e.children[0].text), ["大会", "受付", "統計", "選手DB"]);
+  const links = nav.children.filter(e => e.tag === "a");
+  assert.ok(!links.some(e => /viewer|spectator/.test(e.attrs.href)));
+  assert.deepEqual(links.map(e=>e.attrs.href), ["#home","#list","#reception","#statistics","#players","#teams","#operations","/admin/historical-results.html?queue=1","#league","#more"]);
   assert.ok(all.some(e => e.tag === "h1" && e.children[0].text === "観戦トライアル"));
 });
 

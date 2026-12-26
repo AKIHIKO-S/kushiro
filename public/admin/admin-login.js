@@ -111,13 +111,14 @@ const A = {
  const loaded = new Map();
  function resources(hash) {
    const page = hash.slice(1).split("/")[0];
-   if (!A.entryOnly || A.spectatorOnly) return appScripts;
-   appScripts = appScripts.filter(src => key(src)!=="match-paper");
-   if (["", "list", "tournaments"].includes(page)) {
+   // 進行・選手台帳はその画面を開いた時だけ取得する。QR直行は従来どおり。
+   if (!A.spectatorOnly && ["", "home", "list", "tournaments", "reception"].includes(page) && !hash.includes("/")) {
      return appScripts.filter(src => ["admin-core", "entry-desk"].includes(key(src)));
    }
-   let dependencies = groups[page];
-   if (["t","tournament","entries"].includes(page)) dependencies = groups.desk;
+   if (!A.entryOnly || A.spectatorOnly) return appScripts;
+   appScripts = appScripts.filter(src => key(src)!=="match-paper");
+   let dependencies = page === "teams" ? groups.players : groups[page];
+   if (["t","tournament","entries","reception"].includes(page)) dependencies = groups.desk;
    if (["more", "spectator-trial"].includes(page)) dependencies = [];
    if (!Array.isArray(dependencies)) return appScripts;
    return appScripts.filter(src => !optional.has(key(src)) || dependencies.includes(key(src)));
@@ -144,8 +145,8 @@ const A = {
  try {
    // 初回の一覧だけは認証後、画面のスクリプトと並行して取得する。
    const initial = location.hash;
-   if (!A.spectatorOnly && /^(#(list|tournaments)?)?$/.test(initial)) {
-     A.firstTournaments = api.get("/api/entry-desk/tournaments").catch(() => null);
+   if (!A.spectatorOnly && /^(#(home|list|tournaments)?)?$/.test(initial)) {
+     A.firstTournaments = api.get("/api/entry-desk/tournaments" + (!initial || initial === "#home" ? "?view=home" : "")).catch(() => null);
    }
    await A.loadPage(initial);
    if (initial !== location.hash) A.firstTournaments = null;

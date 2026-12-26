@@ -161,7 +161,8 @@
       mini.className = "cb-minimap cb-hq-" + directions[edge];
       const count = r%2 ? rows : cols;
       stage.style.setProperty("--cb-cols",count);
-      stage.classList.toggle("cb-many",count>7);
+      stage.classList.toggle("cb-many",count>11);
+      stage.classList.toggle("cb-arena",count>7 && count<=11);
       s.tables.forEach((t,i) => {
         const [x,y] = rotate(t.display_col,t.display_row,cols,rows,r);
         const position={gridColumn:String(x),gridRow:String(y)};
