@@ -208,10 +208,6 @@ const uploadDb = multer({
 const app = express();
 // エラー応答も含めて実装名を出さず、カメラは本部の対戦票読取を行う自サイトに限る。
 app.disable("x-powered-by");
-app.use((_req, res, next) => {
-  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
-  next();
-});
 // リバースプロキシ(Caddy/nginx)・Cloudflare・Cloudflare Tunnel の背後で動作するため
 // X-Forwarded-* を信頼し、req.ip 等が実クライアントを指すようにする (#236)。
 // TRUST_PROXY 未設定の本番は loopback のみを信頼し、開発では互換のため true を維持する。
@@ -249,6 +245,29 @@ const PORT = process.env.PORT || 3000;
 const BIND_HOST = process.env.BIND_HOST || undefined;
 const ADMIN_KEY = process.env.ADMIN_KEY || "";
 const IS_PROD = process.env.NODE_ENV === "production";
+// 本文の解析失敗や事前確認で終了した応答にも同じ保護を適用する。
+app.use((req, res, next) => {
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
+  res.setHeader("X-DNS-Prefetch-Control", "off");
+  res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (/^\/api(?:\/|$)/i.test(req.path)) res.setHeader("Cache-Control", "private, no-store");
+  // 検索エンジン索引を全面禁止 (#271): 参加者(未成年含む)の氏名・所属が
+  // 検索結果から「思わぬところ」で閲覧される事故を防ぐ。robots.txt と二重で抑止。
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  // 配布HTMLと申込フォームは各配信処理で専用のポリシーに置き換える。
+  res.setHeader("Content-Security-Policy", contentSecurityPolicy());
+  // 旧ブラウザ向けクリックジャッキング対策フォールバック
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-XSS-Protection", "0");
+  // HTTPS 配信時のみ HSTS (nginx/Caddy 経由の x-forwarded-proto を信頼)
+  if (IS_PROD && req.secure) {
+    res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
+  }
+  next();
+});
+
 // 公開本番だけを切り替え、会場のオフライン版・独立の観戦デモは今までの入り方を維持する。
 const PASSKEY_REQUIRED = IS_PROD
   ? process.env.KTTA_ADMIN_PROFILE !== "standalone" && process.env.KTTA_APP_MODE !== "spectator"
@@ -309,7 +328,15 @@ app.use((req, res, next) => {
   // 公開受付は独自の小さい上限とIP防御を通してから本文を読む。
   if (req.method === "POST" && /^\/api\/public\/tournaments\/[^/]+\/submit-team-entry\/?$/i.test(req.path)) return next();
   return jsonBody(req, res, err => {
-    // Express 5 で本文がない場合も、既存の入力検査には従来どおり空のオブジェクトを渡す。
+    // 解析例外には入力本文が含まれる。利用者にも診断ログにも転記しない。
+    if (err?.type === "entity.too.large") return res.status(413).json({ error: "送信データが大きすぎます。" });
+    if (err?.type === "encoding.unsupported" || err?.type === "charset.unsupported") {
+      return res.status(415).json({ error: "送信データの形式に対応していません。" });
+    }
+    if (err?.type === "entity.parse.failed" || err?.type === "request.size.invalid") {
+      return res.status(400).json({ error: "送信データの形式を確認してください。" });
+    }
+    // Express 5 で本文がない場合も既存の入力検査には空のオブジェクトを渡す。
     if (!err && req.body === undefined) req.body = {};
     next(err);
   });
@@ -439,26 +466,6 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Credentials", "true");
   }
   if (req.method === "OPTIONS") return origin && CORS_ALLOW_ORIGINS.has(origin) ? res.sendStatus(204) : res.sendStatus(403);
-  next();
-});
-
-// セキュリティヘッダ (依存追加なしの簡易 helmet 相当)
-app.use((req, res, next) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  if (/^\/api(?:\/|$)/i.test(req.path)) res.setHeader("Cache-Control", "private, no-store");
-  // 検索エンジン索引を全面禁止 (#271): 参加者(未成年含む)の氏名・所属が
-  // 検索結果から「思わぬところ」で閲覧される事故を防ぐ。robots.txt と二重で抑止。
-  res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  // 配布HTMLと申込フォームは各配信処理で専用のポリシーに置き換える。
-  res.setHeader("Content-Security-Policy", contentSecurityPolicy());
-  // 旧ブラウザ向けクリックジャッキング対策フォールバック
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-XSS-Protection", "0");
-  // HTTPS 配信時のみ HSTS (nginx/Caddy 経由の x-forwarded-proto を信頼)
-  if (IS_PROD && (req.secure || req.get("x-forwarded-proto") === "https")) {
-    res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
-  }
   next();
 });
 

@@ -500,3 +500,18 @@ case "$*" in *ips-v4*) printf '173.245.48.0/20\\n103.21.244.0/22\\n';; *ips-v6*)
   assert.notStrictEqual(r.status, 0);
   assert.strictEqual(fs.readFileSync(out, "utf8"), c, "破損時も既存の許可リストを保持する");
 });
+
+test("実行時には本体への書き込みを許可せず、配信ログにはURLやIPを記録しない", () => {
+  for (const name of ["ktta.service", "spectator-trial/ktta-spectator-trial.service"]) {
+    const unit = fs.readFileSync(path.join(D, name), "utf8");
+    for (const rule of ["ProtectSystem=strict", "NoNewPrivileges=true", "UMask=0077", "CapabilityBoundingSet=", "PrivateDevices=true"]) {
+      assert.ok(unit.split("\n").includes(rule), name + " " + rule);
+    }
+    assert.doesNotMatch(unit, /^ReadWritePaths=.*\/opt\/ktta/m);
+  }
+  for (const name of ["nginx-ktta-jp.conf", "nginx.conf"]) {
+    const config = fs.readFileSync(path.join(D, name), "utf8");
+    assert.match(config, /^log_format ktta_privacy '\$time_iso8601 \$request_method \$status \$body_bytes_sent \$request_time';$/m);
+    assert.equal((config.match(/^\s*access_log .* ktta_privacy;/gm) || []).length, (config.match(/^server \{/gm) || []).length);
+  }
+});
