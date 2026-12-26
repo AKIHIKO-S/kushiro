@@ -1,0 +1,30 @@
+name: 依存パッケージの安全確認
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    # 月曜の午前（日本時間）に、配備がない週も新しい勧告を確認する。
+    - cron: "17 0 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [".", "tools/entry-statistics-ui"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: ロックファイルを検査し、重大度が高以上なら停止
+        working-directory: ${{ matrix.directory }}
+        run: npm audit --package-lock-only --audit-level=high

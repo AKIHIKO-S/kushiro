@@ -236,7 +236,7 @@ test("公開側(未ログイン)のどのGETにも、JTTA ID・JTTA登録の氏�
     [String(/^\/(?:\.env(?:\..*)?|[^/]+\.env)$/i), ["/.env", "/.env.fixture", "/fixture.env"]],
     [String(/^\/uploads\/(seal|logo)\.(png|jpg|jpeg)$/), ["seal", "logo"].flatMap(n => ["png", "jpg", "jpeg"].map(e => "/uploads/" + n + "." + e))],
   ]);
-  const routes = app._router.stack
+  const routes = app.router.stack
     .filter(({ route }) => route && (route.methods.get || route.methods._all))
     .flatMap(({ route }) => route.path)
     .flatMap(pattern => {

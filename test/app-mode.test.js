@@ -119,7 +119,7 @@ test("Express が登録した API を分類: 申込集計モードで通る入�
   // サーバーには接続せず、空のインメモリDBで登録された経路だけを調べる。
   const inventory = spawnSync(process.execPath, ["-e", String.raw`
     const { app } = require("./server");
-    const routes = app._router.stack.map(layer => {
+    const routes = app.router.stack.map(layer => {
       if (layer.handle.stack) throw new Error("子ルーターの登録経路も検査対象に加えてください");
       if (!layer.route) return null;
       return {

@@ -66,7 +66,9 @@ test("ブラウザから送られたホスト名を起動ファイルに含め�
       const result=await fetch("http://127.0.0.1:"+server.address().port+"/api/public/match-paper/"+system+".zip?site=wrong",
         {headers:{"X-Forwarded-Host":"wrong.example.invalid"}});
       assert.equal(result.status,200);
-      assert.match(result.headers.get("content-disposition"),/attachment; filename="KTTA-Print-/);
+      // Express 5 は空白を含まない英数字の保存名を引用符なしで返す。配信先とOSを含めて検査する。
+      const file = "KTTA-Print-" + site + "-" + system + ".zip";
+      assert.ok(["attachment; filename=" + file, 'attachment; filename="' + file + '"'].includes(result.headers.get("content-disposition")));
       assert.match(result.headers.get("cache-control"),/no-store/);
       assert.equal(Buffer.from(await result.arrayBuffer()).equals(launcher(system,site)),true);
     }

@@ -95,3 +95,15 @@ test("申込フォームは画面用ハッシュに置き換わらず、応答�
   }
   assert.equal(nonces.size, 2);
 });
+
+test("管理・観戦・申込・監視の応答で実装名を伏せ、対戦票の自サイト撮影だけを許可する", async () => {
+  for (const path of ["/admin", "/viewer", "/entry/" + tid, "/api/health"]) {
+    const res = await fetch(origin + path, { redirect: "error" });
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.has("x-powered-by"), false, path);
+    assert.equal(res.headers.get("permissions-policy"), "camera=(self), microphone=(), geolocation=(), payment=()", path);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", path);
+    if (path === "/api/health") assert.match(res.headers.get("cache-control"), /no-store/);
+    await res.arrayBuffer();
+  }
+});

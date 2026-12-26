@@ -38,8 +38,9 @@ async function extract(attachment) {
   assert.ok(Buffer.isBuffer(attachment.content));
   assert.equal(attachment.content.subarray(0, 5).toString(), "%PDF-");
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const pdf = await getDocument({ data: new Uint8Array(attachment.content), useSystemFonts: false }).promise;
+  const task = getDocument({ data: new Uint8Array(attachment.content), useSystemFonts: false });
   try {
+    const pdf = await task.promise;
     const pages = [];
     for (let n = 1; n <= pdf.numPages; n++) {
       const page = await pdf.getPage(n);
@@ -48,7 +49,7 @@ async function extract(attachment) {
     }
     return { pages, text: pages.map(page => page.text).join("") };
   } finally {
-    await pdf.destroy();
+    await task.destroy();
   }
 }
 

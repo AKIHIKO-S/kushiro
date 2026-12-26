@@ -150,7 +150,7 @@ test("配送中に再登録した端末を残し、失効応答に一致する�
   const { coach, member } = team(t), player = roster(coach);
   const renewed = save(coach, member, "renew"), gone = save(coach, member, "gone"), keep = save(coach, null, "keep");
   const attempts = [];
-  t.mock.method(require("web-push"), "sendNotification", async subscription => {
+  t.mock.method(require("../lib/push-client"), "sendNotification", async subscription => {
     attempts.push(subscription.endpoint);
     if (subscription.endpoint === renewed.endpoint) {
       save(coach, member, "renew");

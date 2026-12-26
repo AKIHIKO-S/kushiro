@@ -43,6 +43,9 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  audit:
+    uses: ./.github/workflows/dependency-audit.yml
+
   # 守り: 回帰テスト(npm test)が通らなければデプロイしない (テストゲート)
   test:
     runs-on: ubuntu-latest
@@ -57,8 +60,9 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: バックアップ検査に必要なSQLiteを確認
         run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
+      # SQLite は配布済みのバイナリを利用し、本番と同じく導入時スクリプトを実行しない。
       - name: 依存インストール
-        run: npm ci --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: 申込統計の配布ファイルがソースと一致することを確認
         if: matrix.node == 22
         run: |
@@ -73,7 +77,7 @@ jobs:
 
   deploy:
     if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner)
-    needs: test
+    needs: [test, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -148,7 +152,7 @@ jobs:
             sudo -u ktta git -C /opt/ktta switch --detach "$DEPLOY_SHA"
 
             # 依存更新
-            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
+            sudo -u ktta bash -c "cd /opt/ktta && npm install --omit=dev --ignore-scripts --no-audit --no-fund && git diff --exit-code --quiet -- package-lock.json"
 
             # サービス再起動
             sudo /bin/systemctl restart ktta

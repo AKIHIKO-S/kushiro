@@ -117,29 +117,34 @@ async function extractTextItems(pdfBuffer) {
   const pdfjs = await loadPdfjs();
   const data = new Uint8Array(pdfBuffer);
   const loadingTask = pdfjs.getDocument({ data, useSystemFonts: true });
-  const doc = await loadingTask.promise;
-  const allItems = [];
-  for (let pn = 1; pn <= doc.numPages; pn++) {
-    const page = await doc.getPage(pn);
-    const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
-    content.items.forEach(item => {
-      if (!item.str || !item.str.trim()) return;
-      const tx = item.transform;
-      const x = tx[4];
-      const y = viewport.height - tx[5];
-      allItems.push({
-        str: item.str.trim(),
-        x, y,
-        width: item.width || 0,
-        height: item.height || (tx[3] || 10),
-        page: pn,
-        pageWidth: viewport.width,
-        pageHeight: viewport.height,
+  try {
+    const doc = await loadingTask.promise;
+    const allItems = [];
+    for (let pn = 1; pn <= doc.numPages; pn++) {
+      const page = await doc.getPage(pn);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      content.items.forEach(item => {
+        if (!item.str || !item.str.trim()) return;
+        const tx = item.transform;
+        const x = tx[4];
+        const y = viewport.height - tx[5];
+        allItems.push({
+          str: item.str.trim(),
+          x, y,
+          width: item.width || 0,
+          height: item.height || (tx[3] || 10),
+          page: pn,
+          pageWidth: viewport.width,
+          pageHeight: viewport.height,
+        });
       });
-    });
+    }
+    return allItems;
+  } finally {
+    // PDF.js 6 は読込タスクがワーカーを管理する。解析途中の失敗時も解放する。
+    await loadingTask.destroy();
   }
-  return allItems;
 }
 
 // ─── ページごとに処理 ───────────────────────

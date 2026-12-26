@@ -70,7 +70,7 @@ let webpush = null;
 let PUSH_ENABLED = false;
 let VAPID_PUBLIC = "";
 try {
-  webpush = require("web-push");
+  webpush = require("./lib/push-client");
   // 秘密鍵は env 注入を優先(本番は /etc/ktta.env 600 に置きDBへ平文保存しない / #17)。
   // env 未設定時のみ従来どおり DB(app_kv) に自動生成・保存(開発/standalone の利便性維持)。
   // env は all-or-nothing: 片方だけだと env公開鍵 × DB秘密鍵の不一致ペアで push が無言で署名失敗するため、
@@ -206,6 +206,12 @@ const uploadDb = multer({
 });
 
 const app = express();
+// エラー応答も含めて実装名を出さず、カメラは本部の対戦票読取を行う自サイトに限る。
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=()");
+  next();
+});
 // リバースプロキシ(Caddy/nginx)・Cloudflare・Cloudflare Tunnel の背後で動作するため
 // X-Forwarded-* を信頼し、req.ip 等が実クライアントを指すようにする (#236)。
 // TRUST_PROXY 未設定の本番は loopback のみを信頼し、開発では互換のため true を維持する。
@@ -302,7 +308,11 @@ const jsonBody = express.json({ limit: "10mb" });
 app.use((req, res, next) => {
   // 公開受付は独自の小さい上限とIP防御を通してから本文を読む。
   if (req.method === "POST" && /^\/api\/public\/tournaments\/[^/]+\/submit-team-entry\/?$/i.test(req.path)) return next();
-  return jsonBody(req, res, next);
+  return jsonBody(req, res, err => {
+    // Express 5 で本文がない場合も、既存の入力検査には従来どおり空のオブジェクトを渡す。
+    if (!err && req.body === undefined) req.body = {};
+    next(err);
+  });
 });
 
 // ── 国外アクセス遮断 (任意・env で有効化。サイト全体に適用) ──
@@ -1700,7 +1710,7 @@ app.get("/api/pub/players/:pid", pubGate, pubRateLimit, pubHeaders, (req, res) =
   res.json(r);
 });
 // 運営が保存した旧URLは名鑑プレビューに引き継ぐ。
-app.get(["/players", "/players/", "/players/index.html", "/players/*"], (req, res) => {
+app.get(["/players", "/players/", "/players/index.html", "/players/*path"], (req, res) => {
   res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
   res.setHeader("Cache-Control", "no-store");
   if (sessionHas(req, "admin", "owner")) return res.redirect(302, "/viewer#search");
@@ -5034,7 +5044,7 @@ if (SEAL_DIR_PERSISTENT) {
     const file = path.resolve(SEAL_DIR_PERSISTENT, req.params[0] + "." + req.params[1]);
     fs.lstat(file, (err, stat) => {
       if (err || !stat.isFile()) return res.sendStatus(404);
-      res.sendFile(file);
+      res.sendFile(path.basename(file), { root: SEAL_DIR_PERSISTENT });
     });
   });
   app.use("/uploads", (_req, res) => res.sendStatus(404));
@@ -5465,7 +5475,7 @@ app.post("/api/admin/snapshots", requireSnapshotOwner, async (req, res) => {
 function sendDbFile(res, p, filename) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  res.download(p, files.snapshot(filename));
+  res.download(path.basename(p), files.snapshot(filename), { root: path.dirname(p) });
 }
 // ダウンロードはオーナーのPOSTに限定する。ファイル全体を返すため、公開ルートには置かない。
 app.post("/api/admin/snapshots/download", requireSnapshotOwner, requireCriticalOwner, (req, res) => {
@@ -6886,7 +6896,7 @@ app.get("/sw.js", (req, res) => {
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Service-Worker-Allowed", "/");
-  res.sendFile(path.join(publicDir, "sw.js"));
+  res.sendFile("sw.js", { root: publicDir });
 });
 
 for (const dir of ["shared", "admin", "viewer", "ref"]) app.use("/" + dir, publicAssets(dir));
@@ -6905,7 +6915,8 @@ for (const [docName, title] of Object.entries({
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     const mode = req.query.download === "1" ? "attachment" : "inline";
     res.setHeader("Content-Disposition", files.disposition(mode, files.file("KTTA Platform_", { name: title }, "md"), docName));
-    res.sendFile(f);
+    // 親の作業ディレクトリ名に左右されず、列挙したファイルだけを配信する。
+    res.sendFile(docName, { root: __dirname });
   });
 }
 
@@ -7189,10 +7200,10 @@ app.get("/entry/:id", (req, res) => {
   }
 });
 
-app.get(["/admin", "/admin/*"], _serveVersionedHtml(path.join(publicDir, "admin", "index.html")));
-app.get(["/viewer", "/viewer/*"], _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));
+app.get(["/admin", "/admin/*path"], _serveVersionedHtml(path.join(publicDir, "admin", "index.html")));
+app.get(["/viewer", "/viewer/*path"], _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));
 app.get("/", (req, res) => { res.redirect("/viewer"); });
-app.get("*", (req, res, next) => {   // 未知のURLは閲覧画面に落とす。申込集計モードでは閲覧画面が無いので申込案内へ
+app.get("/{*path}", (req, res, next) => {   // 未知のURLは閲覧画面に落とす。申込集計モードでは閲覧画面が無いので申込案内へ
   if (currentAppMode() === "entry") return res.redirect(302, ENTRY_LANDING);
   next();
 }, _serveVersionedHtml(path.join(publicDir, "viewer", "index.html")));

@@ -96,7 +96,7 @@ test("非公開(選手DB・観戦とも)なら、どのGETも未ログインに�
     [String(/^\/uploads\/(seal|logo)\.(png|jpg|jpeg)$/), ["seal", "logo"].flatMap(name =>
       ["png", "jpg", "jpeg"].map(ext => "/uploads/" + name + "." + ext))],
   ]);
-  const routes = app._router.stack
+  const routes = app.router.stack
     .filter(({ route }) => route && (route.methods.get || route.methods._all))
     .flatMap(({ route }) => route.path)
     .flatMap(pattern => {
