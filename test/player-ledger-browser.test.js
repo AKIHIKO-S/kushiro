@@ -128,6 +128,23 @@ test("管理台帳をスマホで検索し、戦績・年度・印刷・編集�
   await row.waitFor();
   await box.locator('.actions [data-tab="overview"]').click();
   assert.match(await box.locator(".stats-teams").innerText(), /最新大会\s*最新大会クラブ/u);
+  // 戦績とスタッツは一続き、編集・印刷は独立した操作として狭い端末でも押せること。
+  for (const width of [320, 375, 791, 834, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const buttons = await box.locator(".actions button").evaluateAll(nodes => nodes.map(el => {
+      const { left, right, width, height } = el.getBoundingClientRect();
+      return { left, right, width, height, fits: el.scrollWidth <= el.clientWidth,
+        selected: el.hasAttribute("aria-current"), bg: getComputedStyle(el).backgroundColor };
+    }));
+    const [matches, stats, edit, print] = buttons;
+    assert.deepEqual(buttons.map(b => b.selected), [false, true, false, false]);
+    assert.notEqual(matches.bg, stats.bg);
+    assert.equal(matches.right, stats.left);
+    assert.ok(stats.right < edit.left && edit.right < print.left, JSON.stringify(buttons));
+    assert.ok(buttons.every(b => b.left >= 0 && b.right <= width && b.width >= 44 && b.height >= 44 && b.fits),
+      width + "px " + JSON.stringify(buttons));
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
   const history = box.locator(".stats-teams details");
   await history.locator("summary").click();
   assert.match(await history.innerText(), /2026\/05\/01.*最新大会クラブ/s);
