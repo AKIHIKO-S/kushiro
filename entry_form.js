@@ -933,7 +933,7 @@ function buildEntryFormHTML(tournament, events, opts) {
 
   /* ── レスポンシブ ── */
   @media (max-width: 600px) {
-    body { padding: 16px 10px 36px; font-size: 16px; }
+    body { padding: 16px 16px 36px; font-size: 16px; } /* 受付前・締切後も見出し帯の左右余白と合わせる */
     .form-header { padding: 26px 20px 24px; }
     .form-header h1 { font-size: 27px; }
     .form-header-art { width: 150px; height: 80px; opacity: .8; }
