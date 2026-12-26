@@ -5,9 +5,13 @@
 .cb-female { --event-ink:#8b3221; --event-bg:#ffe3ce; --event-edge:#e6ad86; --event-on-dark:#ffcab6; }
 .cb-female.cb-double { --event-ink:#95132e; --event-bg:#facdd8; --event-edge:#df91a7; --event-on-dark:#ffbac6; }
 .cb-mixed { --event-ink:#0d3338; --event-bg:#85ced1; --event-edge:#519fa3; --event-on-dark:#95ecee; }
+.cb-male.cb-team {--event-bg:#b2dcef;--event-edge:#739fb9}
+.cb-female.cb-team {--event-bg:#ffc2ad;--event-edge:#cc8972}
 .cb-discipline { color:var(--event-ink,var(--st-navy)); font:700 1em/1.5 var(--st-jp); letter-spacing:.02em; overflow-wrap:anywhere; }
 .cb-discipline.cb-double { font-weight:800; }
-.cb-grid .cb-cell.is-live, .cb-key:not(.is-empty) {background:var(--event-bg,var(--st-sky));border-color:var(--event-edge,#aec3df)}
+.cb-board .cb-grid .cb-cell.is-live,.cb-board .cb-key:not(.is-empty) {
+  background:var(--event-bg,#e4e8ee);border-color:var(--event-edge,#98a7ba);color:var(--event-ink,#24364c)
+}
 .cb-cell.is-live .cb-event {color:var(--event-ink,var(--st-navy));font-weight:800}
 .cb-focus-top .cb-discipline {color:var(--event-on-dark,white);font-size:14px}
 .cb-event .cb-medium,.cb-event .cb-mini {display:none}
@@ -56,7 +60,7 @@
 .cb-floor { min-width: calc(var(--cb-cols) * 30px); }
 .cb-floor.is-expanded { min-width: calc(var(--cb-cols) * 148px); }
 .cb-grid .cb-cell {
-  container-type: inline-size; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr);
+  container-type: inline-size; min-width: 0; display: grid; order:var(--cb-order); grid-template-columns: minmax(0,1fr);
   border: 1px solid #8da5bf; border-radius: 3px; color: var(--st-navy);
   font: 700 14px/1.25 var(--st-jp); text-align: center; padding: 0; margin: 0; background: var(--st-white);
 }
@@ -311,6 +315,7 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 /* 台が狭くなる端末では番号の配置と対戦名を分ける。選手名と呼出操作は同じ要素を使う。 */
 @container court-map (max-width:580px) {
   .cb-stage:not(.is-zoom) .cb-minimap {display:grid}
+  .cb-viewer .cb-stage:not(.is-zoom) {--cb-vacant:none;--cb-hit:-1}
   .cb-stage:not(.is-zoom) .cb-floor {grid-template:"floor" / minmax(0,1fr)}
   .cb-stage:not(.is-zoom) .cb-floor .cb-hq {display:none}
   .cb-stage:not(.is-zoom) .cb-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -318,6 +323,7 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 }
 .cb-minimap {display:none;margin-top:10px}
 .cb-many:not(.is-zoom) .cb-minimap {display:grid}
+.cb-viewer .cb-many:not(.is-zoom) {--cb-vacant:none;--cb-hit:-1}
 .cb-many:not(.is-zoom) .cb-floor {grid-template:"floor" / minmax(0,1fr)}
 .cb-many:not(.is-zoom) .cb-floor .cb-hq {display:none}
 .cb-many:not(.is-zoom) .cb-grid {grid-template-columns:repeat(auto-fit,minmax(min(46%,155px),1fr))}
@@ -325,6 +331,7 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 /* 40・44台は会場の列をそのまま使い、幅が足りない場合だけミニマップに戻す。 */
 @container court-map (max-width:699px) {
   .cb-arena:not(.is-zoom) .cb-minimap {display:grid}
+  .cb-viewer .cb-arena:not(.is-zoom) {--cb-vacant:none;--cb-hit:-1}
   .cb-arena:not(.is-zoom) .cb-floor {grid-template:"floor" / minmax(0,1fr)}
   .cb-arena:not(.is-zoom) .cb-floor .cb-hq {display:none}
   .cb-arena:not(.is-zoom) .cb-grid {grid-template-columns:repeat(auto-fit,minmax(min(46%,155px),1fr))}
@@ -376,15 +383,33 @@ html.desk-head-only body.ops-wide .container { max-width: 1600px; }
 @media screen {
   .cb-board .cb-map {background:#eff5fb;border:0;border-radius:18px;padding:clamp(8px,1.2vw,18px);min-width:0}
   .cb-board .cb-grid .cb-cell,.cb-board .cb-key {border-radius:8px}
-  .cb-board .cb-grid .is-live,.cb-board .cb-key:not(.is-empty) {
-    background:#164e83;color:white;border-color:#164e83;--event-ink:white
-  }
   .cb-board .cb-grid .is-empty,.cb-board .cb-key.is-empty {background:white;border:1px solid #8caecc;color:#134b83}
   .cb-board .cb-grid .cb-cell.has-alert,.cb-board .cb-key.has-alert {
-    background:#ffedc4;color:#633a00;--event-ink:#633a00;border-color:#c99338
+    border:2px solid #a45100
   }
-  .cb-board .cb-grid .cb-cell[aria-current],.cb-board .cb-key[aria-current] {outline:3px solid #007d64;outline-offset:1px}
-  .cb-board .cb-grid button.cb-cell:focus-visible {outline:3px solid #d87000;outline-offset:0}
-  .cb-board .cb-grid .cb-cell.is-live :is(.cb-number,.cb-event,.cb-clock,.cb-tile) {color:inherit}
+  .cb-board .cb-grid .cb-cell[aria-current],.cb-board .cb-key[aria-current] {outline:2px solid #152b4c;outline-offset:-2px;box-shadow:none}
+  .cb-board .cb-grid .cb-cell.cb-found,.cb-board .cb-key.cb-found {outline:3px solid #934000;outline-offset:-3px}
+  .cb-board .cb-grid button.cb-cell:focus-visible,.cb-board button.cb-key:focus-visible {outline:3px solid #162541;outline-offset:-3px}
+  .cb-board .cb-grid .cb-cell.is-live .cb-pair {color:#132844}
   .cb-board .cb-map-title {border:none}
+}
+
+/* 観戦の全体表示。空きは地図に残し、下の対戦一覧は試合中と検索した台に絞る。 */
+.cb-viewer .cb-grid .is-empty:not(.cb-found) {display:var(--cb-vacant,grid)}
+.cb-viewer .cb-grid .cb-found {order:var(--cb-hit,var(--cb-order))}
+.cb-viewer .cb-key {min-height:44px;line-height:1.08;letter-spacing:0;transition:none}
+.cb-viewer .cb-key:disabled {cursor:default;opacity:1;color:#536980;border-color:#c4d1df}
+.cb-viewer .cb-code {display:block;margin-top:2px;font:700 11px/1.2 var(--st-jp);white-space:nowrap}
+.cb-viewer .cb-opponent {row-gap:3px}
+.cb-viewer .cb-spot .cb-actions button {min-height:44px}
+@container court-map (max-width:340px) {
+  .cb-viewer .cb-map-title {gap:4px}
+  .cb-viewer .cb-map-title .cb-zoom {padding-inline:5px}
+}
+@container (max-width:124px) {
+  .cb-given {display:none}
+}
+@container court-map (max-width:390px) {
+  .cb-viewer .cb-minimap .cb-keys {grid-template-columns:repeat(var(--cb-cols),minmax(0,1fr));gap:2px}
+  .cb-board.cb-viewer .cb-key {border-radius:5px;font-size:16px}
 }

@@ -79,7 +79,7 @@
         family.get(last).add(normalize(name));
       }
     }
-    return (m,n)=>names(m,n).map(name=>{
+    return (m,n,players=names(m,n))=>players.map(name=>{
       const last=parts(name)[0];
       const label=family.get(last)?.size>1 ? parts(name).join("") : last;
       return label || "未定";
@@ -125,8 +125,13 @@
     const initial = occupied.find(t => selected?.id === id && selected.no === t.table_no && selected.match === t.match.id)
       || occupied.find(t => !t.is_extra && t.match.id === s.on_table[0]?.id) || occupied[0];
     const labels = courtNames(occupied);
-    const opponent = (m,n) => h("span", {className:"cb-opponent"},
-      labels(m,n).map(label=>h("span",{className:"cb-person"},label)));
+    const opponent = (m,n,players) => h("span", {className:"cb-opponent"},
+      labels(m,n,players).map((label,i)=>{
+        // 観戦一覧では名前まで出し、狭い会場図だけ従来の同姓判定を使う。
+        const full = !admin && players[i]?.trim();
+        const rest = full && full.startsWith(label) ? full.slice(label.length) : "";
+        return h("span",{className:"cb-person"},label,rest ? h("span",{className:"cb-given"},rest) : null);
+      }));
     const grid = h("div", { className: "cb-grid" });
     const keys = h("div", { className: "cb-keys" });
     const mini = h("div", { className: "cb-minimap", role:"group", "aria-label":"台番号から対戦に移動" },
@@ -168,7 +173,8 @@
         const position={gridColumn:String(x),gridRow:String(y)};
         Object.assign(keys.children[i].style,position);
         // 2列の対戦表示も、回転した会場の左上から行ごとに並べる。
-        Object.assign(grid.children[i].style,position,{order:String((y-1)*count+x)});
+        Object.assign(grid.children[i].style,position);
+        grid.children[i].style.setProperty("--cb-order",(y-1)*count+x);
       });
       hint.textContent = "本部は" + ["手前","左側","奥","右側"][edge] + "　" + occupied.length + "台使用中 ／ 全" + s.tables.length + "台";
       if (step) reveal();
@@ -194,35 +200,43 @@
       keys.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
       keys.querySelector('[data-key="'+no+'"]')?.setAttribute("aria-current","true");
     }
+    const searchIndex = [];
     for (const t of s.tables) {
       const m = t.match;
       const cc = m && Math.max(Number(m.call_count_p1) || 0, Number(m.call_count_p2) || 0);
       const warning = admin && m?.pending ? (m.pending.conflict ? "報告不一致" : "承認待ち")
         : cc ? "再コール " + cc + "回" : "";
       const points = score(t);
-      const versus = m && names(m,1).join("・")+" 対 "+names(m,2).join("・");
+      const left = m && names(m,1), right = m && names(m,2);
+      const versus = m && left.join("・")+" 対 "+right.join("・");
       const title = ["コート" + t.table_no, m ? m.event : "空き", m?.round,
         versus, t.is_extra && "団体追加", warning,
         points && "速報 " + points, m ? (admin ? "コートの操作" : "試合詳細") : admin && "試合を置く"].filter(Boolean).join("　");
       const event = eventInfo(m?.event);
+      // 速報が変わるまで同じ対戦。検索のたびに全員の表記を正規化し直さない。
+      searchIndex.push(m ? normalize([...left,...right,m.player1_team,m.player2_team,
+        m.event,event.label,event.code].join("|")) : "");
       const cell = h(m || admin ? "button" : "div", {
         type: m || admin ? "button" : null, title, "aria-label": m || admin ? title : null, "data-court": t.table_no,
         className: "cb-cell " + (m ? "is-live " + event.tone : "is-empty") + (warning ? " has-alert" : ""),
         style: { gridRow: String(t.display_row), gridColumn: String(t.display_col) },
         onClick: m ? () => { focus(t, cell); open(t); } : admin ? () => assign(t) : null,
       });
+      if (event.team) cell.classList.add("cb-team");
       const number = h("b", { className: "cb-number" }, String(t.table_no).padStart(2, "0"));
       // 小さな台番号は移動専用。意図せず結果入力や呼び出しに入らないようにする。
       const key=h("button", {type:"button",className:"cb-key "+(m?event.tone:"is-empty")+(warning?" has-alert":""),
         "data-key":t.table_no,"data-od":"court-"+t.table_no,
-        "aria-label":t.table_no+"番台　"+(versus || "空き")+"に移動",
+        disabled: !m && !admin,
+        "aria-label":t.table_no+"番台　"+(m ? [m.event,versus].join("　")+"に移動" : admin ? "空きに移動" : "空き"),
         onClick:()=>{
           if(m) focus(t,cell);
           else highlight(t.table_no);
           cell.focus({preventScroll:true});
           cell.scrollIntoView({block:"center",inline:"nearest"});
         }
-      },number.textContent);
+      },number.textContent, m && !admin ? h("span",{className:"cb-code"},t.is_extra ? "追加" : event.code || "試合") : null);
+      if (event.team) key.classList.add("cb-team");
       keys.append(key);
       if (!m && !admin) cell.tabIndex=-1;
       const inside = h("span", { className: "cb-tile" },
@@ -233,7 +247,7 @@
             h("span", { className:"cb-mini" }, t.is_extra ? "追加" : event.code || "試合")
           ] : admin ? "呼出" : "空き")));
       if (m) {
-        inside.append(h("span", { className: "cb-pair" },opponent(m,1),opponent(m,2)));
+        inside.append(h("span", { className: "cb-pair" },opponent(m,1,left),opponent(m,2,right)));
         if (points) inside.append(h("span", { className: "cb-score", title: "セットカウント速報（暫定）" }, points));
         const time = elapsed(m, "");
         if (time) {
@@ -260,15 +274,14 @@
     if (!admin) map.append(hint);
     function addSearch() {
       const msg = h("small", { role:"status" });
-      const input = h("input", { "data-od":"watch", type:"search", "aria-label":"試合中の選手名・所属・台番号で検索",
-        placeholder:"選手名・所属・台番号を検索", value:view.q, onInput:() => { view.q = input.value; find(true); } });
+      const input = h("input", { "data-od":"watch", type:"search", "aria-label":"試合中の選手名・所属・種目・台番号で検索",
+        placeholder:"選手名・所属・種目・台番号", value:view.q, onInput:() => { view.q = input.value; find(true); } });
       const find = changed => {
         const q = normalize(view.q);
+        const no = /^\d+(?:番(?:台)?|台)?$/.test(q) ? parseInt(q,10) : null;
         const hits = [];
         s.tables.forEach((t,i) => {
-          const m = t.match;
-          const hit = q && (/^\d+(?:番?台)?$/.test(q) ? parseInt(q) === t.table_no :
-            m && normalize([...names(m,1),...names(m,2),m.player1_team,m.player2_team,m.event].join(" ")).includes(q));
+          const hit = q && (no !== null ? no === t.table_no : searchIndex[i].includes(q));
           grid.children[i].classList.toggle("cb-found",!!hit);
           keys.children[i].classList.toggle("cb-found",!!hit);
           if (hit) hits.push([t, grid.children[i]]);
@@ -277,7 +290,7 @@
         if (changed && hits[0]) {
           if(hits[0][0].match) focus(...hits[0]);
           else highlight(hits[0][0].table_no);
-          reveal();
+          if (expanded) reveal();
         }
         return hits[0]?.[1];
       };
@@ -291,7 +304,7 @@
       const search=h("div", { className:"cb-find" },input,msg);
       if(admin) map.querySelector(".cb-map-title").after(search);
       else map.prepend(search);
-      find(false);
+      if (view.q) find(false);
       zoom.addEventListener("click",reveal);
     }
     addSearch();
