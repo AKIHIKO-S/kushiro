@@ -107,3 +107,23 @@ test("管理・観戦・申込・監視の応答で実装名を伏せ、対戦�
     await res.arrayBuffer();
   }
 });
+
+test("本文の入力エラーと事前確認の応答も保存を禁止し、送信本文を返さない", async () => {
+  for (const [method, type, status] of [
+    ["POST", "application/json", 400],
+    ["POST", "application/json; charset=iso-8859-1", 415],
+    ["OPTIONS", "application/json", 403],
+  ]) {
+    const res = await fetch(origin + "/api/health", {
+      method, headers: { "Content-Type": type },
+      body: method === "POST" ? '{"synthetic_input":' : undefined,
+    });
+    assert.equal(res.status, status);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("x-dns-prefetch-control"), "off");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(res.headers.has("content-security-policy"));
+    assert.doesNotMatch(await res.text(), /synthetic_input|SyntaxError|stack/);
+  }
+});
