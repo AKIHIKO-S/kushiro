@@ -513,7 +513,8 @@
       d.items.length > 1 ? h("div", { class: "ed-tools" },
         h("div", { class: "ed-find" }, h("input", { class: "ed-search", type: "search", value: S.lq, placeholder: "大会名で探す", "aria-label": "大会を探す",
           oninput: (e) => { S.lq = e.target.value; renderTl(); } })),
-        h("div", { class: "ed-filters" }, showList.chips,
+        h("div", { class: "ed-filters" },
+          h("div", { class: "ed-options", role: "group", "aria-label": "大会の受付状況" }, showList.chips),
           h("label", { class: "ed-sel" }, h("span", {}, "並び順"),
             h("select", { "aria-label": "大会の並び順", onchange: (e) => { S.lsort = e.target.value; renderTl(); } },
               LSORTS.map(o => h("option", { value: o[0], selected: S.lsort === o[0] ? "" : null }, o[1])))))) : null,
@@ -936,7 +937,12 @@
     if (!recoveryCount && S.only === "mail_recovery") S.only = "all";
     const routeN = (k) => d.rows.filter(r => r.route === k).length;
     const chip = (v, label, n, extra) => h("button", { class: "ed-chip" + (extra || ""), type: "button", "aria-pressed": String(S.only === v),
-      onclick: () => { S.only = v; renderDesk(); } }, label, h("b", { class: "ed-num" }, n));
+      onclick: () => {
+        S.only = v;
+        renderDesk();
+        // 絞り込みで受付欄を描き直しても、次のキー操作を選択位置から続けられるようにする。
+        S.main.querySelector(".ed-options [aria-pressed=true]")?.focus({ preventScroll: true });
+      } }, label, h("b", { class: "ed-num" }, n));
     const chips = [chip("all", "すべて", d.rows.length), chip("warn", "要確認", d.rows.filter(r => r.issues.length).length, " ed-chip--warn")];
     if (routeN("excel")) chips.push(chip("excel", "Excel取込", routeN("excel")));
     if (routeN("manual")) chips.push(chip("manual", "本部で入力", routeN("manual")));
@@ -962,10 +968,10 @@
           doc.querySelector("[data-name-differences]")?.focus({ preventScroll: true });
         } }, "氏名の相違 " + differenceCount + "件"),
         h("button", { class: "ed-chip", type: "button", onclick: (e) => { const r = d.rows.find(r => (r.mail || []).some(m => m.state === "failed")); if (r) openSub(r.submission_id, e.currentTarget); } }, "メール送信失敗 " + d.rows.filter(r => (r.mail || []).some(m => m.state === "failed")).length + "件"),
-        recoveryCount ? h("button", { class: "ed-chip", type: "button", "aria-pressed": String(S.only === "mail_recovery"), onclick: () => {
+        recoveryCount ? h("button", { class: "ed-chip", type: "button", "data-mail-recovery": "", "aria-pressed": String(S.only === "mail_recovery"), onclick: () => {
           S.only = S.only === "mail_recovery" ? "all" : "mail_recovery";
           renderDesk();
-          doc.querySelector(".ed-alerts button[aria-pressed]")?.focus({ preventScroll: true });
+          doc.querySelector(".ed-alerts button[data-mail-recovery]")?.focus({ preventScroll: true });
         } }, "メール送信状況の照合 " + recoveryCount + "件") : null,
         h("span", { class: "ed-chip" }, "申込番号なし " + (d.unlinked || 0) + "件")),
       (d.tournament.kushiro || /(?:くしろ|釧路)リーグ/.test(d.tournament.name)) &&
@@ -974,7 +980,8 @@
       phase(2, "受付中", "届いた申込を見て、要確認を直す", st === "open", [
         h("div", { class: "ed-tools" },
           h("div", { class: "ed-find" }, search, h("button", { class: "ed-btn", type: "button", onclick: addSheet }, "申込を追加")),
-          h("div", { class: "ed-filters" }, chips,
+          h("div", { class: "ed-filters" },
+            h("div", { class: "ed-options", role: "group", "aria-label": "申込の絞り込み" }, chips),
             h("label", { class: "ed-sel" }, h("span", {}, "種目"),
               h("select", { "aria-label": "種目で絞る", onchange: (e) => { S.ev = e.target.value; renderDesk(); } },
                 h("option", { value: "" }, "すべての種目"),

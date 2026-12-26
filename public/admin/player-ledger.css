@@ -73,7 +73,7 @@
 .pl .track i{display:block;height:100%;background:#78d9b0}
 /* 表示の切替は隣り合わせにし、編集・印刷は独立させる。支部色は選手ヘッダーに残す。 */
 .pl, #teamLedger, #tab-players .player-mode{
-  --ledger-active:var(--kt-action,#075e65);--ledger-idle:#edf2f4;--ledger-text:#304957;--ledger-border:#adbec7;
+  --ledger-active:var(--kt-action,#075e65);--ledger-idle:var(--kt-idle,#edf2f4);--ledger-text:var(--kt-label,#304957);--ledger-border:var(--kt-border,#adbec7);
 }
 .pl .actions{border-bottom:1px solid #c4ccd6;padding:10px 0;gap:0;background:white}
 .pl .actions button, .pl .pl-more, .pl .pl-golist, .pl .primary, .pl .form-actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:700;white-space:nowrap}

@@ -34,7 +34,7 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.setContent('<html lang="ja"><meta name="viewport" content="width=device-width, initial-scale=1"><body></body></html>');
-  for (const css of ["shared/site-tokens.css", "admin/entry-desk.css"]) {
+  for (const css of ["shared/site-tokens.css", "admin/entry-desk.css", "shared/platform.css"]) {
     await page.addStyleTag({ path: path.join(publicDir, css) });
   }
   await page.addScriptTag({ path: path.join(publicDir, "shared/common.js") });
@@ -180,7 +180,13 @@ test("受付台帳は表示幅の一覧だけを生成し、幅切替でも操�
   assert.equal(await row.evaluate(el => el === document.activeElement), true);
   assert.equal(await row.getAttribute("aria-selected"), "false");
 
-  await page.getByRole("button", { name: "要確認1", exact: true }).click();
+  const filter = page.getByRole("button", { name: "要確認1", exact: true });
+  const selectedColor = await page.locator(".ed-options [aria-pressed=true]").evaluate(el => getComputedStyle(el).backgroundColor);
+  await filter.press("Enter");
+  assert.equal(await filter.getAttribute("aria-pressed"), "true");
+  assert.equal(await filter.evaluate(el => el === document.activeElement), true);
+  assert.equal(await filter.evaluate(el => getComputedStyle(el).backgroundColor), selectedColor);
+  assert.ok(await filter.evaluate(el => el.offsetHeight >= 44));
   assert.equal(await desktop.locator("tbody tr").count(), 1);
   assert.match(await desktop.locator("tbody").innerText(), /架空第二クラブ.*承認待ち/s);
   assert.equal(await desktop.locator(".is-cancelled-row").count(), 0, "承認待ちでも取消済みではない");

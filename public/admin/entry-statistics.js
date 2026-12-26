@@ -186,6 +186,8 @@
       }
     }
     async function load() {
+      // 年度を読み直す間に別の操作へ移った場合はフォーカスを奪わない。
+      const focusKey = box.contains(doc.activeElement) ? doc.activeElement.dataset.key : null;
       const requestId = ++S.requestId;
       const extended = annual() && (["analysis","report"].includes(S.tab) || S.extended);
       // 切替中に直前の大会の明細を、次の大会のURLへ送らせない。
@@ -206,6 +208,7 @@
         S.preview = null;
         render();
         if (S.pendingEdit) openPendingEdit();
+        else if (focusKey && doc.activeElement === doc.body) restoreFocus(focusKey);
       } catch (e) {
         if (!alive() || requestId !== S.requestId) return;
         box.replaceChildren(h("h1", {}, "申込・参加費の統計"), h("p",{class:"es-warning",role:"alert"},e.message || "通信できませんでした。"),
@@ -255,7 +258,7 @@
       const segments = h("div", { class:"es-seg", role:"group", "aria-label":"統計の範囲" },
         [["tournament","大会別"],["annual","年度全体"]].map(([mode,title])=>button(title,()=>{
           if (S.mode !== mode) switchScope(mode, mode==="annual" ? null : S.tid);
-        },{"aria-pressed":S.mode===mode})));
+        },{"data-key":"scope-"+mode,"aria-pressed":S.mode===mode})));
       const tabs = [["overview","統計台帳","Table2"], ["analysis","推移分析","ChartNoAxesCombined"]];
       if (!annual()) tabs.push(["cumulative","受付推移"]);
       const nav = h("nav", {class:"es-nav","aria-label":"統計の表示"}, tabs.map(([key,title,symbol])=>
@@ -908,7 +911,10 @@
         }
       }
       box.replaceChildren(...nodes.filter(Boolean));
-      if (focusKey) Array.from(box.querySelectorAll("[data-key]")).find(el=>el.dataset.key===focusKey)?.focus({preventScroll:true});
+      if (focusKey) restoreFocus(focusKey);
+    }
+    function restoreFocus(focusKey) {
+      Array.from(box.querySelectorAll("[data-key]")).find(el=>el.dataset.key===focusKey)?.focus({preventScroll:true});
     }
     function openPendingEdit() {
       const pending = S.pendingEdit;
