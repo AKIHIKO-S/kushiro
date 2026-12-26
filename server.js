@@ -5349,6 +5349,11 @@ app.delete("/api/tournaments/:id/brackets", requireLedgerOwner, requireCriticalO
 // 公開ビュー用にペイロードを軽量化 (#233 負荷対策)。
 // callable は試合行(全列)が重いので閲覧に必要な項目だけに絞る(件数は維持)。
 // recent は12件に、referee_queue(閲覧未使用)は省略。
+// 表示名が似ている一般大会にテスト通知を出さない。試演用DBで作成した大会IDを使う。
+function watchDemo(id) {
+  return !!id && currentAppMode()==="spectator" &&
+    (db.kvGet("operation_demo_tid")===id || db.kvGet("spectator_trial_tournament")===id);
+}
 function slimPublicState(st) {
   const slimCall = (st.callable || []).map(m => ({
     id: m.id, event: m.event, round: m.round, round_order: m.round_order,
@@ -5370,6 +5375,7 @@ function slimPublicState(st) {
     // next_match_id/referee_id/rating_delta/sets_json 等を全観客へ毎回配布)。liveMatch で内部列のみ落とす。
     // 1得点変化×200観客の差が大きい。再コール系(call_count*/recall_count/called_at)・elapsed_min は
     // /viewer/live がバッジ/呼出時刻として表示するため liveMatch が保持(/matches とは別射影=盤面と整合)。
+    watch_demo: watchDemo(st.tournament.id),
     tournament: sanitizeTournamentPublic(st.tournament),
     tables: st.tables.map(t => ({ ...t, match: t.match ? liveMatch(t.match) : null })),
     revision: st.revision,
@@ -5840,9 +5846,7 @@ app.post("/api/matches/:id/call", requireAdmin, replayMatchWrite, (req, res) => 
     if (m && PUSH_ENABLED) {
       // 競技者への案内と観客の応援通知は購読先も本文も分ける。
       if (currentAppMode() !== "entry" && isPublicTournament(db.getTournamentMeta(m.tournament_id))) {
-        const send = IS_PROD && currentAppMode()==="spectator"
-          ? require("./lib/trial-push").send : webpush.sendNotification;
-        require("./lib/spectator-push").notify(db,m,send).catch(()=>console.warn("[観戦通知] 呼出の処理に失敗しました"));
+        require("./lib/spectator-push").notify(db,m,spectatorSender()).catch(()=>console.warn("[観戦通知] 呼出の処理に失敗しました"));
       }
       const tableNo = m.table_no || (parseInt(req.body?.table_no) || 0);
       const mk = (meId, oppName) => ({
@@ -5879,23 +5883,52 @@ app.post("/api/matches/:id/uncall", requireAdmin, replayMatchWrite, (req, res) =
 app.get("/api/push/vapid-public-key", (req, res) => {
   res.json({ enabled: PUSH_ENABLED, key: VAPID_PUBLIC });
 });
-// 公開大会だけに限定し、端末の購読情報を持たない第三者からの上書きを防ぐ。
-app.post("/api/public/tournaments/:id/watch", rateLimit({windowMs:60000,max:30}), requirePublicTournament, (req,res)=>{
+function spectatorSender() {
+  return IS_PROD && currentAppMode()==="spectator" ? require("./lib/trial-push").send : webpush.sendNotification;
+}
+// 公開大会だけに限定し、通知先と端末の鍵を同じ条件で検査する。
+function watchDevice(req,res,next) {
   res.set("Cache-Control","no-store");
   if (!req.is("application/json") || req.get("Origin")!==appOriginOf(req))
     return res.status(403).json({error:"観戦画面から設定してください。"});
-  const {subscription,players} = req.body || {};
-  const {endpoint,keys} = subscription || {};
-  if (!Array.isArray(players) || players.length>20 || players.some(p=>typeof p!=="string" || !p || p.length>100) ||
-      typeof endpoint!=="string" || endpoint.length>2048 || !isAllowedPushEndpoint(endpoint) ||
+  const {endpoint,keys}=req.body?.subscription || {};
+  if (typeof endpoint!=="string" || endpoint.length>2048 || !isAllowedPushEndpoint(endpoint) ||
       !require("./lib/trial-push").allowed(endpoint) ||
       typeof keys?.auth!=="string" || !/^[A-Za-z0-9_-]{22}$/.test(keys.auth) ||
       typeof keys?.p256dh!=="string" || !/^[A-Za-z0-9_-]{87}$/.test(keys.p256dh))
+    return res.status(400).json({error:"端末の通知設定を確認してください。"});
+  res.locals.watchSub={endpoint,keys:{p256dh:keys.p256dh,auth:keys.auth}};
+  next();
+}
+app.post("/api/public/tournaments/:id/watch",rateLimit({windowMs:60000,max:30}),requirePublicTournament,watchDevice,(req,res)=>{
+  const {players}=req.body;
+  if (!Array.isArray(players) || players.length>20 || players.some(p=>typeof p!=="string" || !p || p.length>100))
     return res.status(400).json({error:"通知先と選手を確認してください。"});
   if (players.length && !PUSH_ENABLED) return res.status(503).json({error:"通知が利用できません。"});
-  const result = db.spectatorPush.update(req.params.id,{endpoint,keys:{p256dh:keys.p256dh,auth:keys.auth}},[...new Set(players)]);
+  const result = db.spectatorPush.update(req.params.id,res.locals.watchSub,[...new Set(players)]);
   res.status(result.error ? 400 : 200).json(result);
 });
+app.post("/api/public/tournaments/:id/watch/test",
+  rateLimit({windowMs:60000,max:30}),requirePublicTournament,watchDevice,
+  rateLimit({windowMs:60000,max:3,message:"テスト通知は1分間に3回までです。少し待ってからお試しください。",
+    keyFor:req=>crypto.createHash("sha256").update(req.body.subscription.endpoint).digest("hex")}),
+  async(req,res)=>{
+    if (!watchDemo(req.params.id)) return res.status(404).json({error:"デモ大会だけで利用できます。"});
+    if (!PUSH_ENABLED) return res.status(503).json({error:"通知が利用できません。"});
+    const {match_id,table_no,player_id}=req.body;
+    const m=typeof match_id==="string" && db.getMatch(match_id);
+    if (!m || m.tournament_id!==req.params.id || m.status!=="on_table" || !m.table_no || m.table_no!==table_no)
+      return res.status(409).json({error:"台の状況が変わりました。更新後に再度お試しください。"});
+    try {
+      const opponent=await require("./lib/spectator-push").sendTest(db,m,res.locals.watchSub,
+        typeof player_id==="string"?player_id:null,spectatorSender());
+      res.json({ok:true,table_no:m.table_no,opponent});
+    } catch(e) {
+      if ([404,410].includes(e.statusCode))
+        return res.status(410).json({error:"通知先が失効しました。端末で通知を許可し直してください。"});
+      res.status(502).json({error:"配信サービスに送信できませんでした。時間をおいてお試しください。"});
+    }
+  });
 app.post("/api/push/subscribe", rateLimit({ windowMs: 60000, max: 30 }), (req, res) => {
   if (!sessionHas(req, "player")) return res.status(401).json({ error: "選手本人のログインが必要です" });
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {

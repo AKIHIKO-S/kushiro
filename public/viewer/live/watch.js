@@ -22,6 +22,10 @@ const LVWatch = (()=>{
     panel?.close();
     tournament=id;
     state=null;
+    testBox.hidden=true;
+    result.textContent="";
+    send.disabled=false;
+    sending=null;
     delete status.dataset.stamp;
     status.replaceChildren();
     byId("watchNav").hidden=!id;
@@ -32,6 +36,7 @@ const LVWatch = (()=>{
   }
   function sync(s) {
     state=s;
+    syncTest(s);
     byId("watchPlayers").textContent=selected.size ? "応援 "+selected.size+"人・通知"+(enabled()?"中":"オフ") : "応援・通知";
     const active=selected.size?s.on_table.filter(m=>ids(m).some(pid=>selected.has(pid))):[];
     const stamp=JSON.stringify(active.map(m=>[m.id,m.table_no,m.player1_name,m.player2_name]));
@@ -49,7 +54,7 @@ const LVWatch = (()=>{
           try { m=(await matches(id)).find(x=>x.id===target && ["on_table","completed"].includes(x.status)); } catch {}
         }
         if (id!==tournament) return;
-        if (m) LV.showMatchDetail(m);
+        if (m) LV.showMatchDetail(m,s.watch_demo && initial.get("test")==="1");
         else status.append("通知の試合は現在表示できません。最新の台配置をご確認ください。");
       });
     }
@@ -57,7 +62,7 @@ const LVWatch = (()=>{
   // 登録直後には別スコープのサービスワーカーが有効な場合がある。観戦専用の有効化を待つ。
   async function subscription(turnOn) {
     if (!supported()) throw Error("この端末では通知を利用できません。");
-    if (turnOn && (await Notification.requestPermission())!=="granted")
+    if (turnOn && Notification.permission!=="granted" && (await Notification.requestPermission())!=="granted")
       throw Error("端末で通知を許可するか、画面だけで応援してください。");
     const reg=await navigator.serviceWorker.register("/viewer/live/sw.js",{scope:"/viewer/live/"});
     if (!reg.active) {
@@ -78,6 +83,53 @@ const LVWatch = (()=>{
     const bytes=atob(config.key.replace(/-/g,"+").replace(/_/g,"/"));
     return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(bytes,c=>c.charCodeAt(0))});
   }
+  // 応援登録前でも実機で試せるよう、公開中のデモの進行台だけを対象にする。
+  const testBox=byId("watchTest"), send=byId("watchTestSend"), result=byId("watchTestResult");
+  let sending=null;
+  function testMatch(s) {
+    const active=s.on_table.filter(m=>m.table_no && m.player1_name && m.player2_name);
+    return active.find(m=>ids(m).some(id=>selected.has(id))) ||
+      active.find(m=>m.event.includes("混合")) || active[0];
+  }
+  function syncTest(s) {
+    testBox.hidden=!s.watch_demo;
+    if (!s.watch_demo || sending) return;
+    const m=testMatch(s);
+    send.disabled=!m;
+    byId("watchTestMatch").textContent=m?m.table_no+"番台　"+m.event:"テストできる試合がありません";
+  }
+  send.onclick=async()=>{
+    if (sending || !state?.watch_demo) return;
+    const m=testMatch(state);
+    if (!m) return;
+    const token=sending=Symbol();
+    const id=tournament;
+    const player_id=ids(m).find(pid=>selected.has(pid));
+    send.disabled=true;
+    result.textContent="通知を準備しています…";
+    try {
+      if (!supported()) throw Error("このブラウザでは通知を利用できません。iPhoneはSafariの共有からホーム画面に追加して開き、AndroidはChromeでお試しください。");
+      if (Notification.permission==="denied") throw Error("端末の設定でこのサイトの通知を許可してからお試しください。");
+      const sub=await subscription(true);
+      if (sending!==token) return;
+      result.textContent="テスト通知を送信中…";
+      const res=await fetch(apiPath(id)+"/watch/test",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({match_id:m.id,table_no:m.table_no,player_id,subscription:sub.toJSON()}),
+        signal:AbortSignal.timeout(15000)});
+      const r=await res.json();
+      if (sending!==token) return;
+      if (!res.ok || !r.ok) throw Error(r.error || "テスト通知を送信できませんでした。");
+      result.textContent="配信サービスが受け付けました。「"+r.table_no+"番台　"+r.opponent+"」の通知をタップして、この試合が開くか確認してください。";
+    } catch(e) {
+      if (sending!==token) return;
+      result.textContent=e.name==="Error"?e.message:"送信を確認できませんでした。通信状態と端末の通知設定を確認してください。";
+    } finally {
+      if (sending===token) {
+        sending=null;
+        syncTest(state);
+      }
+    }
+  };
   function roster(rows) {
     const players=new Map();
     for (const m of rows) for (const k of ["player1","player2"]) {

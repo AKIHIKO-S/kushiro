@@ -469,6 +469,13 @@
     <button type="button" class="lv-btn" id="watchPlayers">応援・通知</button>
     <button type="button" class="lv-btn" id="watchDraw">トーナメント表</button>
   </nav>
+  <div id="watchTest" hidden>
+    <div class="watch-test-controls">
+      <div><strong id="watchTestMatch"></strong><div id="watchTestHint">ロック画面にも台番号と対戦相手の姓が表示されます。この端末にだけ届きます。</div></div>
+      <button type="button" class="lv-btn" id="watchTestSend" aria-describedby="watchTestMatch watchTestHint">テスト通知を送る</button>
+    </div>
+    <div id="watchTestResult" role="status" aria-live="polite"></div>
+  </div>
   <div id="watchStatus" role="status"></div>
   <div id="lvMain">
     <div class="lv-empty">
@@ -1044,11 +1051,12 @@ const LV = {
     LV.showMatchDetail(table.match);
   },
 
-  showMatchDetail(m) {
+  showMatchDetail(m, fromTest=false) {
     const overlay = document.getElementById("lvOverlay");
     const dialog = overlay.querySelector("dialog") || h("dialog", { className: "lv-overlay",
       "aria-labelledby": "lvDetailTitle", "data-match": String(m.id),
       onClick: e => { if (e.target === dialog) dialog.close(); } });
+    if (fromTest) dialog.dataset.fromTest="true";
     dialog.dataset.finished=String(m.status==="completed");
     const scroll = dialog.firstChild?.scrollTop || 0;
     const setsList = (m.sets || []).map((s, i) =>
@@ -1083,6 +1091,7 @@ const LV = {
         h("button", { className: "lv-overlay-close", "aria-label": "閉じる",
           onClick: closeFn }, "×"),
       ),
+      dialog.dataset.fromTest ? h("div",{className:"lv-detail-row watch-tested"},"テスト通知から開いた試合です。") : null,
       h("div", { className: "lv-detail-row" },
         h("div", { className: "lv-detail-label" }, "選手1"),
         playerValWithBadge(1, p1Num, m.player1_team, cc1),

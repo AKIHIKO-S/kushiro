@@ -38,6 +38,7 @@ test("公開大会の呼出から通知を開く。ペアの相方・両側・�
   t.mock.method(require("../lib/push-client"),"sendNotification",async(sub,body)=>sent.push({sub,...JSON.parse(body)}));
   const rows=await (await fetch(base+"/api/public/tournaments/"+tid+"/matches")).json();
   const sub=device(), both=device();
+
   assert.ok((await watch(sub,[crypto.randomUUID()])).error);
   for (const event of ["男子シングルス","女子シングルス","男子ダブルス","女子ダブルス","混合ダブルス"]) {
     const m=rows.find(x=>x.status==="on_table" && x.event===event);
@@ -83,6 +84,7 @@ test("公開大会の呼出から通知を開く。ペアの相方・両側・�
     assert.equal(sent.length,0);
   } finally {
     db.updateTournament(tid,{public_view_enabled:true});
+    assert.equal((await watch(sub,[])).ok,true);
   }
 });
 
@@ -133,4 +135,64 @@ test("観戦通知のタップで対象試合に移動し、外部サイトへ�
   opened=null;
   handlers.notificationclick({notification:{data:{url:"https://elsewhere.test"+url},close(){}},waitUntil});
   assert.equal(opened,null);
+});
+
+test("テスト通知は公開デモの進行台からこの端末にだけ送り、試合や他の購読を変更しない",async t=>{
+  const server=app.listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  const live=async id=>(await fetch(base+"/api/public/tournaments/"+id+"/live")).json();
+  const state=await live(tid);
+  assert.equal(state.watch_demo,true);
+  const m=state.on_table.find(x=>x.event.includes("混合"));
+  const before=db.getMatch(m.id);
+  const sub=device(),other=device(),sent=[];
+  db.spectatorPush.update(tid,other,[m.player1_id]);
+  t.after(()=>db.spectatorPush.remove(tid,other));
+  t.mock.method(require("../lib/push-client"),"sendNotification",async(target,body,opts)=>{
+    sent.push({target,data:JSON.parse(body),opts});
+  });
+  async function send(overrides={},id=tid,origin=base) {
+    return fetch(base+"/api/public/tournaments/"+id+"/watch/test",{
+      method:"POST",headers:{"Content-Type":"application/json",Origin:origin},
+      body:JSON.stringify({match_id:m.id,table_no:m.table_no,subscription:sub,...overrides}),
+    });
+  }
+  const otherTournament=db.createTournament({name:"大会運営デモ（別の公開大会）",public_view_enabled:true});
+  assert.equal((await live(otherTournament.id)).watch_demo,false);
+  assert.equal((await send({subscription:device()},otherTournament.id)).status,404);
+  assert.equal((await send({},tid,"https://example.test")).status,403);
+  assert.equal((await send({subscription:{...sub,endpoint:"https://example.test/test"}})).status,400);
+  assert.equal((await send({table_no:999,subscription:device()})).status,409);
+  assert.equal((await send({match_id:crypto.randomUUID(),subscription:device()})).status,409);
+  assert.equal(sent.length,0);
+  const r=await send({title:"任意のタイトル",url:"https://example.test/",body:"任意の本文"});
+  assert.equal(r.status,200);
+  const names=n=>m["player"+n+"_name"].split(" / ").map(name=>name.split(" ")[0]).join("・");
+  assert.deepEqual(await r.json(),{ok:true,table_no:m.table_no,opponent:"対戦相手　"+names(2)});
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].target,sub);
+  assert.deepEqual(sent[0].data,{
+    title:"【テスト】"+m.table_no+"番台",body:"対戦相手　"+names(2),
+    url:"/viewer/live/?t="+tid+"&match="+m.id+"&test=1",tag:"ktta-test-"+m.id,
+  });
+  assert.equal((await send({player_id:m.player2_partner_id})).status,200);
+  assert.equal(sent[1].data.body,"対戦相手　"+names(1));
+  assert.equal((await send()).status,200);
+  assert.equal((await send()).status,429);
+  assert.equal(sent.length,3);
+  assert.deepEqual(db.getMatch(m.id),before);
+  assert.deepEqual(db.spectatorPush.targets(tid,[m.player1_id,m.player2_id,m.player1_partner_id,m.player2_partner_id]),
+    [{sub:other,players:[m.player1_id]}]);
+  db.updateTournament(tid,{public_view_enabled:false});
+  try {
+    assert.equal((await send({subscription:device()})).status,404);
+    assert.equal(sent.length,3);
+  } finally {db.updateTournament(tid,{public_view_enabled:true});}
+  const service=require("../lib/push-client");
+  service.sendNotification.mock.mockImplementation(async()=>{throw Object.assign(Error(),{statusCode:410});});
+  assert.equal((await send({subscription:device()})).status,410);
+  service.sendNotification.mock.mockImplementation(async()=>{throw Error();});
+  assert.equal((await send({subscription:device()})).status,502);
 });
