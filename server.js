@@ -5908,6 +5908,14 @@ app.post("/api/public/tournaments/:id/watch",rateLimit({windowMs:60000,max:30}),
   const result = db.spectatorPush.update(req.params.id,res.locals.watchSub,[...new Set(players)]);
   res.status(result.error ? 400 : 200).json(result);
 });
+// 照会は登録・解除・有効期間の延長を行わず、購読情報をURLやレスポンスに含めない。
+app.post("/api/public/tournaments/:id/watch/status",
+  rateLimit({windowMs:60000,max:120}),requirePublicTournament,watchDevice,(req,res)=>{
+    const players=req.body.players;
+    if (!Array.isArray(players) || players.length>20 || players.some(p=>typeof p!=="string" || p.length>100))
+      return res.status(400).json({error:"応援する選手を確認してください。"});
+    res.json({enabled:PUSH_ENABLED,...db.spectatorPush.status(req.params.id,res.locals.watchSub,players)});
+  });
 app.post("/api/public/tournaments/:id/watch/test",
   rateLimit({windowMs:60000,max:30}),requirePublicTournament,watchDevice,
   rateLimit({windowMs:60000,max:3,message:"テスト通知は1分間に3回までです。少し待ってからお試しください。",
@@ -5915,13 +5923,15 @@ app.post("/api/public/tournaments/:id/watch/test",
   async(req,res)=>{
     if (!watchDemo(req.params.id)) return res.status(404).json({error:"デモ大会だけで利用できます。"});
     if (!PUSH_ENABLED) return res.status(503).json({error:"通知が利用できません。"});
-    const {match_id,table_no,player_id}=req.body;
+    const {match_id,table_no,player_id,test_id}=req.body;
+    if (test_id!==undefined && (typeof test_id!=="string" || !/^[a-f0-9]{32}$/.test(test_id)))
+      return res.status(400).json({error:"テスト通知をやり直してください。"});
     const m=typeof match_id==="string" && db.getMatch(match_id);
     if (!m || m.tournament_id!==req.params.id || m.status!=="on_table" || !m.table_no || m.table_no!==table_no)
       return res.status(409).json({error:"台の状況が変わりました。更新後に再度お試しください。"});
     try {
       const opponent=await require("./lib/spectator-push").sendTest(db,m,res.locals.watchSub,
-        typeof player_id==="string"?player_id:null,spectatorSender());
+        typeof player_id==="string"?player_id:null,spectatorSender(),test_id);
       res.json({ok:true,table_no:m.table_no,opponent});
     } catch(e) {
       if ([404,410].includes(e.statusCode))

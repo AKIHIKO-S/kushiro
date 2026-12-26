@@ -476,6 +476,21 @@
     </div>
     <div id="watchTestResult" role="status" aria-live="polite"></div>
   </div>
+  <details id="watchCheck" hidden>
+    <summary>通知の状態を確認<span id="watchBrief"></span></summary>
+    <dl>
+      <dt>通知の許可</dt><dd id="watchPermission"></dd>
+      <dt>この端末</dt><dd id="watchDevice"></dd>
+      <dt>大会の応援通知</dt><dd id="watchRegistration"></dd>
+      <dt>テスト送信</dt><dd id="watchDelivery"></dd>
+      <dt>端末での受信</dt><dd id="watchReceived"></dd>
+    </dl>
+    <div id="watchAdvice" role="status"></div>
+    <div class="watch-check-tools">
+      <button class="lv-btn" type="button" id="watchRefresh">再確認</button>
+      <button class="lv-btn" type="button" id="watchSettings">応援・通知を開く</button>
+    </div>
+  </details>
   <div id="watchStatus" role="status"></div>
   <div id="lvMain">
     <div class="lv-empty">
@@ -499,6 +514,7 @@
 <script src="/shared/common.js?v=20261218-v2"></script>
 <script src="/shared/event-gender.js"></script>
 <script src="/shared/court-board.js?v=20261226-events"></script>
+<script src="/viewer/live/watch-check.js"></script>
 <script src="/viewer/live/watch.js"></script>
 <script>
 const { h, api, clear, fmtDate } = TT;

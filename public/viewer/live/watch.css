@@ -60,3 +60,18 @@ body:has(.watch-panel[open]) {overflow:hidden}
   .watch-test-controls {flex-wrap:wrap;gap:5px}
   #watchTestSend {width:100%}
 }
+
+/* 確認項目は開いたときだけ表示し、小画面でも台配置を手前に残す。 */
+#watchCheck {color:var(--lv-header);border-bottom:1px solid var(--lv-line);margin-bottom:6px;line-height:1.55;font-size:14px}
+#watchCheck summary {cursor:pointer;padding:11px 0;font-weight:700;min-height:44px;box-sizing:border-box}
+#watchBrief {float:right;color:var(--lv-sub);font-size:13px;margin-top:1px}
+#watchCheck dl {display:grid;grid-template-columns:8em minmax(0,1fr);margin:0}
+#watchCheck dt,#watchCheck dd {margin:0;padding:8px 0;border-top:1px solid var(--lv-line);overflow-wrap:anywhere}
+#watchCheck dt {font-weight:600;color:var(--lv-sub)}
+#watchCheck dd {font-weight:700;font-variant-numeric:tabular-nums}
+#watchCheck dd[data-warning] {color:#9b3722}
+#watchAdvice {background:#eaf0f6;padding:10px 12px;overflow-wrap:anywhere}
+#watchAdvice p {margin:0}
+#watchAdvice p+p {margin-top:6px}
+.watch-check-tools {display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.watch-check-tools button {min-height:44px}

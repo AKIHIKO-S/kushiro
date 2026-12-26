@@ -177,7 +177,10 @@ test("テスト通知は公開デモの進行台からこの端末にだけ送�
     title:"【テスト】"+m.table_no+"番台",body:"対戦相手　"+names(2),
     url:"/viewer/live/?t="+tid+"&match="+m.id+"&test=1",tag:"ktta-test-"+m.id,
   });
-  assert.equal((await send({player_id:m.player2_partner_id})).status,200);
+  const requestId=crypto.randomBytes(16).toString("hex");
+  assert.equal((await send({test_id:requestId,player_id:m.player2_partner_id})).status,200);
+  assert.equal(sent[1].data.testId,requestId);
+  assert.equal((await send({test_id:"invalid",subscription:device()})).status,400);
   assert.equal(sent[1].data.body,"対戦相手　"+names(1));
   assert.equal((await send()).status,200);
   assert.equal((await send()).status,429);
@@ -195,4 +198,72 @@ test("テスト通知は公開デモの進行台からこの端末にだけ送�
   assert.equal((await send({subscription:device()})).status,410);
   service.sendNotification.mock.mockImplementation(async()=>{throw Error();});
   assert.equal((await send({subscription:device()})).status,502);
+});
+
+test("応援通知の照会は同じ端末・大会だけに登録件数と期限を返し、登録を更新しない",async t=>{
+  const server=app.listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  const sub=device();
+  const m=db.getMatchesByTournament(tid).find(x=>x.status==="on_table" && x.player1_partner_id);
+  const players=[m.player1_id,m.player1_partner_id];
+  const call=(path,subscription=sub,list=players,id=tid,origin=base)=>fetch(
+    base+"/api/public/tournaments/"+id+"/watch"+path,{
+      method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+      body:JSON.stringify({subscription,players:list}),
+    });
+  const absent={enabled:true,registered:false};
+  assert.deepEqual(await (await call("/status")).json(),absent);
+  const {expires}=await (await call("")).json();
+  assert.ok(expires>Date.now());
+  const ok={enabled:true,registered:true,count:2,expires,same:true};
+  const response=await call("/status",sub,players.slice().reverse());
+  assert.equal(response.headers.get("cache-control"),"no-store");
+  assert.deepEqual(await response.json(),ok);
+  assert.deepEqual(await (await call("/status",sub,[m.player2_id,m.player1_id])).json(),{...ok,same:false});
+  assert.deepEqual(await (await call("/status",{...device(),endpoint:sub.endpoint})).json(),absent);
+  const other=db.createTournament({name:"架空通知確認大会",public_view_enabled:true});
+  assert.deepEqual(await (await call("/status",sub,players,other.id)).json(),absent);
+  db.updateTournament(other.id,{public_view_enabled:false});
+  assert.equal((await call("/status",sub,players,other.id)).status,404);
+  assert.equal((await call("/status",sub,players,tid,"https://example.test")).status,403);
+  assert.equal((await call("/status",sub,Array(21).fill(m.player1_id))).status,400);
+  assert.deepEqual(await (await call("/status")).json(),ok);
+  t.mock.method(Date,"now",()=>expires+1);
+  assert.deepEqual(await (await call("/status")).json(),absent);
+  Date.now.mock.restore();
+  await call("",sub,[]);
+});
+
+test("テスト通知の受付と受信を区別し、端末には識別子・時刻・表示処理の結果だけを残す",async()=>{
+  const handlers={},records=[],messages=[];
+  const self={
+    addEventListener:(type,handler)=>{handlers[type]=handler;},
+    registration:{showNotification:async()=>{}},
+    clients:{matchAll:async()=>[{url:"https://example.test/viewer/live/",postMessage:m=>messages.push(m)}]},
+  };
+  const caches={open:async()=>({keys:async()=>[],put:async(_,r)=>records.push(await r.json())})};
+  require("node:vm").runInNewContext(require("node:fs").readFileSync(require.resolve("../public/viewer/live/sw.js"),"utf8"),
+    {self,URL,Response,caches,importScripts(){}});
+  const push=testId=>{
+    let pending;
+    handlers.push({data:{json:()=>({testId,title:"試演",body:"対戦相手",url:"/viewer/live/",tag:"test"})},waitUntil:p=>{pending=p;}});
+    return pending;
+  };
+  await push(undefined);
+  await push("invalid");
+  assert.equal(records.length,0);
+  for (const shown of [true,false]) {
+    const testId=crypto.randomBytes(16).toString("hex");
+    if (shown) await push(testId);
+    else {
+      self.registration.showNotification=async()=>{throw Error("表示失敗");};
+      await assert.rejects(push(testId),/表示失敗/);
+    }
+    const r=records.at(-1);
+    assert.ok(r.at>0);
+    assert.deepEqual(r,{testId,shown,at:r.at});
+    assert.equal(messages.at(-1).watchReceipt.testId,testId);
+  }
 });

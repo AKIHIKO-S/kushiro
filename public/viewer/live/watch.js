@@ -12,6 +12,15 @@ const LVWatch = (()=>{
   const status=byId("watchStatus");
   const supported=()=>window.isSecureContext && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator;
   const enabled=()=>expires>Date.now() && supported() && Notification.permission==="granted";
+  const check=watchCheck({
+    supported,
+    read:()=>({demo:!!state?.watch_demo,players:[...selected],expires}),
+    updateLabel
+  });
+  function updateLabel() {
+    const label=!enabled()?"オフ":check.confirmed()===true?"中":"を確認";
+    byId("watchPlayers").textContent=selected.size ? "応援 "+selected.size+"人・通知"+label : "応援・通知";
+  }
   const ids=m=>[m.player1_id,m.player1_partner_id,m.player2_id,m.player2_partner_id];
   async function matches(id) {
     const res=await fetch(apiPath(id)+"/matches",{cache:"no-store"});
@@ -33,11 +42,16 @@ const LVWatch = (()=>{
     try { record=JSON.parse(localStorage.getItem(key(id))); } catch {}
     selected=new Set(Array.isArray(record?.players)?record.players:[]);
     expires=record?.expires || 0;
+    check.reset(id);
+    updateLabel();
+    if (id && enabled()) check.inspect();
   }
   function sync(s) {
+    const changed=state?.watch_demo!==s.watch_demo;
     state=s;
     syncTest(s);
-    byId("watchPlayers").textContent=selected.size ? "応援 "+selected.size+"人・通知"+(enabled()?"中":"オフ") : "応援・通知";
+    if (changed) check.render();
+    updateLabel();
     const active=selected.size?s.on_table.filter(m=>ids(m).some(pid=>selected.has(pid))):[];
     const stamp=JSON.stringify(active.map(m=>[m.id,m.table_no,m.player1_name,m.player2_name]));
     if (status.dataset.stamp!==stamp) {
@@ -103,6 +117,9 @@ const LVWatch = (()=>{
     const m=testMatch(state);
     if (!m) return;
     const token=sending=Symbol();
+    const testId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+    check.record(testId,"preparing");
+    let phase="subscription";
     const id=tournament;
     const player_id=ids(m).find(pid=>selected.has(pid));
     send.disabled=true;
@@ -112,21 +129,33 @@ const LVWatch = (()=>{
       if (Notification.permission==="denied") throw Error("端末の設定でこのサイトの通知を許可してからお試しください。");
       const sub=await subscription(true);
       if (sending!==token) return;
+      if (!sub) throw Error("通知先を登録できませんでした。通知の状態を確認してください。");
+      phase="network";
+      check.record(testId,"sending");
       result.textContent="テスト通知を送信中…";
       const res=await fetch(apiPath(id)+"/watch/test",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({match_id:m.id,table_no:m.table_no,player_id,subscription:sub.toJSON()}),
+        body:JSON.stringify({test_id:testId,match_id:m.id,table_no:m.table_no,player_id,subscription:sub.toJSON()}),
         signal:AbortSignal.timeout(15000)});
       const r=await res.json();
       if (sending!==token) return;
-      if (!res.ok || !r.ok) throw Error(r.error || "テスト通知を送信できませんでした。");
+      if (!res.ok || !r.ok) {
+        phase=({400:"invalid",409:"changed",410:"expired",429:"busy",503:"disabled"})[res.status] || "failed";
+        throw Error(r.error || "テスト通知を送信できませんでした。");
+      }
+      check.record(testId,"accepted");
       result.textContent="配信サービスが受け付けました。「"+r.table_no+"番台　"+r.opponent+"」の通知をタップして、この試合が開くか確認してください。";
     } catch(e) {
       if (sending!==token) return;
+      if (!supported()) phase="unsupported";
+      else if (Notification.permission==="denied") phase="denied";
+      else if (Notification.permission!=="granted") phase="permission";
+      check.record(testId,phase);
       result.textContent=e.name==="Error"?e.message:"送信を確認できませんでした。通信状態と端末の通知設定を確認してください。";
     } finally {
       if (sending===token) {
         sending=null;
         syncTest(state);
+        check.inspect();
       }
     }
   };
@@ -209,6 +238,7 @@ const LVWatch = (()=>{
         if (id!==tournament) return;
         selected=new Set(players);
         expires=until;
+        check.inspect();
         if (state) sync(state);
         dialog.close();
         if (!stored) status.append("端末に応援設定を保存できませんでした。");
