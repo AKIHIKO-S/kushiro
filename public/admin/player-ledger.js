@@ -1108,5 +1108,5 @@
     return { refresh, select };
   }
 
-  root.KTTAPlayerLedger = { mount, totals, bestFinish, toGame, fiscalYear, rosterGroups, topOpponents, statsByEvent };
+  root.KTTAPlayerLedger = { mount, icon, totals, bestFinish, toGame, fiscalYear, rosterGroups, topOpponents, statsByEvent };
 })(typeof window !== "undefined" ? window : globalThis);

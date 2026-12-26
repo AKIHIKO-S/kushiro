@@ -82,17 +82,36 @@ test("運営限定・当時と現在・4月区切り・抽選と帳票",async t=
       const host=page.locator("#teamLedger");
       await host.locator("input").fill("合成A");
       await host.locator(".tl-list button").first().click();
-      await host.getByText("現メンバーの戦力",{exact:true}).click();
+      const mode=host.getByRole("group",{name:"集計の切り替え"});
+      const currentMode=mode.getByRole("button",{name:"現メンバーの戦力"});
+      await currentMode.press("Enter");
       await host.locator(".tl-summary strong").filter({hasText:"2勝"}).waitFor();
+      // 選手DBと同じ選択色、押せる面積、キーボードの操作位置を再描画後も保つ。
+      await mode.locator("button[aria-pressed=true]:focus").waitFor();
+      const selectedColor=await page.locator("#plModeTeams").evaluate(el=>getComputedStyle(el).backgroundColor);
+      const colors=await mode.locator("button").evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).backgroundColor));
+      assert.equal(colors[1],selectedColor);
+      assert.notEqual(colors[0],colors[1]);
+      assert.equal(await host.locator("nav button").count(),10);
+      assert.ok(await host.locator(".tl-mode button,nav button").evaluateAll(nodes=>nodes.every(el=>{
+        const rect=el.getBoundingClientRect();
+        return rect.width>=44 && rect.height>=44 && el.clientWidth>=el.scrollWidth;
+      })));
+      assert.match(await host.getByRole("link",{name:"印刷・PDF"}).getAttribute("href"),/format=pdf/);
       if(process.env.KTTA_TEAM_SHOTS) await page.screenshot({path:process.env.KTTA_TEAM_SHOTS+"/"+width+".png"});
       for (const item of ["選手","大会・種目","ペア","対戦相性","試合明細","編成比較","所属歴","申込・参加費","抽選参考"]) {
         await host.locator("nav").getByText(item,{exact:true}).click();
         await host.locator("nav button[aria-pressed=true]").filter({hasText:item}).waitFor();
+        assert.equal(await host.locator("nav button[aria-pressed=true]").evaluate(el=>getComputedStyle(el).backgroundColor),selectedColor);
         assert.ok(await host.evaluate(el=>el.scrollWidth<=el.clientWidth+1),item);
       }
       await host.locator("nav").getByText("編成比較").click();
       await host.getByRole("button",{name:first.name,exact:true}).click();
       await host.getByText("1人を選択").waitFor();
+      await currentMode.click();
+      await host.getByText("1人を選択").waitFor();
+      await host.getByRole("button",{name:"全員に戻す"}).click();
+      await host.getByText("全員で集計").waitFor();
       await host.locator("nav").getByText("対戦相性").click();
       await host.getByRole("combobox",{name:"比較チーム"}).selectOption({label:other.team});
       await host.getByText("直接対戦 2件").click();

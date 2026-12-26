@@ -72,15 +72,20 @@
 .pl .track{height:5px;background:#526787;margin:6px 0;overflow:hidden;border-radius:1px}
 .pl .track i{display:block;height:100%;background:#78d9b0}
 /* 表示の切替は隣り合わせにし、編集・印刷は独立させる。支部色は選手ヘッダーに残す。 */
+.pl, #teamLedger, #tab-players .player-mode{
+  --ledger-active:var(--kt-action,#075e65);--ledger-idle:#edf2f4;--ledger-text:#304957;--ledger-border:#adbec7;
+}
 .pl .actions{border-bottom:1px solid #c4ccd6;padding:10px 0;gap:0;background:white}
 .pl .actions button, .pl .pl-more, .pl .pl-golist, .pl .primary, .pl .form-actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:700;white-space:nowrap}
-.pl .actions button{min-height:46px;min-width:44px;gap:6px;padding:6px 14px;color:#304957;background:#edf2f4;border-radius:9px;font-size:15px}
+.pl .actions button{min-height:46px;min-width:44px;gap:6px;padding:6px 14px;color:var(--ledger-text);background:var(--ledger-idle);border-radius:9px;font-size:15px}
 .pl .actions [data-tab=matches]{border-radius:9px 0 0 9px}
 .pl .actions [data-tab=overview]{border-radius:0 9px 9px 0}
-.pl .actions [data-tab=edit], .pl .actions .pl-toprint{background:white;border:1px solid #adbec7;color:#075e65}
+.pl .actions [data-tab=edit], .pl .actions .pl-toprint{background:white;border:1px solid var(--ledger-border);color:var(--ledger-active)}
 .pl .actions [data-tab=edit]{margin-left:auto}
 .pl .actions .pl-toprint{margin-left:6px;gap:3px}
-.pl .actions button[aria-current]{color:white;background:#075e65;border-color:#075e65;font-weight:800}
+.pl .actions button[aria-current], #teamLedger button[aria-pressed=true], #tab-players .player-mode button[aria-pressed=true]{
+  color:white;background:var(--ledger-active);border-color:var(--ledger-active);font-weight:800
+}
 .pl .actions button:focus-visible{position:relative;z-index:1}
 .pl .tools{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;padding:16px 0}
 .pl .years{gap:4px}
@@ -107,7 +112,9 @@
 .pl .loading i:first-of-type{height:120px;width:100%}
 @media(hover:hover){
 .pl .person:not([aria-current]):hover, .pl .years button:not([aria-current]):hover, .pl .pl-more:hover{background:#f2f6fa}
-.pl .actions button:not([aria-current]):hover{background:#dceeed;color:#075e65}
+.pl .actions button:not([aria-current]):hover,
+#teamLedger :is(button:not([aria-pressed=true]):enabled,a):hover,
+#tab-players .player-mode button[aria-pressed=false]:hover{background:#dceeed;color:var(--ledger-active)}
 .pl .primary:hover{background:#064d52}
 }
 @media(min-width:791px) and (max-width:1140px){
@@ -717,9 +724,13 @@
 .pl .pl-bulk th:nth-child(1),.pl .pl-bulk td:nth-child(1){white-space:nowrap}
 
 /* 管理画面の中で台帳を開いた時だけ、切り替えと共通見出しが戦績を押し下げないようにする。 */
-#tab-players .player-mode{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-#tab-players .player-mode [aria-pressed=true]{background:#14294a;color:#fff;border-color:#14294a}
-#tab-players .player-mode [aria-pressed=false]{background:#fff;color:#14294a;border-color:#b3bfcb}
+#tab-players .player-mode{display:flex;align-items:center;row-gap:6px;flex-wrap:wrap;margin-bottom:10px}
+#tab-players .player-mode button{min-height:46px;background:var(--ledger-idle);color:var(--ledger-text);border:0;font-size:15px;box-shadow:none;transform:none}
+#tab-players #plModeLedger{border-radius:9px 0 0 9px}
+#tab-players #plModeTeams{border-radius:0 9px 9px 0}
+#tab-players #plModeLegacy{margin-left:6px;border-radius:9px;background:white;color:var(--ledger-active);border:1px solid var(--ledger-border)}
+#tab-players #plModeLegacy[aria-pressed=true]{background:var(--ledger-active);color:white;border-color:var(--ledger-active)}
+#tab-players .player-mode button:focus-visible{position:relative;z-index:1}
 .pl .season{min-width:0;flex-wrap:wrap}
 .pl .pl-rosterform>button{color:var(--blue);text-decoration:underline}
 .pl .years{flex-wrap:wrap}
@@ -806,27 +817,44 @@
 #teamLedger[aria-busy=true]{opacity:.72;pointer-events:none}
 #teamLedger :is(h2,h3,p){margin:0}
 #teamLedger :is(button,a,input,select){font:inherit;color:inherit;min-height:44px;max-width:100%;padding:8px 12px;background:white;border:1px solid #a9b9cb;border-radius:4px}
-#teamLedger :is(button,a){font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+#teamLedger :is(button,a){
+  min-height:46px;min-width:44px;border-radius:9px;border-color:var(--ledger-border);
+  color:var(--ledger-active);font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:6px 14px;line-height:1.4;text-decoration:none;touch-action:manipulation
+}
+#teamLedger a:has(.tl-pdf){gap:3px}
+#teamLedger svg{flex:none}
 #teamLedger button:disabled{opacity:.5;cursor:default}
-#teamLedger :focus-visible{outline:3px solid #b95900;outline-offset:2px}
+#teamLedger :focus-visible{position:relative;z-index:1;outline:3px solid #286eb4;outline-offset:2px}
 #teamLedger :is(select,input){font-size:16px}
 #teamLedger input{width:100%}
 #teamLedger .tl-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0}
-#teamLedger .tl-row>:first-child{margin-right:4px}
 #teamLedger .tl-row>h2{margin-right:auto}
 #teamLedger .tl-list button,.tl-bar{width:100%;justify-content:space-between!important;text-align:left}
-#teamLedger .tl-list button,#teamLedger .tl-bar{border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:54px;gap:10px}
+#teamLedger .tl-list button,#teamLedger .tl-bar{color:var(--ink);border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:54px;gap:10px}
 #teamLedger .tl-list span{font-weight:400;flex-shrink:0}
 #teamLedger .tl-head{background:var(--ink);color:white;padding:16px 20px}
 #teamLedger .tl-head small{color:#d3e2f2}
 #teamLedger .tl-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 18px;margin-top:10px}
 #teamLedger .tl-summary strong{font-size:clamp(24px,4vw,36px)}
 #teamLedger .tl-summary b{font-size:23px;color:#98e6cb}
-#teamLedger .tl-mode{display:grid;grid-template-columns:1fr 1fr;margin:12px 0 6px}
-#teamLedger [aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+#teamLedger .tl-mode{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:10px 0 6px}
+#teamLedger :is(.tl-mode,nav) button{border:0}
+#teamLedger :where(.tl-mode,nav) button[aria-pressed=false]{color:var(--ledger-text);background:var(--ledger-idle)}
+#teamLedger .tl-mode button:first-child{border-radius:9px 0 0 9px}
+#teamLedger .tl-mode button:last-child{border-radius:0 9px 9px 0}
 #teamLedger .tl-note,#teamLedger small{font-weight:400;display:block;color:#46566b;font-size:13px;line-height:1.6}
-#teamLedger nav{border-bottom:2px solid var(--ink);padding-bottom:8px}
-#teamLedger nav button{border:0;padding:7px}
+/* 分析項目は順番を保ち、横スクロールせずに全項目を選べるようにする。 */
+#teamLedger nav.tl-row{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));border-bottom:1px solid #c4ccd6;padding-bottom:10px;gap:4px}
+#teamLedger nav button{min-width:0;padding:6px 2px;font-size:14px}
+@media(max-width:1160px){
+ #teamLedger nav.tl-row{grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@media(max-width:1000px){
+ #teamLedger :is(button,a){font-size:14px;padding-inline:9px;gap:4px}
+ #teamLedger .tl-pdf{display:none}
+ #teamLedger nav button{padding-inline:2px}
+}
 #teamLedger h3{font-size:18px;margin:18px 0 8px}
 #teamLedger table{width:100%;border-collapse:collapse;margin:10px 0 18px;table-layout:auto}
 #teamLedger :is(th,td){text-align:right;border-bottom:1px solid var(--line);padding:10px 8px;white-space:nowrap}
@@ -839,27 +867,32 @@
 #teamLedger .tl-match div:nth-child(2){text-align:center}
 #teamLedger .tl-body{scroll-margin-top:120px}
 @media(max-width:790px){
- #tab-players .player-mode{gap:4px}
- #tab-players .player-mode button{padding:6px;font-size:13px;min-height:44px}
+ #tab-players .player-mode button{padding:6px;font-size:13px}
  #teamLedger{font-size:14px}
  #teamLedger .tl-head{padding:12px}
  #teamLedger .tl-row{gap:4px}
  #teamLedger :is(th,td){padding:8px 3px;font-size:13px}
- #teamLedger nav.tl-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
- #teamLedger nav button{padding:4px;font-size:13px}
- #teamLedger .tl-mode button{padding:6px}
+ #teamLedger .tl-mode button{padding:6px 2px}
+ #teamLedger .tl-mode svg{width:16px}
+ #teamLedger .tl-row button{padding-inline:7px}
  #teamLedger .tl-match{gap:4px}
 }
 
-#teamLedger>.tl-row>select{width:auto;flex:1;min-width:0}
-#teamLedger select{min-height:44px!important}
+#teamLedger>.tl-row>select{width:auto;flex:1;min-width:0;color:var(--ledger-active);font-weight:700;background:#e2f1ee;border-color:transparent;box-shadow:inset 0 -3px var(--ledger-active)}
+#teamLedger select{height:46px;border-radius:9px}
 #tab-players .pl-team-mobile{display:none}
 @media(max-width:790px){
  #tab-players .card:has(#teamLedger:not([hidden]))>.card-head{display:none}
  #tab-players .pl-team-mobile{display:inline-flex;color:var(--navy);font-size:13px;align-items:center;min-height:44px;white-space:nowrap}
  #tab-players .rail-head:has(details[open]) .pl-team-mobile{display:none}
- #teamLedger .tl-row button{padding-inline:7px}
- #teamLedger nav.tl-row{grid-template-columns:repeat(3,minmax(0,1fr))}
- #teamLedger nav.tl-row button{padding-inline:2px}
- #teamLedger nav.tl-row button:last-child{grid-column:1/-1}
+}
+@media(max-width:600px){
+ #teamLedger nav.tl-row{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #teamLedger nav.tl-row button{grid-column:span 2;padding-inline:2px;font-size:13px}
+ #teamLedger nav.tl-row button:nth-child(n+7){grid-column:span 3}
+}
+@media(max-width:374px){
+ #tab-players .player-mode button{padding-inline:4px;font-size:12px}
+ #teamLedger .tl-mode button{font-size:13px}
+ #teamLedger .tl-mode svg{display:none}
 }

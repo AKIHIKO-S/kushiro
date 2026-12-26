@@ -25,8 +25,12 @@ window.KTTATeamLedger = function(root) {
   let result,sub,previousQuery;
   const options=()=>({team,mode,year,roster:selected.join(",")});
   const drawQuery=()=>({view:"draw",tid:catalog.events[eventIndex]?.id||"",event:catalog.events[eventIndex]?.event||""});
-  const output=q=>wrap(...[["pdf","PDF・印刷"],["xlsx","Excel"]].map(([format,label])=>
-    h("a",{href:url({...q,format}),target:"_blank",rel:"noopener noreferrer"},label)));
+  // 個人台帳と同じ印刷表示。出力先には表示中の集計条件をそのまま渡す。
+  const icon=name=>window.KTTAPlayerLedger?.icon?.(name);
+  const output=q=>{
+    const link=(format,label,...content)=>h("a",{href:url({...q,format}),target:"_blank",rel:"noopener noreferrer","aria-label":label},content);
+    return wrap(link("pdf","印刷・PDF",icon("printer"),"印刷",h("span",{className:"tl-pdf"},"・PDF")),link("xlsx","Excel","Excel"));
+  };
   async function get(q) {
     const data=await api.get(url(q));
     if (!data || data.error) throw new Error(data?.error||"再度ログインしてください");
@@ -64,10 +68,12 @@ window.KTTATeamLedger = function(root) {
   }
   // 当時の出場所属と選手の所属歴を使う集計の表示を切り替える。
   function switchMode(m) {
-    mode=m;selected=[];load();
+    // 選択中の集計を押し直しても、編成比較で選んだメンバーを解除しない。
+    if(mode===m) return;
+    mode=m;selected=[];load('.tl-mode [aria-pressed="true"]');
   }
-  async function load() {
-    const id=++seq;
+  async function load(focusSelector) {
+    const id=++seq, origin=document.activeElement;
     root.setAttribute("aria-busy","true");
     try {
       const other=tab===6?get({view:"league",team}):tab===9&&catalog.events.length?
@@ -75,7 +81,10 @@ window.KTTATeamLedger = function(root) {
       const query=url(options());
       const [main,extra]=await Promise.all([query===previousQuery?result:get(options()),other]);
       if (id!==seq) return;
+      // 画面の差し替えでキーボード操作の位置を失わない。通信中に別の操作へ移った場合は追わない。
+      const restore=focusSelector && origin===document.activeElement;
       previousQuery=query;result=main;sub=extra;render();
+      if(restore) root.querySelector(focusSelector)?.focus({preventScroll:true});
     } catch(e) {
       if(id===seq) root.replaceChildren(hint(e.message),button("チーム一覧へ",()=>{team="";refresh();}));
     } finally { if (id===seq) root.removeAttribute("aria-busy"); }
@@ -106,15 +115,17 @@ window.KTTATeamLedger = function(root) {
       record(x),rate(x),extra?x.date:x.tournaments]));
     const active=g=>!g.excluded;
     const pick=p=>button(p.name,()=>games(r.games.filter(g=>g.ids.includes(p.id)),p.name));
-    const chooser=select("年度",[["","通算"],...catalog.years.map(y=>[y,y+"年度"])],year,v=>{year=v;load();});
+    const chooser=select("年度",[["","通算"],...catalog.years.map(y=>[y,y+"年度"])],year,v=>{year=v;load('select[aria-label="年度"]');});
     const previous=r.annual.find(a=>a.label===Number(year)-1);
     const delta=(x,y)=>y==null||x==null?"―":(x>y?"+":"")+Number((x-y).toFixed(1));
     root.replaceChildren(wrap(button("‹ チーム一覧",()=>{seq++;team="";find();}),chooser,button("更新",refresh)),
       h("div",{className:"tl-head"},text("h2",r.name),text("small",r.mode+"　"+(year?year+"年度":"通算")+(selected.length?"　選択"+selected.length+"人":"")),
         h("div",{className:"tl-summary"},text("strong",record(s)),text("b",rate(s)),text("span",s.tournaments+"大会"))),
-      h("div",{className:"tl-mode"},button("当時の所属実績",()=>switchMode("past"),!current),button("現メンバーの戦力",()=>switchMode("current"),current)),
+      h("div",{className:"tl-mode",role:"group","aria-label":"集計の切り替え"},
+        button([icon("list"),"当時の所属実績"],()=>switchMode("past"),!current),
+        button([icon("trend"),"現メンバーの戦力"],()=>switchMode("current"),current)),
       hint(current?"登録メンバーを選手IDで追い、以前の所属先での試合も含めます。選択中の選手同士は除外します。":"大会当時の所属で集計。内部対戦・合同ペア・相手所属不明は勝率から除外します。"),
-      h("nav",{className:"tl-row","aria-label":"チーム分析"},tabs.map((v,i)=>button(v,()=>{tab=i;load();},tab===i))),
+      h("nav",{className:"tl-row","aria-label":"チーム分析"},tabs.map((v,i)=>button(v,()=>{tab=i;load('nav [aria-pressed="true"]');},tab===i))),
       body);
     if(tab===0) {
       body.append(title("成績の内訳"),wrap(button("全"+s.count+"件の試合を見る",()=>games(r.games,"全試合")),
@@ -162,7 +173,7 @@ window.KTTATeamLedger = function(root) {
       if(!current) body.append(button("現メンバーに切り替える",()=>switchMode("current")));
       else {
         const people=r.roster.filter(p=>p.current);
-        body.append(wrap(button("全員に戻す",()=>switchMode("current")),text("strong",selected.length?selected.length+"人を選択":"全員で集計")),
+        body.append(wrap(button("全員に戻す",()=>{selected=[];load();}),text("strong",selected.length?selected.length+"人を選択":"全員で集計")),
           wrap(...people.map(p=>{
             const picked=selected.includes(p.token);
             const b=button(p.name,()=>{selected=picked?selected.filter(v=>v!==p.token):selected.concat(p.token);load();},picked);
